@@ -4,7 +4,6 @@
 !/.gitignore
 !/.gitattributes
 !/README.md
-!/AGENTS.md
 !/SHA256SUMS.txt
 !/desktop/
 !/desktop/App.cs
