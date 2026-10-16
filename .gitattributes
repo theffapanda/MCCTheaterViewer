@@ -1,0 +1,2 @@
+/desktop/generated/assets.zip filter=lfs diff=lfs merge=lfs -text
+/desktop/dist/MCCTheaterViewer.Beta.exe filter=lfs diff=lfs merge=lfs -text
