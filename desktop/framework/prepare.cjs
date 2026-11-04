@@ -1,0 +1,10 @@
+const fs=require('node:fs'),path=require('node:path');
+let source=fs.readFileSync(path.join(__dirname,'../App.cs'),'utf8');
+source='// Generated from ../App.cs by prepare.cjs. Keep shared UI changes in that source.\n#nullable enable\nusing System;\nusing System.Collections.Generic;\nusing System.Linq;\nusing System.Threading;\nusing System.Threading.Tasks;\n'+source;
+source=source.replace('public static void Main(string[] args)','public static void RunMain(string[] args)');
+source=source.replaceAll('Convert.ToHexString(', 'Compat.ToHexString(').replaceAll('SHA256.HashData(', 'Compat.HashData(');
+source=source.replaceAll('payloadHash[..16]','payloadHash.Substring(0, 16)').replaceAll(')[..20]',').Substring(0, 20)');
+source=source.replaceAll("string.Join('|',",'string.Join("|",').replaceAll('Environment.ProcessPath','Process.GetCurrentProcess().MainModule!.FileName');
+source=source.replaceAll('BitConverter.ToUInt32(trailer)','BitConverter.ToUInt32(trailer, 0)');
+fs.writeFileSync(path.join(__dirname,'App.generated.cs'),source);
+console.log('Updated framework App.generated.cs');

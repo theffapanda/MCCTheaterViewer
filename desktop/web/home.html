@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MCCTheaterViewer Beta</title>
+  <link rel="stylesheet" href="home.css">
+  <script defer src="library.js"></script>
+  <script defer src="map-names.js"></script>
+  <script defer src="map-artwork.js"></script>
+  <script defer src="launcher.js"></script>
+  <script defer src="home.js"></script>
+</head>
+<body>
+  <div class="scenery" id="scenery" aria-hidden="true"></div><div class="veil" aria-hidden="true"></div>
+  <header class="desk-header">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">III</span><div><span class="brand-name">THEATER VIEWER</span><span class="beta">MCC · BETA</span></div></div>
+    <nav aria-label="Viewer navigation"><button id="library" type="button" aria-current="page">Library</button><button id="browse-maps" type="button">Maps</button></nav>
+    <div class="header-actions"><button id="open-recording" type="button">Open recording…</button><button id="more" type="button" aria-haspopup="menu">More <span aria-hidden="true">⌄</span></button></div>
+  </header>
+  <main>
+    <section class="stage" aria-label="Selected recording">
+      <div class="titlearea">
+        <p class="eyebrow">HALO 3 / YOUR THEATER LIBRARY</p><h1 id="hero-title">Your next perspective.</h1>
+        <p id="hero-meta" class="hero-meta">Choose a Halo 3 Theater recording to begin.</p>
+        <div class="hero-actions"><button id="hero-open" class="play" type="button" disabled><span aria-hidden="true">▷</span> Open in viewer</button><button id="pick" class="text-button" type="button"><span aria-hidden="true">＋</span> Choose a recording</button></div>
+        <p id="hero-filename" class="hero-filename"></p>
+      </div>
+      <aside class="storage" aria-labelledby="storage-title">
+        <div class="storage-heading"><h2 id="storage-title">Prepared visuals</h2><span class="local-tag">LOCAL MAPS</span></div>
+        <div class="readiness"><span><strong id="ready-count">—</strong><span id="installed-count"> / — maps</span></span><span id="ready-label">Checking</span></div>
+        <progress id="map-readiness" max="27" value="0" aria-label="Maps ready for playback"></progress>
+        <p id="storage-summary" class="fine">Measuring your saved map scenes…</p><div id="storage-metrics" class="storage-metrics"></div>
+        <p id="storage-limit" class="limit-note" hidden></p>
+        <details id="storage-details" class="storage-details">
+          <summary>Manage maps <span aria-hidden="true">⌄</span></summary>
+          <div class="storage-detail-content">
+            <div class="detail-heading"><h3>Installed map visuals</h3><button id="refresh-storage" class="small" type="button">Refresh</button></div>
+            <label class="budget">Background limit <select id="storage-budget"><option value="8192">8 GiB</option><option value="16384">16 GiB</option><option value="24576">24 GiB</option><option value="32768">32 GiB</option></select></label>
+            <p id="storage-status" role="status">Measuring installed maps and saved scenes…</p>
+            <div id="storage-list" class="storage-list" aria-label="Installed map preparation states"></div>
+            <p id="preparation-targets" class="storage-note" role="status">Checking recordings in the selected theater folder…</p>
+            <div class="storage-actions"><button id="prepare-storage" class="primary" type="button">Prepare theater maps</button><button id="stop-storage" type="button">Stop</button></div>
+            <button id="clear-storage" class="clear" type="button" disabled>Clear saved scene versions…</button>
+            <p id="storage-note" class="storage-note"></p><p class="storage-foot">Background preparation runs one map at a time and stops before a map that would pass the chosen limit. Opening a map can build its scene beyond that limit. Recordings and installed game maps are kept.</p>
+          </div>
+        </details>
+      </aside>
+    </section>
+    <section class="library" aria-labelledby="library-title">
+      <div class="library-heading"><h2 id="library-title">Your recording library <span id="recording-count"></span></h2><span class="library-hint">Select a recording · double-click to open</span></div>
+      <p id="status" role="status">Finding your recordings…</p><div id="films" aria-label="Theater recordings"></div>
+      <div class="library-footer"><span>Local playback · no upload or game launch required</span><div class="folder-actions"><button id="movies" class="text-button" type="button">Theater folder…</button><button id="maps" class="text-button" type="button">MCC map folder…</button></div></div>
+    </section>
+  </main>
+  <footer class="footer"><span id="coverage">27 multiplayer maps included. Ready offline.</span><span>Playback timing is provisional. Static geometry excludes Forge and dynamic objects.</span></footer>
+</body>
+</html>

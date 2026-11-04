@@ -1,0 +1,44 @@
+{
+  "project": "MCCTheaterViewer",
+  "githubReleaseFiles": [
+    "desktop/dist/MCCTheaterViewer.Beta.exe",
+    "desktop/dist/SHA256SUMS.txt"
+  ],
+  "repositoryFiles": [
+    ".gitattributes", ".gitignore", "README.md", "SHA256SUMS.txt",
+    "docs/DEVELOPMENT.md", "docs/RELEASE.md", "desktop/release.json",
+    "desktop/App.cs", "desktop/CacheStorage.cs", "desktop/EmbeddedAssets.cs",
+    "desktop/FilmMetadata.cs", "desktop/LocalBitmaps.cs", "desktop/LocalScenes.cs",
+    "desktop/MapMetadata.cs", "desktop/MccEmblems.cs", "desktop/NativePhysicsBridge.cs",
+    "desktop/SharedRuntime.cs", "desktop/WindowPlacement.cs",
+    "desktop/framework/Bootstrap.cs", "desktop/framework/JsonCompat.cs",
+    "desktop/framework/MCCTheaterViewer.Framework.csproj",
+    "desktop/framework/prepare.cjs", "desktop/framework/build.ps1",
+    "desktop/tools/asset-archive.cjs", "desktop/tools/build-asset-index.cjs",
+    "desktop/tools/desktop-asset-contract.cjs", "desktop/tools/retired-web-assets.cjs",
+    "desktop/tools/web-dependencies.cjs", "desktop/tools/verify-runtime-optimizations.cjs",
+    "desktop/tools/verify-reticle-respawn-runtime.cjs", "desktop/tools/verify-hud-audio-runtime.cjs",
+    "desktop/tools/hud-audio-assets.cjs", "desktop/tools/audit-project-parity.cjs",
+    "desktop/tools/audit-release.cjs"
+  ],
+  "runtimeSourceRoot": "desktop/web/",
+  "runtimeSourceExtensions": [".js", ".mjs", ".css", ".html"],
+  "packagedGeneratedScripts": ["match-ui-data.js", "notification-data.js"],
+  "localOnlyRuntimeSources": ["slice/native-scoreboard-harness.html", "slice/native-shot-spread.js"],
+  "requiredRepositoryAssets": [
+    "desktop/generated/assets.zip",
+    "desktop/generated/assets-manifest.json",
+    "desktop/deps/newtonsoft/Newtonsoft.Json.dll",
+    "desktop/deps/newtonsoft/LICENSE.md",
+    "desktop/deps/microsoft.web.webview2/LICENSE.txt",
+    "desktop/deps/microsoft.web.webview2/NOTICE.txt",
+    "desktop/deps/microsoft.web.webview2/lib/net462/Microsoft.Web.WebView2.Core.dll",
+    "desktop/deps/microsoft.web.webview2/lib/net462/Microsoft.Web.WebView2.Wpf.dll",
+    "desktop/deps/microsoft.web.webview2/runtimes/win-x64/native/WebView2Loader.dll"
+  ],
+  "localOnlyRoots": [
+    ".local-smoke/", "desktop/dist/", "desktop/tests/", "desktop/diagnostics/",
+    "desktop/extractor-source/", "desktop/native-physics/", "desktop/native-state/",
+    "desktop/native-world-exporter/", "desktop/vendor/", "desktop/framework/dist/"
+  ]
+}

@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType><TargetFramework>net48</TargetFramework><UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>latest</LangVersion><Nullable>enable</Nullable><ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>MCCTheaterViewer.Beta</AssemblyName><RootNamespace>MCCTheaterViewer</RootNamespace><StartupObject>MCCTheaterViewer.Bootstrap</StartupObject>
+    <PlatformTarget>x64</PlatformTarget><Prefer32Bit>false</Prefer32Bit><DebugType>none</DebugType><DebugSymbols>false</DebugSymbols>
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages><AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <WebViewPath>$(MSBuildProjectDirectory)/../deps/microsoft.web.webview2</WebViewPath>
+    <JsonPath>$(MSBuildProjectDirectory)/../deps/newtonsoft/Newtonsoft.Json.dll</JsonPath>
+    <AssetsArchive Condition="'$(AssetsArchive)' == ''">../generated/assets.zip</AssetsArchive>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../WindowPlacement.cs" Link="WindowPlacement.cs" />
+    <Compile Include="../MapMetadata.cs" Link="MapMetadata.cs" />
+    <Compile Include="../FilmMetadata.cs" Link="FilmMetadata.cs" />
+    <Compile Include="../MccEmblems.cs" Link="MccEmblems.cs" />
+    <Compile Include="../EmbeddedAssets.cs" Link="EmbeddedAssets.cs" />
+    <Compile Include="../LocalScenes.cs" Link="LocalScenes.cs" />
+    <Compile Include="../SharedRuntime.cs" Link="SharedRuntime.cs" />
+    <Compile Include="../CacheStorage.cs" Link="CacheStorage.cs" />
+    <Compile Include="../LocalBitmaps.cs" Link="LocalBitmaps.cs" />
+    <Compile Include="../NativePhysicsBridge.cs" Link="NativePhysicsBridge.cs" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="Microsoft.Web.WebView2.Core"><HintPath>$(WebViewPath)/lib/net462/Microsoft.Web.WebView2.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Microsoft.Web.WebView2.Wpf"><HintPath>$(WebViewPath)/lib/net462/Microsoft.Web.WebView2.Wpf.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Newtonsoft.Json"><HintPath>$(JsonPath)</HintPath><Private>false</Private></Reference>
+    <Reference Include="System.IO.Compression" /><Reference Include="System.IO.Compression.FileSystem" />
+    <EmbeddedResource Include="$(WebViewPath)/lib/net462/Microsoft.Web.WebView2.Core.dll" LogicalName="Embedded.Microsoft.Web.WebView2.Core.dll" />
+    <EmbeddedResource Include="$(WebViewPath)/lib/net462/Microsoft.Web.WebView2.Wpf.dll" LogicalName="Embedded.Microsoft.Web.WebView2.Wpf.dll" />
+    <EmbeddedResource Include="$(JsonPath)" LogicalName="Embedded.Newtonsoft.Json.dll" />
+    <EmbeddedResource Include="$(MSBuildProjectDirectory)/../deps/newtonsoft/LICENSE.md" LogicalName="Embedded.Newtonsoft.LICENSE.md" />
+    <EmbeddedResource Include="$(WebViewPath)/LICENSE.txt" LogicalName="Embedded.WebView2.LICENSE.txt" />
+    <EmbeddedResource Include="$(WebViewPath)/NOTICE.txt" LogicalName="Embedded.WebView2.NOTICE.txt" />
+    <EmbeddedResource Include="$(WebViewPath)/runtimes/win-x64/native/WebView2Loader.dll" LogicalName="Embedded.WebView2Loader.dll" />
+  </ItemGroup>
+  <Target Name="BuildAssetIndex" BeforeTargets="AssignTargetPaths" DependsOnTargets="PrepareForBuild">
+    <PropertyGroup>
+      <AssetSnapshotDirectory Condition="'$(AssetSnapshotDirectory)' == ''">$(IntermediateOutputPath)asset-snapshots/$([System.Guid]::NewGuid().ToString('N'))/</AssetSnapshotDirectory>
+      <AssetSnapshotArchive>$(AssetSnapshotDirectory)assets.zip</AssetSnapshotArchive>
+      <AssetSnapshotIndex>$(AssetSnapshotDirectory)asset-index.json</AssetSnapshotIndex>
+    </PropertyGroup>
+    <Exec Command="node &quot;$(MSBuildProjectDirectory)/../tools/build-asset-index.cjs&quot; &quot;$(AssetsArchive)&quot; &quot;$(AssetSnapshotIndex)&quot; &quot;$(AssetSnapshotArchive)&quot;" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(AssetSnapshotArchive)" LogicalName="MCCTheaterViewer.assets.zip" />
+      <EmbeddedResource Include="$(AssetSnapshotIndex)" LogicalName="MCCTheaterViewer.asset-index.json" />
+    </ItemGroup>
+  </Target>
+  <Target Name="CleanupAssetSnapshot" AfterTargets="Build">
+    <Delete Files="$(AssetSnapshotArchive);$(AssetSnapshotIndex)" />
+  </Target>
+  <Target Name="KeepDistributionSingleFile" AfterTargets="Build">
+    <Delete Files="$(TargetPath).config" />
+  </Target>
+</Project>

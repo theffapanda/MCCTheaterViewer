@@ -1,0 +1,98 @@
+(async function () {
+  const $ = id => document.getElementById(id), native = window.MCCDesktop.native;
+  let catalog, measuring = false, refreshAgain = false, pollTimer = 0;
+  const mapLabel = name => window.Halo3MapNames ? window.Halo3MapNames.display(name) : name;
+  const size = bytes => bytes >= 1073741824 ? (bytes / 1073741824).toFixed(2) + ' GiB' : (bytes / 1048576).toFixed(0) + ' MiB';
+  const stateLabel = { full: 'Ready to use', preview: 'Lighting preview ready', preparing: 'Preparing', 'saved-prep-changed': 'Saved · rebuild needed', 'shared-source-changed': 'Saved · shared map changed', 'map-source-changed': 'Saved · map changed', 'saved-unknown': 'Saved · check needed', unprepared: 'Not prepared' };
+  function metric(value, label) {
+    const card = document.createElement('div'), number = document.createElement('strong'), caption = document.createElement('span');
+    card.className = 'storage-metric'; number.textContent = value; caption.textContent = label; card.append(number, caption); return card;
+  }
+  async function showLibrary() {
+    catalog = await native('catalog'); $('films').replaceChildren();
+    $('coverage').textContent = `${catalog.embeddedMaps} multiplayer maps included. Ready offline.`;
+    $('status').textContent = catalog.maps ? `${catalog.films.length} recordings found. Maps: ${catalog.maps}` : 'Choose your MCC halo3/maps folder to enable playback.';
+    window.TheaterLauncher.render(catalog);
+  }
+  async function showStorage() {
+    if (measuring) { refreshAgain = true; return; }
+    measuring = true; $('refresh-storage').disabled = true;
+    // Poll only while map preparation is changing storage; actions refresh directly.
+    let preparing = false;
+    clearTimeout(pollTimer);
+    try {
+      const [report, targets] = await Promise.all([native('map-storage-report'), native('theater-map-targets')]);
+      // The host reports state "running" before it names the first map (LocalScenes.StartPrewarm).
+      preparing = report.prewarmState === 'running' || !!report.preparingMap;
+      const recordingCounts = new Map(targets.maps.map(map => [map.name.toLowerCase(), map.recordings]));
+      const estimateLabel = report.projectionExact ? `Measured total for ${report.installedCount} current full scenes` : `Estimated full scenes for ${report.installedCount} installed maps`;
+      $('storage-metrics').replaceChildren(
+        metric(report.projectedBytes ? size(report.projectedBytes) : '—', estimateLabel),
+        metric(size(report.retainedBytes), `${report.retainedEntries} saved scene versions on disk`),
+        metric(size(report.generatedBytes), 'Scene preparation data now')
+      );
+      $('storage-budget').value = String(report.cacheBudgetBytes / 1048576);
+      const source = report.projectionExact ? 'Every installed map has a current full scene.' : report.projectionSource === 'local' ? `Projected from ${report.measuredMaps} measured full scenes on this PC.` : 'Storage is estimated once three maps have full scenes.';
+      const free = report.diskFreeBytes == null ? '' : ` ${size(report.diskFreeBytes)} free on this drive.`;
+      $('storage-note').textContent = `Saved scenes with matching map data and a supported format are reused across viewer updates after file validation. Rebuild needed means the saved scene did not pass compatibility checks. Older saved scenes stay on disk until you clear them. File hashes are verified when opened. ${source}${free} Background preparation limit: ${size(report.cacheBudgetBytes)}.`;
+      const storedMaps = report.maps.filter(map => map.versions > 0).length;
+      $('ready-count').textContent = report.currentFullMaps;
+      $('installed-count').textContent = ` / ${report.installedCount} maps`;
+      $('ready-label').textContent = report.currentFullMaps ? 'Ready' : 'Not prepared';
+      $('map-readiness').max = Math.max(1, report.installedCount);
+      $('map-readiness').value = report.currentFullMaps;
+      $('storage-summary').textContent = report.installedCount ? `${storedMaps} maps saved locally for faster opening.` : 'Choose your MCC map folder to prepare visuals.';
+      $('storage-limit').hidden = !preparing && report.retainedBytes < report.cacheBudgetBytes;
+      $('storage-limit').textContent = preparing ? (report.preparingMap ? `Preparing ${mapLabel(report.preparingMap)}` : 'Starting map preparation') : `Background limit reached · ${size(report.cacheBudgetBytes)}`;
+      $('storage-status').textContent = report.installedCount ? `${report.prewarmMessage ? report.prewarmMessage + ' ' : ''}${storedMaps} of ${report.installedCount} maps have saved scenes; ${report.currentFullMaps} are ready for this viewer. ${report.retainedBytes >= report.cacheBudgetBytes ? 'The background preparation limit is full; opening a map still builds its current scene. ' : ''}${report.projectedBytes > report.cacheBudgetBytes ? 'The projected total exceeds the background preparation limit. ' : ''}${report.temporaryBytes + report.sharedTextureBytes ? `${size(report.temporaryBytes + report.sharedTextureBytes)} is shared texture or temporary data.` : ''}` : 'Choose your MCC halo3/maps folder to see installed maps.';
+      const rows = report.maps.map(map => {
+        const row = document.createElement('div'), name = document.createElement('strong'), state = document.createElement('span'), recordings = document.createElement('span'), used = document.createElement('span');
+        row.className = 'map-row'; name.textContent = mapLabel(map.name); state.className = 'map-state ' + map.state; state.textContent = stateLabel[map.state] || map.state;
+        const count = recordingCounts.get(map.name.toLowerCase()) || 0;
+        recordings.textContent = count ? `${count} theater recording${count === 1 ? '' : 's'}` : 'No theater recordings';
+        used.textContent = map.storedBytes ? `${size(map.storedBytes)} stored${map.versions > 1 ? ` · ${map.versions} versions` : ''}` : map.estimatedFullBytes ? `~${size(map.estimatedFullBytes)} to prepare` : 'No size measurement';
+        row.append(name, state, recordings, used); return row;
+      });
+      $('storage-list').replaceChildren(...rows);
+      $('preparation-targets').textContent = `${targets.maps.length} of ${report.installedCount} installed maps match recordings in the selected theater folder: ${targets.movies}.`;
+      $('prepare-storage').disabled = targets.maps.length === 0 || preparing;
+      $('stop-storage').disabled = !preparing;
+      $('clear-storage').disabled = report.retainedEntries === 0;
+    } catch (error) { $('storage-status').textContent = 'Unable to measure map storage: ' + error.message; $('storage-summary').textContent = $('storage-status').textContent; }
+    finally {
+      measuring = false; $('refresh-storage').disabled = false;
+      if (refreshAgain) { refreshAgain = false; showStorage(); }
+      else if (preparing) pollTimer = setTimeout(showStorage, 15000);
+    }
+  }
+  $('pick').onclick = () => native('pick-film').catch(error => $('status').textContent = error.message);
+  $('movies').onclick = () => native('pick-movies').then(async () => { await showLibrary(); showStorage(); }).catch(error => $('status').textContent = error.message);
+  $('browse-maps').onclick = () => location.assign('maps.html');
+  $('maps').onclick = () => native('pick-maps').then(async () => { await showLibrary(); showStorage(); }).catch(error => $('status').textContent = error.message);
+  $('refresh-storage').onclick = showStorage;
+  $('storage-budget').onchange = async event => {
+    const select = event.currentTarget; select.disabled = true;
+    try { await native('map-cache-budget', { mib: Number(select.value) }); await showStorage(); }
+    catch (error) { $('storage-status').textContent = 'Unable to change map cache limit: ' + error.message; }
+    finally { select.disabled = false; }
+  };
+  $('prepare-storage').onclick = async () => {
+    $('prepare-storage').disabled = true;
+    try { const result = await native('prepare-theater-maps'); $('storage-status').textContent = `Preparing ${result.count} theater maps, one at a time…`; setTimeout(showStorage, 1000); }
+    catch (error) { $('storage-status').textContent = 'Unable to start map preparation: ' + error.message; $('prepare-storage').disabled = false; }
+  };
+  $('stop-storage').onclick = async () => {
+    try { await native('stop-map-preparation'); $('storage-status').textContent = 'Stopping map preparation…'; setTimeout(showStorage, 1000); }
+    catch (error) { $('storage-status').textContent = 'Unable to stop map preparation: ' + error.message; }
+  };
+  $('clear-storage').onclick = async () => {
+    if (!confirm('Remove all saved prepared map scenes? They can be built again. Shared texture and temporary files will remain. Your recordings and installed game maps will remain.')) return;
+    $('clear-storage').disabled = true;
+    try {
+      const result = await native('clear-prepared-maps');
+      await showStorage();
+      $('storage-status').textContent = `Removed ${result.removed} scene version${result.removed === 1 ? '' : 's'} (${size(result.removedBytes)}).${result.skipped ? ` ${result.skipped} in use by another viewer.` : ''}`;
+    } catch (error) { $('storage-status').textContent = 'Unable to clear prepared maps: ' + error.message; $('clear-storage').disabled = false; }
+  };
+  try { await showLibrary(); showStorage(); } catch (error) { $('status').textContent = error.message; showStorage(); }
+})();
