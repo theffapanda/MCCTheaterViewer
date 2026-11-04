@@ -1,3 +1,0 @@
-8b27b7cc501c81f54b1c1ad11f4e14182d24a6741160f956a5c4ccb192a319e7  desktop/dist/MCCTheaterViewer.Beta.exe
-a3cd3b6f4ca50b9f700d92118a50663cc5954f6a93b7721f8033d3ff0efc8106  desktop/generated/assets.zip
-0caad290d9d2d95c7b24e1c1c44afbe15747c1604d6fc73cde6e059daba7d01d  desktop/generated/assets-manifest.json

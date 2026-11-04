@@ -1,5 +1,0 @@
-Local scene converter (GPL-3.0-or-later).
-Extract vendor/reclaimer-source.zip into vendor/, then use the .NET 9 SDK:
-dotnet publish SceneExtractor.csproj -c Release --self-contained false -o dist
-Upstream: https://github.com/Gravemind2401/Reclaimer/tree/36224d7a4581f2a1f255099bf706aa56be9f6e21
-No game assets are included in this source archive.

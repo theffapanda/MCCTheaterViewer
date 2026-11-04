@@ -1,8 +1,0 @@
-/desktop/generated/assets.zip filter=lfs diff=lfs merge=lfs -text
-/desktop/dist/MCCTheaterViewer.Beta.exe filter=lfs diff=lfs merge=lfs -text
-
-# Runtime sources and frozen inputs are compared byte-for-byte with their manifests.
-# Keep mixed historical LF/CRLF bytes intact even when core.autocrlf is enabled.
-/desktop/web/** -text
-/desktop/tests/fixtures/** -text
-/desktop/generated/assets-manifest.json -text
