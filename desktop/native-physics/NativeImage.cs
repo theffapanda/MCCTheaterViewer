@@ -115,6 +115,15 @@ internal sealed class NativeImage : IDisposable
         allocations.Add(p);
         return p;
     }
+    // Executable host thunks only (the TLS swap around a hosted engine call).
+    internal nint AllocateCode(byte[] code)
+    {
+        nint p = Win.VirtualAlloc(0, (nuint)code.Length, 0x3000, 0x40);
+        if (p == 0) throw new OutOfMemoryException();
+        allocations.Add(p);
+        Marshal.Copy(code, 0, p, code.Length);
+        return p;
+    }
     void Free(nint p)
     {
         if (p == 0) return;

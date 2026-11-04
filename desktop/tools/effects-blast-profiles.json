@@ -1,0 +1,600 @@
+{
+ "version": 1,
+ "source": "installed map: proj+0x158 detonation damage (jpt!) radius bounds +0/+4, as tools/build-combat-profiles.cjs",
+ "maps": {
+  "0770273c58b6b4f9e58351b0cedac94418a58e67aa6da488c9008af97d1d55b3": {
+   "scenario": "levels\\dlc\\spacecamp\\spacecamp",
+   "file": "REMOVED_spacecamp.map",
+   "grenades": {
+    "5794": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 1756,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 88041008
+    }
+   },
+   "noDetonationDamage": {
+    "5811": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "326de8512b08f441f795d21d00f450c3c08db99717915153d1a81c7b2c715a4c": {
+   "scenario": "levels\\dlc\\armory\\armory",
+   "file": "armory.map",
+   "grenades": {
+    "6587": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 2308,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 143289968
+    }
+   },
+   "noDetonationDamage": {
+    "6604": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "cf446dad65705482e80f190cdb7cfed48d204f863c0c74c4d70e2bce6145809a": {
+   "scenario": "levels\\dlc\\bunkerworld\\bunkerworld",
+   "file": "bunkerworld.map",
+   "grenades": {
+    "7067": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 2014,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 125330848
+    }
+   },
+   "noDetonationDamage": {
+    "7084": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "fac4ef3dd62f4f6638dece29cb90efe2ebf5f5f41340e885f51d0c4fa0add2e1": {
+   "scenario": "levels\\multi\\chill\\chill",
+   "file": "chill.map",
+   "grenades": {
+    "5988": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 2109,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 98279184
+    }
+   },
+   "noDetonationDamage": {
+    "6005": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "62264c265fe94b28ffb4d0db1771fa056571285c4823132e45b61180de8ef76a": {
+   "scenario": "levels\\dlc\\chillout\\chillout",
+   "file": "chillout.map",
+   "grenades": {
+    "5458": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 1575,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 118340224
+    }
+   },
+   "noDetonationDamage": {
+    "5475": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "94e85e24d042453d42dcd015c691d29603e12af6eb78ba5aab1d9c2128b6e8bd": {
+   "scenario": "levels\\multi\\construct\\construct",
+   "file": "construct.map",
+   "grenades": {
+    "5902": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 4723,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 154262880
+    }
+   },
+   "noDetonationDamage": {
+    "5919": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "ec5a29b9427388e45ec6dbe6bd9239eb13c635342ebaacd991fd2320b06c80c6": {
+   "scenario": "levels\\multi\\cyberdyne\\cyberdyne",
+   "file": "cyberdyne.map",
+   "grenades": {
+    "6576": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 2646,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 98966576
+    }
+   },
+   "noDetonationDamage": {
+    "6593": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "52d5581a2b78fcb34f41c0f36b490164ce60fd493b776cbeee7453b8135506b5": {
+   "scenario": "levels\\multi\\deadlock\\deadlock",
+   "file": "deadlock.map",
+   "grenades": {
+    "7055": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 3472,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 111163600
+    }
+   },
+   "noDetonationDamage": {
+    "7072": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "8750ea5a3a883523c4d8868f4671717ede31a58ee59d42c6c125776d77eafdab": {
+   "scenario": "levels\\dlc\\descent\\descent",
+   "file": "descent.map",
+   "grenades": {
+    "5731": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 1622,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 109486992
+    }
+   },
+   "noDetonationDamage": {
+    "5748": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "43dacc344a6804d35e706bce3149e7ac4ef378518c041c440bb16dc0030cdbdf": {
+   "scenario": "levels\\dlc\\docks\\docks",
+   "file": "docks.map",
+   "grenades": {
+    "6365": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 2727,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 139632592
+    }
+   },
+   "noDetonationDamage": {
+    "6382": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "3c8d63be6996f51f77a43f0fe999947fcf4ad72309c8da470b6ca035a6959c86": {
+   "scenario": "levels\\dlc\\fortress\\fortress",
+   "file": "fortress.map",
+   "grenades": {
+    "5360": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 4443,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 119879568
+    }
+   },
+   "noDetonationDamage": {
+    "5377": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "11ac7cfa7271a6bac1ba70ddb0061e592a41ccd8719f22f10a33444ec15f0089": {
+   "scenario": "levels\\dlc\\ghosttown\\ghosttown",
+   "file": "ghosttown.map",
+   "grenades": {
+    "5751": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 1875,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 158133024
+    }
+   },
+   "noDetonationDamage": {
+    "5768": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "edaf64dbe716dd14972b3fd3bf3f3277881a18163b77cda16b830459f5d16504": {
+   "scenario": "levels\\multi\\guardian\\guardian",
+   "file": "guardian.map",
+   "grenades": {
+    "5608": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 1879,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 110505776
+    }
+   },
+   "noDetonationDamage": {
+    "5625": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "13312094555a8d58d953d294d11cddf3d0a532f4c1b4dee3e907da422ef52fa6": {
+   "scenario": "levels\\multi\\isolation\\isolation",
+   "file": "isolation.map",
+   "grenades": {
+    "6318": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 2631,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 122682000
+    }
+   },
+   "noDetonationDamage": {
+    "6335": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "05a0187987a508d8a2e765adf05ff765d84c1e5f84728440280fffce03935eb5": {
+   "scenario": "levels\\dlc\\lockout\\lockout",
+   "file": "lockout.map",
+   "grenades": {
+    "5918": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 885,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 129282864
+    }
+   },
+   "noDetonationDamage": {
+    "5935": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "f0e0932dbc73b2a2b904c20e6ba2f9a0ef7ab559272971d4860f79242baddc3a": {
+   "scenario": "levels\\dlc\\midship\\midship",
+   "file": "midship.map",
+   "grenades": {
+    "5495": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 1467,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 80191472
+    }
+   },
+   "noDetonationDamage": {
+    "5512": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "10702fb90541d77d32918e1860e3433c82f2ad11422b65155fb3e719fbbd3ab3": {
+   "scenario": "levels\\multi\\riverworld\\riverworld",
+   "file": "riverworld.map",
+   "grenades": {
+    "6919": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 4484,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 124782752
+    }
+   },
+   "noDetonationDamage": {
+    "6936": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "e4c85c58447aa6d9c85b97057fdff05e51320dde7c3ad394b6655a595b152ca2": {
+   "scenario": "levels\\multi\\s3d_edge\\s3d_edge",
+   "file": "s3d_edge.map",
+   "grenades": {
+    "6182": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 4802,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 209595168
+    }
+   },
+   "noDetonationDamage": {
+    "6199": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "92d261eba365fab4ecb8e226b86fecb60d76858d6c23a539bc597990fb9ed1a7": {
+   "scenario": "levels\\multi\\s3d_turf\\s3d_turf",
+   "file": "s3d_turf.map",
+   "grenades": {
+    "7131": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 5219,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 289184416
+    }
+   },
+   "noDetonationDamage": {
+    "7148": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "aa4cbad74c7306cb9be09b4c280f33e913b2f28161470f76ac80dfe4a9de47bd": {
+   "scenario": "levels\\multi\\s3d_waterfall\\s3d_waterfall",
+   "file": "s3d_waterfall.map",
+   "grenades": {
+    "6626": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 5281,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 358916000
+    }
+   },
+   "noDetonationDamage": {
+    "6643": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "b986213a4c89df56b6f4b8db0e3936be0d656a16c61823aa52618a025c360224": {
+   "scenario": "levels\\multi\\salvation\\salvation",
+   "file": "salvation.map",
+   "grenades": {
+    "5549": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 1814,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 77491984
+    }
+   },
+   "noDetonationDamage": {
+    "5566": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "ee9e38307f4011612a886c29ae84b657cdec46fbea20f73ec6bb0c4d3bef0c45": {
+   "scenario": "levels\\dlc\\sandbox\\sandbox",
+   "file": "sandbox.map",
+   "grenades": {
+    "7926": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 3141,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 138518656
+    }
+   },
+   "noDetonationDamage": {
+    "7943": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "06a5828014dfc222e4e82cb2ec1eb3723164d3d681c040f62910f291e4686c14": {
+   "scenario": "levels\\multi\\shrine\\shrine",
+   "file": "shrine.map",
+   "grenades": {
+    "7241": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 6274,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 127046048
+    }
+   },
+   "noDetonationDamage": {
+    "7258": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "04c19d6bee8c2554d91536e675ead507a56f0585100a3a94d3452f379de41673": {
+   "scenario": "levels\\dlc\\sidewinder\\sidewinder",
+   "file": "sidewinder.map",
+   "grenades": {
+    "7979": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 3619,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 173734080
+    }
+   },
+   "noDetonationDamage": {
+    "7996": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "15e84b3cec1d66a1f774935dd38a7598b8e476f8b7221380fbdc714e4a044ac1": {
+   "scenario": "levels\\multi\\snowbound\\snowbound",
+   "file": "snowbound.map",
+   "grenades": {
+    "6147": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 2599,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 85692976
+    }
+   },
+   "noDetonationDamage": {
+    "6164": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "d1b0a8394dfdec49208e2400547d6486a3e8d34c8c96b6c4dd6aea798538cf3f": {
+   "scenario": "levels\\dlc\\warehouse\\warehouse",
+   "file": "warehouse.map",
+   "grenades": {
+    "7530": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 2305,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 115481184
+    }
+   },
+   "noDetonationDamage": {
+    "7547": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  },
+  "8ca1ffe557defcd3cd30e8a5db951f5ee53ef655c05af9f2c4f19808fe697862": {
+   "scenario": "levels\\multi\\zanzibar\\zanzibar",
+   "file": "zanzibar.map",
+   "grenades": {
+    "7115": {
+     "kind": "claymore",
+     "name": "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade",
+     "damageTagIndex": 3293,
+     "damageName": "objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion",
+     "innerRadius": 0.5,
+     "radius": 1,
+     "sourceOffset": 138650864
+    }
+   },
+   "noDetonationDamage": {
+    "7132": {
+     "kind": "firebomb",
+     "name": "objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade",
+     "detonationDamage": null
+    }
+   }
+  }
+ }
+}

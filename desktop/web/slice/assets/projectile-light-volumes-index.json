@@ -1,0 +1,190 @@
+{
+ "schema": "halo3-projectile-light-volumes-index/v1",
+ "maps": {
+  "80aa0b2c98afc456dd9199eef8fceb75d68730c6d5ab9b979ceadba3dd8367a5": {
+   "file": "projectile-light-volumes-80aa0b2c98af.json",
+   "name": "005_intro",
+   "sha256": "c706d4a209f434e8ae30a33ecc3e48d887cf17232d170392b0b171c688c7c7ac"
+  },
+  "4498e75a9e75fa71c7f5d07925402344c3611d4a01fe98d3309924c74afe1c6d": {
+   "file": "projectile-light-volumes-4498e75a9e75.json",
+   "name": "010_jungle",
+   "sha256": "35c4fa955aed995734f8be3324146b6a8aa193a6f3a7df58f81a0000fb7ef121"
+  },
+  "4ba248cd20a27b2e6fbaf9c7c8a0bb07276786424130a06ee81d13cccd2a3078": {
+   "file": "projectile-light-volumes-4ba248cd20a2.json",
+   "name": "020_base",
+   "sha256": "e7b6304e4125a839969e4d0dbb720ef5ddb4bcbc2b47de21f20f4c6f43938796"
+  },
+  "abc1c0e6d5696660fb253b93c2998cfb4a49bc89f15029539956761e19883d3d": {
+   "file": "projectile-light-volumes-abc1c0e6d569.json",
+   "name": "030_outskirts",
+   "sha256": "6d8f0c2c89d4dab12409e0de8f258cab9ba5fe2ce2fe87cc1ca53bd45449acf1"
+  },
+  "34b4b72ba9a776897767ef0498ec9fd2d161f84742ee792180e8ed29ea8d8930": {
+   "file": "projectile-light-volumes-34b4b72ba9a7.json",
+   "name": "040_voi",
+   "sha256": "fb75ca97e73b1718d9db8e22c78a65ae09e222270b388818008c1ef7e8556cff"
+  },
+  "7d9df36d7ce8bac69a78149aec7e3cef0f9cb2e85038e65c9b68184f4b4cfd18": {
+   "file": "projectile-light-volumes-7d9df36d7ce8.json",
+   "name": "050_floodvoi",
+   "sha256": "c939367fcc2023b4307aa0d082e137fe305978c895f64a20b79dc5ab05677d01"
+  },
+  "61a3f6b45f8840c7b0859013c20eed729621c057f66de27ba83165196d90b219": {
+   "file": "projectile-light-volumes-61a3f6b45f88.json",
+   "name": "070_waste",
+   "sha256": "12ff200d5323e7270e21d891b22c9445ea3a5aa2b982028b824f47fd1562a3a7"
+  },
+  "d4b5b71eb66503f7f9a206c2e37d77788b633495766a9d18b949f1ef2dec2868": {
+   "file": "projectile-light-volumes-d4b5b71eb665.json",
+   "name": "100_citadel",
+   "sha256": "8deaef655a1776cf5f1666e7a2a12ba1a05d6ae1edc11d5b8a7e97d4973794c7"
+  },
+  "a81d0aa04b377ed897fa66a4fb55a10a86621941ab2e6fa2757b47dcf8b8562d": {
+   "file": "projectile-light-volumes-a81d0aa04b37.json",
+   "name": "110_hc",
+   "sha256": "68960b0d219050a491bc4ec308ca29ba4cd07afbf575c74ec83aa6a097dbdd59"
+  },
+  "a3d3b1a1ead410826205e6abd11acaf1ad2a4a3937cc2d9c23f31543844c2320": {
+   "file": "projectile-light-volumes-a3d3b1a1ead4.json",
+   "name": "120_halo",
+   "sha256": "00bb5644c4cc95a65b93191acabaf3963a5d32003f33d8504dbf8a8d955d8630"
+  },
+  "eff7dda4a275cd0ea807fe2d5d2e18b7c43bca824582cab75c397130cdad8701": {
+   "file": "projectile-light-volumes-eff7dda4a275.json",
+   "name": "130_epilogue",
+   "sha256": "d4e8466dbd2c68b306c6ca6a2c20cbf51bb70033665f983b4d411f6315afad84"
+  },
+  "326de8512b08f441f795d21d00f450c3c08db99717915153d1a81c7b2c715a4c": {
+   "file": "projectile-light-volumes-326de8512b08.json",
+   "name": "armory",
+   "sha256": "9bf773b72d9a98858116af612ff6bd45b33e4b2ebc812545c144fcc3af1df166"
+  },
+  "cf446dad65705482e80f190cdb7cfed48d204f863c0c74c4d70e2bce6145809a": {
+   "file": "projectile-light-volumes-cf446dad6570.json",
+   "name": "bunkerworld",
+   "sha256": "e84bdd0de16e1324212f76d7a5e72f329f55cc04175cad6a224762561e314f29"
+  },
+  "fac4ef3dd62f4f6638dece29cb90efe2ebf5f5f41340e885f51d0c4fa0add2e1": {
+   "file": "projectile-light-volumes-fac4ef3dd62f.json",
+   "name": "chill",
+   "sha256": "8606685304271f514e472ab5912a4b19af2ebb209eedd026eb7e503aee250e50"
+  },
+  "62264c265fe94b28ffb4d0db1771fa056571285c4823132e45b61180de8ef76a": {
+   "file": "projectile-light-volumes-62264c265fe9.json",
+   "name": "chillout",
+   "sha256": "24d992507cb5f3080ae785f54d4be604fc1ffe44301fae35a61c7599872d0f65"
+  },
+  "94e85e24d042453d42dcd015c691d29603e12af6eb78ba5aab1d9c2128b6e8bd": {
+   "file": "projectile-light-volumes-94e85e24d042.json",
+   "name": "construct",
+   "sha256": "73cb4a23387989c6b2edf7773cfc3b710c8e50ba8420605d0b380bdb44f50117"
+  },
+  "ec5a29b9427388e45ec6dbe6bd9239eb13c635342ebaacd991fd2320b06c80c6": {
+   "file": "projectile-light-volumes-ec5a29b94273.json",
+   "name": "cyberdyne",
+   "sha256": "b6032053abf91fd03c81689f7d9b8fc48e056d9e0398c86b4eac4af5954043dc"
+  },
+  "52d5581a2b78fcb34f41c0f36b490164ce60fd493b776cbeee7453b8135506b5": {
+   "file": "projectile-light-volumes-52d5581a2b78.json",
+   "name": "deadlock",
+   "sha256": "4d1d0ab4edd9cbc9f8797496b25177fbe831defbd2b4b91e484dd8bd7e5c8add"
+  },
+  "8750ea5a3a883523c4d8868f4671717ede31a58ee59d42c6c125776d77eafdab": {
+   "file": "projectile-light-volumes-8750ea5a3a88.json",
+   "name": "descent",
+   "sha256": "bc602a68e3160db5c75c95ed384e83ff6154b18e4a8cc09aaeb131d530b8db99"
+  },
+  "43dacc344a6804d35e706bce3149e7ac4ef378518c041c440bb16dc0030cdbdf": {
+   "file": "projectile-light-volumes-43dacc344a68.json",
+   "name": "docks",
+   "sha256": "496fd8b299239e2328b40d1ccac0a76f42807890bfc1bf71447591ecae7dc39e"
+  },
+  "3c8d63be6996f51f77a43f0fe999947fcf4ad72309c8da470b6ca035a6959c86": {
+   "file": "projectile-light-volumes-3c8d63be6996.json",
+   "name": "fortress",
+   "sha256": "58c2f44ddfc28cd4a4a401f971dd8d315972012c054db6422275378390c2e758"
+  },
+  "11ac7cfa7271a6bac1ba70ddb0061e592a41ccd8719f22f10a33444ec15f0089": {
+   "file": "projectile-light-volumes-11ac7cfa7271.json",
+   "name": "ghosttown",
+   "sha256": "5a28e680b939181c00ddf80f5c593fb0693c3216cfd7332c04f31039cdc52fad"
+  },
+  "edaf64dbe716dd14972b3fd3bf3f3277881a18163b77cda16b830459f5d16504": {
+   "file": "projectile-light-volumes-edaf64dbe716.json",
+   "name": "guardian",
+   "sha256": "76192b795e0b881faffb0f5515cf2a12e5e8f6ff80f3ed7ba0844715beaae80d"
+  },
+  "13312094555a8d58d953d294d11cddf3d0a532f4c1b4dee3e907da422ef52fa6": {
+   "file": "projectile-light-volumes-13312094555a.json",
+   "name": "isolation",
+   "sha256": "2a4961399493270e69a0b1db18f30610165417961ab79522b889da83d6df94c2"
+  },
+  "05a0187987a508d8a2e765adf05ff765d84c1e5f84728440280fffce03935eb5": {
+   "file": "projectile-light-volumes-05a0187987a5.json",
+   "name": "lockout",
+   "sha256": "efb3c7d5d684a27b2be0619876e4d0195f493dded12c67796e634c34c7259e94"
+  },
+  "f0e0932dbc73b2a2b904c20e6ba2f9a0ef7ab559272971d4860f79242baddc3a": {
+   "file": "projectile-light-volumes-f0e0932dbc73.json",
+   "name": "midship",
+   "sha256": "c9df05c864054da18a338d32009401ce26ef81d908541afa86f6b91ba3fc15b7"
+  },
+  "10702fb90541d77d32918e1860e3433c82f2ad11422b65155fb3e719fbbd3ab3": {
+   "file": "projectile-light-volumes-10702fb90541.json",
+   "name": "riverworld",
+   "sha256": "6a0c325871baa59961786ceab50d4efbe6f27f91c039d8ab08d6adb48cb9f5aa"
+  },
+  "e4c85c58447aa6d9c85b97057fdff05e51320dde7c3ad394b6655a595b152ca2": {
+   "file": "projectile-light-volumes-e4c85c58447a.json",
+   "name": "s3d_edge",
+   "sha256": "89b755e25bd3b8c555a899afc8ebfb1d8386ea0226c7bb5ab032e8b3069d6733"
+  },
+  "92d261eba365fab4ecb8e226b86fecb60d76858d6c23a539bc597990fb9ed1a7": {
+   "file": "projectile-light-volumes-92d261eba365.json",
+   "name": "s3d_turf",
+   "sha256": "5d7136742979b2f0c8e2224cf62e7fd388794fae3495370e025ea31fad42988a"
+  },
+  "aa4cbad74c7306cb9be09b4c280f33e913b2f28161470f76ac80dfe4a9de47bd": {
+   "file": "projectile-light-volumes-aa4cbad74c73.json",
+   "name": "s3d_waterfall",
+   "sha256": "cc659ba7842ae1093b12b5a1247427abd68cdb9ac0182ec6317a9a1699fe16a4"
+  },
+  "b986213a4c89df56b6f4b8db0e3936be0d656a16c61823aa52618a025c360224": {
+   "file": "projectile-light-volumes-b986213a4c89.json",
+   "name": "salvation",
+   "sha256": "752dd13b4db6c69dd27e617345b1b5680bdd05e57159b0f51b34639977b10dd3"
+  },
+  "ee9e38307f4011612a886c29ae84b657cdec46fbea20f73ec6bb0c4d3bef0c45": {
+   "file": "projectile-light-volumes-ee9e38307f40.json",
+   "name": "sandbox",
+   "sha256": "074e58c21331456cc34267b006ce0e5a6df3ece79132eb751fbd68dd983a24ac"
+  },
+  "06a5828014dfc222e4e82cb2ec1eb3723164d3d681c040f62910f291e4686c14": {
+   "file": "projectile-light-volumes-06a5828014df.json",
+   "name": "shrine",
+   "sha256": "212c033f53e8f29c587ed9ffc4fd2526b84ea6c910a9396315becb4a679c8adf"
+  },
+  "04c19d6bee8c2554d91536e675ead507a56f0585100a3a94d3452f379de41673": {
+   "file": "projectile-light-volumes-04c19d6bee8c.json",
+   "name": "sidewinder",
+   "sha256": "ee152dd9848097cc8d9e30b747e436f1c1646439ed55dbebf794071dffc60a31"
+  },
+  "15e84b3cec1d66a1f774935dd38a7598b8e476f8b7221380fbdc714e4a044ac1": {
+   "file": "projectile-light-volumes-15e84b3cec1d.json",
+   "name": "snowbound",
+   "sha256": "0ca9c8f56b2d775734e59bcaa7081dcdeb07608d1affa53550756cc93a278a60"
+  },
+  "d1b0a8394dfdec49208e2400547d6486a3e8d34c8c96b6c4dd6aea798538cf3f": {
+   "file": "projectile-light-volumes-d1b0a8394dfd.json",
+   "name": "warehouse",
+   "sha256": "0478e0e8bed4ccafbb6c03ce76e7151cf4cd1c1a9e9f473d5ba3001d37ee2c2e"
+  },
+  "8ca1ffe557defcd3cd30e8a5db951f5ee53ef655c05af9f2c4f19808fe697862": {
+   "file": "projectile-light-volumes-8ca1ffe557de.json",
+   "name": "zanzibar",
+   "sha256": "8487fec319c5f65ac4bfcb93edbb7d85acfaaeb43f08c2073f875de8e3abc920"
+  }
+ }
+}

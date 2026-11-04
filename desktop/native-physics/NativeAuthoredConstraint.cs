@@ -6,8 +6,10 @@ internal sealed class NativeAuthoredConstraint
     internal readonly nint Address;
     readonly nint data;
     readonly bool ragdoll;
-    readonly List<(nint Address,int Type)> motors=new();
+    readonly List<(nint Address,int Type,float Maximum,float Minimum)> motors=new();
     internal readonly string BodyA,BodyB;
+    internal readonly int NodeA,NodeB;
+    internal bool Motorised=>motors.Count>0;
     readonly NativeImage image;
     [UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate nint Initialize(nint self);
     [UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate void Frame(nint self,nint pivotA,nint pivotB,nint axisA,nint axisB,nint perpendicularA,nint perpendicularB);
@@ -18,7 +20,7 @@ internal sealed class NativeAuthoredConstraint
     internal NativeAuthoredConstraint(NativeImage image,JsonElement model,JsonElement definition,JsonElement binding,
         string bodyA,NativeBody a,string bodyB,NativeBody b,bool motorsEnabled)
     {
-        this.image=image;BodyA=bodyA;BodyB=bodyB;
+        this.image=image;BodyA=bodyA;BodyB=bodyB;NodeA=definition.GetProperty("NodeA").GetInt32();NodeB=definition.GetProperty("NodeB").GetInt32();
         ragdoll=binding.GetProperty("Type").GetProperty("name").GetString()=="Ragdoll";
         if(definition.GetProperty("AScale").GetSingle()!=1||definition.GetProperty("BScale").GetSingle()!=1)
             throw new NotSupportedException("Scaled constraint frames require native compound-body conversion");
@@ -53,7 +55,7 @@ internal sealed class NativeAuthoredConstraint
                 nint old=Marshal.ReadIntPtr(image.Base+0x1fcf4c8);nint motor;
                 try{Marshal.WriteIntPtr(image.Base+0x1fcf4c8,arena);motor=image.Function<Motor>(0x162d68)(context,desc,initial);}
                 finally{Marshal.WriteIntPtr(image.Base+0x1fcf4c8,old);}
-                motors.Add((motor,motorType));
+                motors.Add((motor,motorType,source.GetProperty("MaximumForce").GetSingle(),source.GetProperty("MinimumForce").GetSingle()));
                 if(ragdoll)image.Function<RagMotor>(0x43c370)(data,new[]{0,2,1}[i],motor);
                 else {NativeImage.Float(data+0xbc,NativeImage.Float(initial));image.Function<HingeMotor>(0x417420)(data,motor);}
             }
@@ -62,6 +64,33 @@ internal sealed class NativeAuthoredConstraint
         Marshal.WriteByte(data+0xb2,enabled?(byte)1:(byte)0);Marshal.WriteByte(data+(ragdoll?0x112:0xca),enabled?(byte)0:(byte)1);
         Address=image.Allocate(0x58);image.Function<Instance>(0x417c20)(Address,a.Address,b.Address,data);
     }
+    // H3EK 481300 (from B25B30): each motor's force is the authored PHMO
+    // minimum + (maximum - minimum) * strength, stored as max force +1C and its
+    // negation as min force +18. Raw tag values, not the converted motor.
+    internal void SetStrength(float strength)
+    {
+        foreach(var m in motors){float force=(m.Maximum-m.Minimum)*strength+m.Minimum;NativeImage.Float(m.Address+0x1c,force);NativeImage.Float(m.Address+0x18,-force);}
+    }
+    // H3EK B251C0 target for this constraint from D, node B's relaxation rotation
+    // relative to its default (Halo 3x3: forward, left, up). Limited hinge
+    // (47D880): atan2f(D.left.x, D.left.y) into data +BC. Ragdoll (47D980, flag
+    // 0): 41ECB0 transposes D; 625B40 makes its forward/left/up the hkRotation
+    // columns; E8660 multiplies by the three columns at data +70; A3E90 stores
+    // the result at data +C0..+EF.
+    internal void SetTarget(float[] d)
+    {
+        if(!Motorised)return;
+        if(!ragdoll){NativeImage.Float(data+0xbc,MathF.Atan2(d[3],d[4]));return;}
+        float[][] a=[[d[0],d[3],d[6]],[d[1],d[4],d[7]],[d[2],d[5],d[8]]];
+        for(int column=0;column<3;column++){
+            nint b=data+0x70+column*16,output=data+0xc0+column*16;
+            float bx=NativeImage.Float(b),by=NativeImage.Float(b+4),bz=NativeImage.Float(b+8);
+            for(int lane=0;lane<3;lane++)NativeImage.Float(output+lane*4,a[0][lane]*bx+a[1][lane]*by+a[2][lane]*bz);
+            NativeImage.Float(output+12,0);
+        }
+    }
+    internal float[] MotorForces=>motors.Select(m=>NativeImage.Float(m.Address+0x1c)).ToArray();
+    internal float[] Target=>ragdoll?Enumerable.Range(0,12).Select(i=>NativeImage.Float(data+0xc0+i*4)).ToArray():[NativeImage.Float(data+0xbc)];
     internal object Snapshot()=>new {bodyA=BodyA,bodyB=BodyB,type=ragdoll?"Ragdoll":"LimitedHinge",ownerAttached=Marshal.ReadIntPtr(Address+0x10)!=0,
         frames=Enumerable.Range(0,32).Select(i=>NativeImage.Float(data+0x30+i*4)).ToArray(),
         motorsEnabled=Marshal.ReadByte(data+0xb2)!=0,

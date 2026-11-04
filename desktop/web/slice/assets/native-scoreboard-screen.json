@@ -1,0 +1,1546 @@
+{
+ "schema": "halo3-native-scoreboard-screen/v2",
+ "source": "MCC cyberdyne.map scoreboard screen and skins; shared bitmap assets retained",
+ "screen": {
+  "bounds": {
+   "top": -293,
+   "left": -176,
+   "bottom": 280,
+   "right": 176
+  },
+  "groups": [
+   {
+    "name": "",
+    "flags": [
+     "do not apply old content upscaling"
+    ],
+    "bounds": {
+     "top": 0,
+     "left": 0,
+     "bottom": 0,
+     "right": 0
+    },
+    "list": null,
+    "texts": [
+     {
+      "kind": "text",
+      "name": "message",
+      "bounds": {
+       "top": 2,
+       "left": 0,
+       "bottom": 32,
+       "right": 352
+      },
+      "flags": [
+       "do not apply old content upscaling",
+       "large text buffer (255 chars)",
+       "left justify"
+      ],
+      "renderDepthBias": 2,
+      "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+      "value": null,
+      "font": "MCC/BodyText"
+     },
+     {
+      "kind": "text",
+      "name": "title",
+      "bounds": {
+       "top": 28,
+       "left": 37,
+       "bottom": 56,
+       "right": 300
+      },
+      "flags": [
+       "do not apply old content upscaling",
+       "left justify"
+      ],
+      "renderDepthBias": 2,
+      "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+      "value": null,
+      "font": "MCC/BodyText"
+     }
+    ],
+    "bitmaps": []
+   },
+   {
+    "name": "score",
+    "flags": [
+     "do not apply old content upscaling",
+     "not loaded upon initialization"
+    ],
+    "bounds": {
+     "top": 0,
+     "left": 0,
+     "bottom": 0,
+     "right": 0
+    },
+    "list": {
+     "bounds": {
+      "top": 55,
+      "left": 0,
+      "bottom": 0,
+      "right": 0
+     },
+     "skin": "ui\\halox\\scoreboard\\scoreboard",
+     "itemTops": [
+      0,
+      28,
+      56,
+      84,
+      112,
+      140,
+      168,
+      196,
+      224,
+      252,
+      280,
+      308,
+      336,
+      364,
+      392,
+      420,
+      448,
+      476
+     ]
+    },
+    "texts": [
+     {
+      "kind": "text",
+      "name": "score",
+      "bounds": {
+       "top": 28,
+       "left": 279,
+       "bottom": 62,
+       "right": 352
+      },
+      "flags": [
+       "do not apply old content upscaling"
+      ],
+      "renderDepthBias": 2,
+      "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+      "value": "score",
+      "font": "MCC/BodyText"
+     }
+    ],
+    "bitmaps": [
+     {
+      "kind": "bitmap",
+      "name": "",
+      "bounds": {
+       "top": 27,
+       "left": 0,
+       "bottom": 53,
+       "right": 352
+      },
+      "flags": [
+       "do not apply old content upscaling",
+       "scale to fit bounds"
+      ],
+      "renderDepthBias": 0,
+      "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+      "bitmap": "ui\\halox\\common\\common_bitmaps\\black_25",
+      "sequence": 0,
+      "frame": 0,
+      "blend": "alpha blend"
+     },
+     {
+      "kind": "bitmap",
+      "name": "",
+      "bounds": {
+       "top": 26,
+       "left": 0,
+       "bottom": 27,
+       "right": 352
+      },
+      "flags": [
+       "do not apply old content upscaling",
+       "scale to fit bounds"
+      ],
+      "renderDepthBias": 1,
+      "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+      "bitmap": "ui\\halox\\pregame_lobby\\line_ui",
+      "sequence": 0,
+      "frame": 0,
+      "blend": "alpha blend"
+     }
+    ]
+   },
+   {
+    "name": "round_score",
+    "flags": [
+     "do not apply old content upscaling",
+     "not loaded upon initialization"
+    ],
+    "bounds": {
+     "top": 0,
+     "left": -32,
+     "bottom": 0,
+     "right": 0
+    },
+    "list": {
+     "bounds": {
+      "top": 55,
+      "left": 0,
+      "bottom": 0,
+      "right": 0
+     },
+     "skin": "ui\\halox\\scoreboard\\scoreboard_round_score",
+     "itemTops": [
+      0,
+      28,
+      56,
+      84,
+      112,
+      140,
+      168,
+      196,
+      224,
+      252,
+      280,
+      308,
+      336,
+      364,
+      392,
+      420,
+      448,
+      476
+     ]
+    },
+    "texts": [
+     {
+      "kind": "text",
+      "name": "score",
+      "bounds": {
+       "top": 28,
+       "left": 279,
+       "bottom": 62,
+       "right": 352
+      },
+      "flags": [
+       "do not apply old content upscaling"
+      ],
+      "renderDepthBias": 2,
+      "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+      "value": "score",
+      "font": "MCC/BodyText"
+     },
+     {
+      "kind": "text",
+      "name": "round_score",
+      "bounds": {
+       "top": 28,
+       "left": 356,
+       "bottom": 62,
+       "right": 429
+      },
+      "flags": [
+       "do not apply old content upscaling"
+      ],
+      "renderDepthBias": 2,
+      "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+      "value": "round_score",
+      "font": "MCC/BodyText"
+     }
+    ],
+    "bitmaps": [
+     {
+      "kind": "bitmap",
+      "name": "",
+      "bounds": {
+       "top": 27,
+       "left": 0,
+       "bottom": 53,
+       "right": 429
+      },
+      "flags": [
+       "do not apply old content upscaling",
+       "scale to fit bounds"
+      ],
+      "renderDepthBias": 0,
+      "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+      "bitmap": "ui\\halox\\common\\common_bitmaps\\black_25",
+      "sequence": 0,
+      "frame": 0,
+      "blend": "alpha blend"
+     },
+     {
+      "kind": "bitmap",
+      "name": "",
+      "bounds": {
+       "top": 26,
+       "left": 0,
+       "bottom": 27,
+       "right": 429
+      },
+      "flags": [
+       "do not apply old content upscaling",
+       "scale to fit bounds"
+      ],
+      "renderDepthBias": 1,
+      "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+      "bitmap": "ui\\halox\\pregame_lobby\\line_ui",
+      "sequence": 0,
+      "frame": 0,
+      "blend": "alpha blend"
+     }
+    ]
+   }
+  ]
+ },
+ "skins": {
+  "score": {
+   "tag": "ui\\halox\\scoreboard\\scoreboard",
+   "texts": [
+    {
+     "kind": "text",
+     "name": "place",
+     "bounds": {
+      "top": 2,
+      "left": 0,
+      "bottom": 32,
+      "right": 30
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "no drop shadow",
+      "string from exported text"
+     ],
+     "renderDepthBias": 89,
+     "animation": "ui\\halox\\scoreboard\\animations\\scoreboard_text",
+     "value": "place",
+     "font": "MCC/BodyText"
+    },
+    {
+     "kind": "text",
+     "name": "name",
+     "bounds": {
+      "top": 2,
+      "left": 60,
+      "bottom": 32,
+      "right": 237
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "left justify",
+      "string from exported text"
+     ],
+     "renderDepthBias": 90,
+     "animation": "ui\\halox\\scoreboard\\animations\\scoreboard_text",
+     "value": "player_name",
+     "font": "MCC/BodyText"
+    },
+    {
+     "kind": "text",
+     "name": "team_bar",
+     "bounds": {
+      "top": 2,
+      "left": 36,
+      "bottom": 32,
+      "right": 275
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "left justify",
+      "string from exported text"
+     ],
+     "renderDepthBias": 90,
+     "animation": "ui\\halox\\scoreboard\\animations\\scoreboard_text",
+     "value": "player_name",
+     "font": "MCC/BodyText"
+    },
+    {
+     "kind": "text",
+     "name": "service_tag",
+     "bounds": {
+      "top": 2,
+      "left": 237,
+      "bottom": 32,
+      "right": 277
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "no drop shadow",
+      "string from exported text"
+     ],
+     "renderDepthBias": 89,
+     "animation": "ui\\halox\\scoreboard\\animations\\scoreboard_text",
+     "value": "service_tag",
+     "font": "MCC/BodyText"
+    },
+    {
+     "kind": "text",
+     "name": "score",
+     "bounds": {
+      "top": 2,
+      "left": 279,
+      "bottom": 32,
+      "right": 352
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "string from exported text"
+     ],
+     "renderDepthBias": 89,
+     "animation": "ui\\halox\\scoreboard\\animations\\scoreboard_text",
+     "value": "score",
+     "font": "MCC/BodyText"
+    }
+   ],
+   "bitmaps": [
+    {
+     "kind": "bitmap",
+     "name": "base_color",
+     "bounds": {
+      "top": 0,
+      "left": 0,
+      "bottom": 26,
+      "right": 352
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "scale to fit bounds"
+     ],
+     "renderDepthBias": 83,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+     "bitmap": "ui\\halox\\scoreboard\\player_ui",
+     "sequence": 0,
+     "frame": 0,
+     "blend": "alpha blend"
+    },
+    {
+     "kind": "bitmap",
+     "name": "top_hilite",
+     "bounds": {
+      "top": 0,
+      "left": 0,
+      "bottom": 2,
+      "right": 352
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "scale to fit bounds"
+     ],
+     "renderDepthBias": 87,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\standard_list_bitmaps",
+     "bitmap": "ui\\halox\\scoreboard\\scoreboard_ui",
+     "sequence": 0,
+     "frame": 1,
+     "blend": "alpha blend"
+    },
+    {
+     "kind": "bitmap",
+     "name": "player_emblem",
+     "bounds": {
+      "top": 2,
+      "left": 35,
+      "bottom": 24,
+      "right": 57
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "render as player emblem",
+      "scale to fit bounds"
+     ],
+     "renderDepthBias": 87,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+     "bitmap": "ui\\halox\\start_menu\\panes\\common\\start_menu_emblems_ui",
+     "sequence": 0,
+     "frame": 0,
+     "blend": "alpha blend"
+    },
+    {
+     "kind": "bitmap",
+     "name": "ring_of_light",
+     "bounds": {
+      "top": 0,
+      "left": -27,
+      "bottom": 26,
+      "right": -2
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "scale to fit bounds"
+     ],
+     "renderDepthBias": 85,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+     "bitmap": "ui\\halox\\common\\roster\\ringspeak_ui",
+     "sequence": 0,
+     "frame": 0,
+     "blend": "alpha blend"
+    },
+    {
+     "kind": "bitmap",
+     "name": "observer",
+     "bounds": {
+      "top": 4,
+      "left": 35,
+      "bottom": 0,
+      "right": 0
+     },
+     "flags": [
+      "do not apply old content upscaling"
+     ],
+     "renderDepthBias": 87,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+     "bitmap": "ui\\halox\\common\\roster\\observer_ui",
+     "sequence": 0,
+     "frame": 0,
+     "blend": "alpha blend"
+    },
+    {
+     "kind": "bitmap",
+     "name": "bottom_hilite",
+     "bounds": {
+      "top": 24,
+      "left": 0,
+      "bottom": 26,
+      "right": 352
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "scale to fit bounds"
+     ],
+     "renderDepthBias": 87,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\standard_list_bitmaps",
+     "bitmap": "ui\\halox\\scoreboard\\scoreboard_ui",
+     "sequence": 0,
+     "frame": 1,
+     "blend": "alpha blend"
+    },
+    {
+     "kind": "bitmap",
+     "name": "team_bar",
+     "bounds": {
+      "top": 0,
+      "left": 0,
+      "bottom": 26,
+      "right": 352
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "scale to fit bounds"
+     ],
+     "renderDepthBias": 83,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+     "bitmap": "ui\\halox\\scoreboard\\scoreboard_ui",
+     "sequence": 1,
+     "frame": 0,
+     "blend": "alpha blend"
+    },
+    {
+     "kind": "bitmap",
+     "name": "connectivity_rating",
+     "bounds": {
+      "top": 0,
+      "left": 354,
+      "bottom": 26,
+      "right": 361
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "scale to fit bounds"
+     ],
+     "renderDepthBias": 85,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+     "bitmap": "ui\\halox\\game_details\\connection_quality",
+     "sequence": 0,
+     "frame": 0,
+     "blend": "alpha blend"
+    },
+    {
+     "kind": "bitmap",
+     "name": "dead",
+     "bounds": {
+      "top": 0,
+      "left": 32,
+      "bottom": 0,
+      "right": 0
+     },
+     "flags": [
+      "do not apply old content upscaling"
+     ],
+     "renderDepthBias": 86,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+     "bitmap": "ui\\halox\\scoreboard\\dead_player_ui",
+     "sequence": 0,
+     "frame": 0,
+     "blend": "alpha blend"
+    }
+   ]
+  },
+  "round_score": {
+   "tag": "ui\\halox\\scoreboard\\scoreboard_round_score",
+   "texts": [
+    {
+     "kind": "text",
+     "name": "place",
+     "bounds": {
+      "top": 2,
+      "left": 0,
+      "bottom": 32,
+      "right": 30
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "no drop shadow",
+      "string from exported text"
+     ],
+     "renderDepthBias": 89,
+     "animation": "ui\\halox\\scoreboard\\animations\\scoreboard_text",
+     "value": "place",
+     "font": "MCC/BodyText"
+    },
+    {
+     "kind": "text",
+     "name": "name",
+     "bounds": {
+      "top": 2,
+      "left": 60,
+      "bottom": 32,
+      "right": 237
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "left justify",
+      "string from exported text"
+     ],
+     "renderDepthBias": 90,
+     "animation": "ui\\halox\\scoreboard\\animations\\scoreboard_text",
+     "value": "player_name",
+     "font": "MCC/BodyText"
+    },
+    {
+     "kind": "text",
+     "name": "team_bar",
+     "bounds": {
+      "top": 2,
+      "left": 36,
+      "bottom": 32,
+      "right": 275
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "left justify",
+      "string from exported text"
+     ],
+     "renderDepthBias": 90,
+     "animation": "ui\\halox\\scoreboard\\animations\\scoreboard_text",
+     "value": "player_name",
+     "font": "MCC/BodyText"
+    },
+    {
+     "kind": "text",
+     "name": "service_tag",
+     "bounds": {
+      "top": 2,
+      "left": 237,
+      "bottom": 32,
+      "right": 275
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "no drop shadow",
+      "right justify",
+      "string from exported text"
+     ],
+     "renderDepthBias": 89,
+     "animation": "ui\\halox\\scoreboard\\animations\\scoreboard_text",
+     "value": "service_tag",
+     "font": "MCC/BodyText"
+    },
+    {
+     "kind": "text",
+     "name": "score",
+     "bounds": {
+      "top": 2,
+      "left": 279,
+      "bottom": 32,
+      "right": 352
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "string from exported text"
+     ],
+     "renderDepthBias": 89,
+     "animation": "ui\\halox\\scoreboard\\animations\\scoreboard_text",
+     "value": "score",
+     "font": "MCC/BodyText"
+    },
+    {
+     "kind": "text",
+     "name": "round_score",
+     "bounds": {
+      "top": 2,
+      "left": 356,
+      "bottom": 32,
+      "right": 429
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "string from exported text"
+     ],
+     "renderDepthBias": 89,
+     "animation": "ui\\halox\\scoreboard\\animations\\scoreboard_text",
+     "value": "round_score",
+     "font": "MCC/BodyText"
+    }
+   ],
+   "bitmaps": [
+    {
+     "kind": "bitmap",
+     "name": "base_color",
+     "bounds": {
+      "top": 0,
+      "left": 0,
+      "bottom": 26,
+      "right": 429
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "scale to fit bounds"
+     ],
+     "renderDepthBias": 83,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+     "bitmap": "ui\\halox\\scoreboard\\player_ui",
+     "sequence": 0,
+     "frame": 1,
+     "blend": "alpha blend"
+    },
+    {
+     "kind": "bitmap",
+     "name": "top_hilite",
+     "bounds": {
+      "top": 0,
+      "left": 0,
+      "bottom": 2,
+      "right": 429
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "scale to fit bounds"
+     ],
+     "renderDepthBias": 87,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\standard_list_bitmaps",
+     "bitmap": "ui\\halox\\scoreboard\\scoreboard_ui",
+     "sequence": 0,
+     "frame": 1,
+     "blend": "alpha blend"
+    },
+    {
+     "kind": "bitmap",
+     "name": "player_emblem",
+     "bounds": {
+      "top": 2,
+      "left": 35,
+      "bottom": 24,
+      "right": 57
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "render as player emblem",
+      "scale to fit bounds"
+     ],
+     "renderDepthBias": 87,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+     "bitmap": "ui\\halox\\start_menu\\panes\\common\\start_menu_emblems_ui",
+     "sequence": 0,
+     "frame": 0,
+     "blend": "alpha blend"
+    },
+    {
+     "kind": "bitmap",
+     "name": "ring_of_light",
+     "bounds": {
+      "top": 0,
+      "left": -27,
+      "bottom": 26,
+      "right": -2
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "scale to fit bounds"
+     ],
+     "renderDepthBias": 85,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+     "bitmap": "ui\\halox\\common\\roster\\ringspeak_ui",
+     "sequence": 0,
+     "frame": 0,
+     "blend": "alpha blend"
+    },
+    {
+     "kind": "bitmap",
+     "name": "observer",
+     "bounds": {
+      "top": 4,
+      "left": 35,
+      "bottom": 0,
+      "right": 0
+     },
+     "flags": [
+      "do not apply old content upscaling"
+     ],
+     "renderDepthBias": 87,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+     "bitmap": "ui\\halox\\common\\roster\\observer_ui",
+     "sequence": 0,
+     "frame": 0,
+     "blend": "alpha blend"
+    },
+    {
+     "kind": "bitmap",
+     "name": "bottom_hilite",
+     "bounds": {
+      "top": 24,
+      "left": 0,
+      "bottom": 26,
+      "right": 429
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "scale to fit bounds"
+     ],
+     "renderDepthBias": 87,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\standard_list_bitmaps",
+     "bitmap": "ui\\halox\\scoreboard\\scoreboard_ui",
+     "sequence": 0,
+     "frame": 1,
+     "blend": "alpha blend"
+    },
+    {
+     "kind": "bitmap",
+     "name": "team_bar",
+     "bounds": {
+      "top": 0,
+      "left": 0,
+      "bottom": 26,
+      "right": 429
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "scale to fit bounds"
+     ],
+     "renderDepthBias": 83,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+     "bitmap": "ui\\halox\\scoreboard\\player_ui",
+     "sequence": 0,
+     "frame": 2,
+     "blend": "alpha blend"
+    },
+    {
+     "kind": "bitmap",
+     "name": "connectivity_rating",
+     "bounds": {
+      "top": 0,
+      "left": 433,
+      "bottom": 26,
+      "right": 440
+     },
+     "flags": [
+      "do not apply old content upscaling",
+      "scale to fit bounds"
+     ],
+     "renderDepthBias": 85,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+     "bitmap": "ui\\halox\\game_details\\connection_quality",
+     "sequence": 0,
+     "frame": 0,
+     "blend": "alpha blend"
+    },
+    {
+     "kind": "bitmap",
+     "name": "dead",
+     "bounds": {
+      "top": 0,
+      "left": 32,
+      "bottom": 0,
+      "right": 0
+     },
+     "flags": [
+      "do not apply old content upscaling"
+     ],
+     "renderDepthBias": 86,
+     "animation": "ui\\halox\\global_animations\\animation_collections\\basic_fade",
+     "bitmap": "ui\\halox\\scoreboard\\dead_player_ui",
+     "sequence": 0,
+     "frame": 0,
+     "blend": "alpha blend"
+    }
+   ]
+  }
+ },
+ "tints": {
+  "textPlayer": [
+   [
+    1,
+    1,
+    1,
+    1
+   ],
+   [
+    1,
+    1,
+    1,
+    1
+   ],
+   [
+    1,
+    1,
+    1,
+    1
+   ],
+   [
+    1,
+    1,
+    0.901961,
+    0.901961
+   ],
+   [
+    1,
+    1,
+    0.901961,
+    0.901961
+   ],
+   [
+    1,
+    1,
+    1,
+    1
+   ],
+   [
+    1,
+    0.960784,
+    0.87451,
+    0.807843
+   ],
+   [
+    1,
+    0.960784,
+    0.87451,
+    0.807843
+   ],
+   [
+    1,
+    1,
+    1,
+    1
+   ],
+   [
+    1,
+    1,
+    0.941176,
+    0.831373
+   ],
+   [
+    1,
+    1,
+    0.941176,
+    0.831373
+   ],
+   [
+    1,
+    1,
+    1,
+    0.992157
+   ],
+   [
+    1,
+    0.815686,
+    0.882353,
+    0.686275
+   ],
+   [
+    1,
+    0.815686,
+    0.882353,
+    0.686275
+   ],
+   [
+    1,
+    1,
+    1,
+    1
+   ],
+   [
+    1,
+    0.882353,
+    1,
+    1
+   ],
+   [
+    1,
+    0.882353,
+    1,
+    1
+   ],
+   [
+    1,
+    1,
+    1,
+    1
+   ],
+   [
+    1,
+    0.815686,
+    0.87451,
+    1
+   ],
+   [
+    1,
+    0.815686,
+    0.87451,
+    1
+   ],
+   [
+    1,
+    1,
+    1,
+    1
+   ],
+   [
+    1,
+    0.894118,
+    0.866667,
+    1
+   ],
+   [
+    1,
+    0.894118,
+    0.866667,
+    1
+   ],
+   [
+    1,
+    1,
+    1,
+    1
+   ],
+   [
+    1,
+    1,
+    0.862745,
+    0.913725
+   ],
+   [
+    1,
+    1,
+    0.862745,
+    0.913725
+   ],
+   [
+    1,
+    1,
+    0.862745,
+    0.913725
+   ],
+   [
+    1,
+    1,
+    0.921569,
+    0.866667
+   ],
+   [
+    1,
+    1,
+    0.921569,
+    0.866667
+   ],
+   [
+    1,
+    1,
+    0.921569,
+    0.866667
+   ]
+  ],
+  "textTeam": [
+   [
+    1,
+    1,
+    0.827451,
+    0.827451
+   ],
+   [
+    1,
+    0.780392,
+    0.898039,
+    1
+   ],
+   [
+    1,
+    0.87451,
+    0.992157,
+    0.831373
+   ],
+   [
+    1,
+    0.976471,
+    0.929412,
+    0.745098
+   ],
+   [
+    1,
+    0.905882,
+    0.717647,
+    0.968627
+   ],
+   [
+    1,
+    0.952941,
+    0.964706,
+    0.788235
+   ],
+   [
+    1,
+    0.956863,
+    0.913725,
+    0.74902
+   ],
+   [
+    1,
+    0.952941,
+    0.831373,
+    0.952941
+   ]
+  ],
+  "bitmapPlayer": [
+   [
+    1,
+    0.156863,
+    0.156863,
+    0.156863
+   ],
+   [
+    1,
+    0.447059,
+    0.447059,
+    0.447059
+   ],
+   [
+    1,
+    0.580392,
+    0.580392,
+    0.580392
+   ],
+   [
+    1,
+    0.384314,
+    0.0431373,
+    0.0431373
+   ],
+   [
+    1,
+    0.745098,
+    0.172549,
+    0.172549
+   ],
+   [
+    1,
+    0.890196,
+    0.266667,
+    0.266667
+   ],
+   [
+    1,
+    0.737255,
+    0.305882,
+    0
+   ],
+   [
+    1,
+    0.960784,
+    0.478431,
+    0.121569
+   ],
+   [
+    1,
+    1,
+    0.643137,
+    0.388235
+   ],
+   [
+    1,
+    0.654902,
+    0.470588,
+    0.0313726
+   ],
+   [
+    1,
+    0.870588,
+    0.607843,
+    0.0352941
+   ],
+   [
+    1,
+    1,
+    0.737255,
+    0.231373
+   ],
+   [
+    1,
+    0.12549,
+    0.215686,
+    0.0117647
+   ],
+   [
+    1,
+    0.329412,
+    0.435294,
+    0.14902
+   ],
+   [
+    1,
+    0.701961,
+    0.882353,
+    0.396078
+   ],
+   [
+    1,
+    0.0392157,
+    0.231373,
+    0.25098
+   ],
+   [
+    1,
+    0.0901961,
+    0.552941,
+    0.584314
+   ],
+   [
+    1,
+    0.333333,
+    0.866667,
+    0.862745
+   ],
+   [
+    1,
+    0.0431373,
+    0.129412,
+    0.341176
+   ],
+   [
+    1,
+    0.117647,
+    0.294118,
+    0.737255
+   ],
+   [
+    1,
+    0.364706,
+    0.521569,
+    0.92549
+   ],
+   [
+    1,
+    0.117647,
+    0.0627451,
+    0.32549
+   ],
+   [
+    1,
+    0.333333,
+    0.219608,
+    0.815686
+   ],
+   [
+    1,
+    0.631373,
+    0.54902,
+    1
+   ],
+   [
+    1,
+    0.278431,
+    0,
+    0.0823529
+   ],
+   [
+    1,
+    0.686275,
+    0.0588235,
+    0.27451
+   ],
+   [
+    1,
+    1,
+    0.305882,
+    0.545098
+   ],
+   [
+    1,
+    0.109804,
+    0.0509804,
+    0.00784314
+   ],
+   [
+    1,
+    0.466667,
+    0.305882,
+    0.192157
+   ],
+   [
+    1,
+    0.776471,
+    0.564706,
+    0.411765
+   ]
+  ],
+  "bitmapTeam": [
+   [
+    1,
+    0.384314,
+    0.0431373,
+    0.0431373
+   ],
+   [
+    1,
+    0.0470588,
+    0.141176,
+    0.384314
+   ],
+   [
+    1,
+    0.12549,
+    0.215686,
+    0.0117647
+   ],
+   [
+    1,
+    0.737255,
+    0.305882,
+    0
+   ],
+   [
+    1,
+    0.117647,
+    0.0627451,
+    0.32549
+   ],
+   [
+    1,
+    0.654902,
+    0.470588,
+    0.0313726
+   ],
+   [
+    1,
+    0.109804,
+    0.0509804,
+    0.00784314
+   ],
+   [
+    1,
+    1,
+    0.305882,
+    0.545098
+   ]
+  ]
+ },
+ "fade": {
+  "tag": "ui\\halox\\global_animations\\animations\\fade_in_250",
+  "keyframes": [
+   {
+    "ms": 0,
+    "argb": [
+     0,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "ms": 125,
+    "argb": [
+     0,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "ms": 250,
+    "argb": [
+     1,
+     1,
+     1,
+     1
+    ]
+   }
+  ],
+  "functionData": "function_definition_data,AiQAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAAAAAAwAAAAAzc3NAAAAAAAAgD8Azc3NAAAAAAAAgD8Azc3NAAAAAAAAgD/Nzc3Nzc3Nzc3Nzc0"
+ },
+ "fadeCollections": {
+  "ui\\halox\\global_animations\\animation_collections\\basic_fade": "ui\\halox\\global_animations\\animation_definitions\\fade_in_250",
+  "ui\\halox\\scoreboard\\animations\\scoreboard_text": "ui\\halox\\global_animations\\animation_definitions\\fade_in_250",
+  "ui\\halox\\global_animations\\animation_collections\\standard_list_bitmaps": "ui\\halox\\global_animations\\animation_definitions\\fade_in_250"
+ },
+ "unfocusedAlpha": {
+  "ui\\halox\\global_animations\\animation_collections\\standard_list_bitmaps": 0
+ },
+ "bitmaps": {
+  "ui\\halox\\common\\common_bitmaps\\black_25": {
+   "tag": "ui\\halox\\common\\common_bitmaps\\black_25",
+   "sequences": 0,
+   "images": [
+    {
+     "index": 0,
+     "width": 1,
+     "height": 1,
+     "format": "a8",
+     "curve": "linear",
+     "view": "unorm",
+     "file": "scoreboard-black_25_0-2ca836290c46352d.png"
+    }
+   ]
+  },
+  "ui\\halox\\pregame_lobby\\line_ui": {
+   "tag": "ui\\halox\\pregame_lobby\\line_ui",
+   "sequences": 0,
+   "images": [
+    {
+     "index": 0,
+     "width": 463,
+     "height": 1,
+     "format": "a8r8g8b8",
+     "curve": "xRGB (gamma about 2.0)",
+     "view": "srgb",
+     "file": "scoreboard-line_ui_0-bda4cbbb8a85abcc.png"
+    }
+   ]
+  },
+  "ui\\halox\\scoreboard\\player_ui": {
+   "tag": "ui\\halox\\scoreboard\\player_ui",
+   "sequences": 0,
+   "images": [
+    {
+     "index": 0,
+     "width": 352,
+     "height": 1,
+     "format": "a8r8g8b8",
+     "curve": "linear",
+     "view": "unorm",
+     "file": "scoreboard-player_ui_0-0fd020deaba23b91.png"
+    },
+    {
+     "index": 1,
+     "width": 427,
+     "height": 1,
+     "format": "a8r8g8b8",
+     "curve": "linear",
+     "view": "unorm",
+     "file": "scoreboard-player_ui_1-bcb3d0ebb3598efe.png"
+    },
+    {
+     "index": 2,
+     "width": 427,
+     "height": 1,
+     "format": "a8r8g8b8",
+     "curve": "linear",
+     "view": "unorm",
+     "file": "scoreboard-player_ui_2-c2d9d861bf43d5b2.png"
+    }
+   ]
+  },
+  "ui\\halox\\scoreboard\\scoreboard_ui": {
+   "tag": "ui\\halox\\scoreboard\\scoreboard_ui",
+   "sequences": 0,
+   "images": [
+    {
+     "index": 0,
+     "width": 352,
+     "height": 1,
+     "format": "a8r8g8b8",
+     "curve": "linear",
+     "view": "unorm",
+     "file": "scoreboard-scoreboard_ui_0-183e995597b1f473.png"
+    },
+    {
+     "index": 1,
+     "width": 352,
+     "height": 1,
+     "format": "a8r8g8b8",
+     "curve": "linear",
+     "view": "unorm",
+     "file": "scoreboard-scoreboard_ui_1-6947a38880b2ab53.png"
+    }
+   ]
+  },
+  "ui\\halox\\scoreboard\\dead_player_ui": {
+   "tag": "ui\\halox\\scoreboard\\dead_player_ui",
+   "sequences": 0,
+   "images": [
+    {
+     "index": 0,
+     "width": 26,
+     "height": 26,
+     "format": "a8r8g8b8",
+     "curve": "xRGB (gamma about 2.0)",
+     "view": "srgb",
+     "file": "scoreboard-dead_player_ui_0-8a2056d9d6461b4c.png"
+    }
+   ]
+  }
+ },
+ "emblem": {
+  "tag": "ui\\halox\\start_menu\\panes\\common\\start_menu_emblems_ui",
+  "view": "unorm",
+  "count": 80,
+  "width": 64,
+  "height": 64,
+  "columns": 10,
+  "rows": 8,
+  "formats": [
+   "a4r4g4b4"
+  ],
+  "file": "scoreboard-start_menu_emblems_ui_atlas-c706185d4607c58a.png"
+ },
+ "strings": {
+  "score": "Score",
+  "round_score": "Round",
+  "title": "Players (Film)",
+  "places": [
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7",
+   "8",
+   "9",
+   "10",
+   "11",
+   "12",
+   "13",
+   "14",
+   "15",
+   "16"
+  ],
+  "teams": [
+   "Red Team",
+   "Blue Team",
+   "Green Team",
+   "Orange Team",
+   "Purple Team",
+   "Gold Team",
+   "Brown Team",
+   "Pink Team"
+  ]
+ },
+ "output": {
+  "target": "display",
+  "encode": "srgb",
+  "evidence": "tag_test 1408DB3C1-1408DB4AE; see chud-simple.mjs"
+ },
+ "font": {
+  "customFont": "body text",
+  "slot": 1,
+  "retailPoints": 16,
+  "family": "Conduit",
+  "evidence": "halo3.dll RVA 0x20C85F size switch; 0x20C2A6 family switch"
+ },
+ "mccSource": {
+  "mapSha256": "ec5a29b9427388e45ec6dbe6bd9239eb13c635342ebaacd991fd2320b06c80c6",
+  "screenTag": 7051,
+  "scoreSkinTag": 7053,
+  "roundSkinTag": 7063
+ }
+}

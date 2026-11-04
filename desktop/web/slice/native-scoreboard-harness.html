@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Native scoreboard harness</title>
+<style>html,body{margin:0;height:100%;background:#2c3a46}#stage{position:relative;width:1280px;height:720px;background:linear-gradient(#5b7184,#283340)}</style>
+<div id="stage"></div>
+<script src="../native-scoreboard-font.js"></script>
+<script src="../native-scoreboard.js"></script>
+<script type="module">
+// Development harness: fixture replay through the real model and renderer.
+import {NativeScoreboardScreen} from './native-scoreboard-screen.js';
+const stats=(s0,s1,k,d)=>[0,0,s0,s1,k,d,0,0,0,0,0,0,0,1];
+const teams=new URLSearchParams(location.search).has('teams');
+const names=['Alpha','Bravo','Charlie','Delta','Echo','Foxtrot'];
+const replay={rate:{value:60},gameVariant:{teamsEnabled:teams,roundCount:1},
+ players:names.map((n,i)=>({slot:i,identifier:n,gamertag:n,serviceTag:n.slice(0,2).toUpperCase()})),
+ tracks:names.map((n,i)=>({playerId:n,start:[0,0],team:i%2,appearance:[{key:[0,0],channels:[[4,19,13,7,25,10][i],0,0],fields:[[0,12,40,63,5,79][i],[3,7,0,20,33,1][i],i%8,[4,19,13,7,25,10][i],[1,2,14,0,29,11][i],[0,1,2,22,5,17][i]]}]})),
+ combat:{schema:'halo3-combat-scoreboard/v1',finalized:[100,0],roundStates:[[0,0,1,0],[100,0,3,0]],
+  playerStats:Object.fromEntries(names.map((n,i)=>[n,[stats(0,[25,22,22,15,9,4][i],[25,22,22,15,9,4][i],5+i)]])),
+  teamStats:{0:[stats(0,48,48,20)],1:[stats(0,48,41,20)]}}};
+const screen=new NativeScoreboardScreen(document.getElementById('stage'));
+await screen.load();
+// Recorded emblems work without an MCC account or carnage-report endpoint.
+window.harness=screen.draw(HaloNativeScoreboard.sample(replay,1000,0));
+</script>

@@ -1,0 +1,437 @@
+{
+  "schema": "halo3-recorded-scoreboard-emblems/v1",
+  "bitmapPath": "ui\\halox\\start_menu\\panes\\common\\start_menu_emblems_ui",
+  "shaderPath": "rasterizer\\shaders\\player_emblem_screen",
+  "maps": {
+    "80aa0b2c98afc456dd9199eef8fceb75d68730c6d5ab9b979ceadba3dd8367a5": {
+      "sourceFile": "005_intro.map",
+      "bitmapTag": 5290,
+      "globalsTag": 4,
+      "shaderTag": 6409,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "4498e75a9e75fa71c7f5d07925402344c3611d4a01fe98d3309924c74afe1c6d": {
+      "sourceFile": "010_jungle.map",
+      "bitmapTag": 12997,
+      "globalsTag": 4,
+      "shaderTag": 14040,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "4ba248cd20a27b2e6fbaf9c7c8a0bb07276786424130a06ee81d13cccd2a3078": {
+      "sourceFile": "020_base.map",
+      "bitmapTag": 14916,
+      "globalsTag": 4,
+      "shaderTag": 15959,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "abc1c0e6d5696660fb253b93c2998cfb4a49bc89f15029539956761e19883d3d": {
+      "sourceFile": "030_outskirts.map",
+      "bitmapTag": 12789,
+      "globalsTag": 4,
+      "shaderTag": 13877,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "34b4b72ba9a776897767ef0498ec9fd2d161f84742ee792180e8ed29ea8d8930": {
+      "sourceFile": "040_voi.map",
+      "bitmapTag": 14643,
+      "globalsTag": 4,
+      "shaderTag": 16649,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "7d9df36d7ce8bac69a78149aec7e3cef0f9cb2e85038e65c9b68184f4b4cfd18": {
+      "sourceFile": "050_floodvoi.map",
+      "bitmapTag": 14096,
+      "globalsTag": 4,
+      "shaderTag": 15129,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "61a3f6b45f8840c7b0859013c20eed729621c057f66de27ba83165196d90b219": {
+      "sourceFile": "070_waste.map",
+      "bitmapTag": 15361,
+      "globalsTag": 4,
+      "shaderTag": 16870,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "d4b5b71eb66503f7f9a206c2e37d77788b633495766a9d18b949f1ef2dec2868": {
+      "sourceFile": "100_citadel.map",
+      "bitmapTag": 15677,
+      "globalsTag": 4,
+      "shaderTag": 17047,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "a81d0aa04b377ed897fa66a4fb55a10a86621941ab2e6fa2757b47dcf8b8562d": {
+      "sourceFile": "110_hc.map",
+      "bitmapTag": 8545,
+      "globalsTag": 4,
+      "shaderTag": 9587,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "a3d3b1a1ead410826205e6abd11acaf1ad2a4a3937cc2d9c23f31543844c2320": {
+      "sourceFile": "120_halo.map",
+      "bitmapTag": 12507,
+      "globalsTag": 4,
+      "shaderTag": 13538,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "eff7dda4a275cd0ea807fe2d5d2e18b7c43bca824582cab75c397130cdad8701": {
+      "sourceFile": "130_epilogue.map",
+      "bitmapTag": 4531,
+      "globalsTag": 4,
+      "shaderTag": 5597,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "326de8512b08f441f795d21d00f450c3c08db99717915153d1a81c7b2c715a4c": {
+      "sourceFile": "armory.map",
+      "bitmapTag": 6696,
+      "globalsTag": 4,
+      "shaderTag": 10094,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "cf446dad65705482e80f190cdb7cfed48d204f863c0c74c4d70e2bce6145809a": {
+      "sourceFile": "bunkerworld.map",
+      "bitmapTag": 7176,
+      "globalsTag": 4,
+      "shaderTag": 10567,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "fac4ef3dd62f4f6638dece29cb90efe2ebf5f5f41340e885f51d0c4fa0add2e1": {
+      "sourceFile": "chill.map",
+      "bitmapTag": 6097,
+      "globalsTag": 4,
+      "shaderTag": 9511,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "62264c265fe94b28ffb4d0db1771fa056571285c4823132e45b61180de8ef76a": {
+      "sourceFile": "chillout.map",
+      "bitmapTag": 5567,
+      "globalsTag": 4,
+      "shaderTag": 8958,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "94e85e24d042453d42dcd015c691d29603e12af6eb78ba5aab1d9c2128b6e8bd": {
+      "sourceFile": "construct.map",
+      "bitmapTag": 6011,
+      "globalsTag": 4,
+      "shaderTag": 9422,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "ec5a29b9427388e45ec6dbe6bd9239eb13c635342ebaacd991fd2320b06c80c6": {
+      "sourceFile": "cyberdyne.map",
+      "bitmapTag": 6685,
+      "globalsTag": 4,
+      "shaderTag": 10095,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "52d5581a2b78fcb34f41c0f36b490164ce60fd493b776cbeee7453b8135506b5": {
+      "sourceFile": "deadlock.map",
+      "bitmapTag": 7164,
+      "globalsTag": 4,
+      "shaderTag": 10562,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "8750ea5a3a883523c4d8868f4671717ede31a58ee59d42c6c125776d77eafdab": {
+      "sourceFile": "descent.map",
+      "bitmapTag": 5840,
+      "globalsTag": 4,
+      "shaderTag": 9241,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "43dacc344a6804d35e706bce3149e7ac4ef378518c041c440bb16dc0030cdbdf": {
+      "sourceFile": "docks.map",
+      "bitmapTag": 6474,
+      "globalsTag": 4,
+      "shaderTag": 9868,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "3c8d63be6996f51f77a43f0fe999947fcf4ad72309c8da470b6ca035a6959c86": {
+      "sourceFile": "fortress.map",
+      "bitmapTag": 5469,
+      "globalsTag": 4,
+      "shaderTag": 8871,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "11ac7cfa7271a6bac1ba70ddb0061e592a41ccd8719f22f10a33444ec15f0089": {
+      "sourceFile": "ghosttown.map",
+      "bitmapTag": 5860,
+      "globalsTag": 4,
+      "shaderTag": 9267,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "edaf64dbe716dd14972b3fd3bf3f3277881a18163b77cda16b830459f5d16504": {
+      "sourceFile": "guardian.map",
+      "bitmapTag": 5717,
+      "globalsTag": 4,
+      "shaderTag": 9128,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "13312094555a8d58d953d294d11cddf3d0a532f4c1b4dee3e907da422ef52fa6": {
+      "sourceFile": "isolation.map",
+      "bitmapTag": 6427,
+      "globalsTag": 4,
+      "shaderTag": 9832,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "05a0187987a508d8a2e765adf05ff765d84c1e5f84728440280fffce03935eb5": {
+      "sourceFile": "lockout.map",
+      "bitmapTag": 6027,
+      "globalsTag": 4,
+      "shaderTag": 9428,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "f0e0932dbc73b2a2b904c20e6ba2f9a0ef7ab559272971d4860f79242baddc3a": {
+      "sourceFile": "midship.map",
+      "bitmapTag": 5604,
+      "globalsTag": 4,
+      "shaderTag": 9007,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "0770273c58b6b4f9e58351b0cedac94418a58e67aa6da488c9008af97d1d55b3": {
+      "sourceFile": "REMOVED_spacecamp.map",
+      "bitmapTag": 5903,
+      "globalsTag": 4,
+      "shaderTag": 9310,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "10702fb90541d77d32918e1860e3433c82f2ad11422b65155fb3e719fbbd3ab3": {
+      "sourceFile": "riverworld.map",
+      "bitmapTag": 7028,
+      "globalsTag": 4,
+      "shaderTag": 10430,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "e4c85c58447aa6d9c85b97057fdff05e51320dde7c3ad394b6655a595b152ca2": {
+      "sourceFile": "s3d_edge.map",
+      "bitmapTag": 6291,
+      "globalsTag": 4,
+      "shaderTag": 9685,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "92d261eba365fab4ecb8e226b86fecb60d76858d6c23a539bc597990fb9ed1a7": {
+      "sourceFile": "s3d_turf.map",
+      "bitmapTag": 7240,
+      "globalsTag": 4,
+      "shaderTag": 10634,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "aa4cbad74c7306cb9be09b4c280f33e913b2f28161470f76ac80dfe4a9de47bd": {
+      "sourceFile": "s3d_waterfall.map",
+      "bitmapTag": 6735,
+      "globalsTag": 4,
+      "shaderTag": 10134,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "b986213a4c89df56b6f4b8db0e3936be0d656a16c61823aa52618a025c360224": {
+      "sourceFile": "salvation.map",
+      "bitmapTag": 5658,
+      "globalsTag": 4,
+      "shaderTag": 9068,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "ee9e38307f4011612a886c29ae84b657cdec46fbea20f73ec6bb0c4d3bef0c45": {
+      "sourceFile": "sandbox.map",
+      "bitmapTag": 8035,
+      "globalsTag": 4,
+      "shaderTag": 11410,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "06a5828014dfc222e4e82cb2ec1eb3723164d3d681c040f62910f291e4686c14": {
+      "sourceFile": "shrine.map",
+      "bitmapTag": 7350,
+      "globalsTag": 4,
+      "shaderTag": 10745,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "04c19d6bee8c2554d91536e675ead507a56f0585100a3a94d3452f379de41673": {
+      "sourceFile": "sidewinder.map",
+      "bitmapTag": 8088,
+      "globalsTag": 4,
+      "shaderTag": 11473,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "15e84b3cec1d66a1f774935dd38a7598b8e476f8b7221380fbdc714e4a044ac1": {
+      "sourceFile": "snowbound.map",
+      "bitmapTag": 6256,
+      "globalsTag": 4,
+      "shaderTag": 9663,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "d1b0a8394dfdec49208e2400547d6486a3e8d34c8c96b6c4dd6aea798538cf3f": {
+      "sourceFile": "warehouse.map",
+      "bitmapTag": 7639,
+      "globalsTag": 4,
+      "shaderTag": 11031,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    },
+    "8ca1ffe557defcd3cd30e8a5db951f5ee53ef655c05af9f2c4f19808fe697862": {
+      "sourceFile": "zanzibar.map",
+      "bitmapTag": 7224,
+      "globalsTag": 4,
+      "shaderTag": 10060,
+      "profile": "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd"
+    }
+  },
+  "profiles": {
+    "bc9992fdd24e0e936f99fc219ad349a4059cfe479ca555c21dfd4424cbc5ecfd": {
+      "file": "scoreboard-recorded_emblems-27f31c896f08930c.png",
+      "sha256": "27f31c896f08930c1878c70ebeade6fc3686a6c7f85a29cb33810c3e634f52ee",
+      "width": 64,
+      "height": 64,
+      "columns": 10,
+      "rows": 8,
+      "count": 80,
+      "palette": [
+        [
+          0.156863,
+          0.156863,
+          0.156863
+        ],
+        [
+          0.486275,
+          0.486275,
+          0.486275
+        ],
+        [
+          0.768627,
+          0.768627,
+          0.768627
+        ],
+        [
+          0.384314,
+          0.0431373,
+          0.0431373
+        ],
+        [
+          0.745098,
+          0.172549,
+          0.172549
+        ],
+        [
+          0.890196,
+          0.266667,
+          0.266667
+        ],
+        [
+          0.737255,
+          0.305882,
+          0
+        ],
+        [
+          0.960784,
+          0.478431,
+          0.121569
+        ],
+        [
+          1,
+          0.643137,
+          0.388235
+        ],
+        [
+          0.654902,
+          0.470588,
+          0.0313726
+        ],
+        [
+          0.870588,
+          0.607843,
+          0.0352941
+        ],
+        [
+          1,
+          0.737255,
+          0.231373
+        ],
+        [
+          0.12549,
+          0.215686,
+          0.0117647
+        ],
+        [
+          0.329412,
+          0.435294,
+          0.14902
+        ],
+        [
+          0.701961,
+          0.882353,
+          0.396078
+        ],
+        [
+          0.0392157,
+          0.231373,
+          0.25098
+        ],
+        [
+          0.0901961,
+          0.552941,
+          0.584314
+        ],
+        [
+          0.333333,
+          0.866667,
+          0.862745
+        ],
+        [
+          0.0431373,
+          0.129412,
+          0.341176
+        ],
+        [
+          0.117647,
+          0.294118,
+          0.737255
+        ],
+        [
+          0.364706,
+          0.521569,
+          0.92549
+        ],
+        [
+          0.117647,
+          0.0627451,
+          0.32549
+        ],
+        [
+          0.333333,
+          0.219608,
+          0.815686
+        ],
+        [
+          0.631373,
+          0.54902,
+          1
+        ],
+        [
+          0.278431,
+          0,
+          0.0823529
+        ],
+        [
+          0.686275,
+          0.0588235,
+          0.27451
+        ],
+        [
+          1,
+          0.305882,
+          0.545098
+        ],
+        [
+          0.109804,
+          0.0509804,
+          0.00784314
+        ],
+        [
+          0.466667,
+          0.305882,
+          0.192157
+        ],
+        [
+          0.776471,
+          0.564706,
+          0.411765
+        ]
+      ],
+      "shaderSha256": "ed0a54f6894eb6f623ecdfcf7fb51b77d3c6489c6b24a265c81437ac5fbaaec2"
+    }
+  }
+}

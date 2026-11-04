@@ -1,0 +1,28 @@
+{
+  "project": "MCCTheaterViewer",
+  "githubReleaseFiles": [
+    "desktop/dist/MCCTheaterViewer.Beta.exe",
+    "desktop/dist/SHA256SUMS.txt"
+  ],
+  "requiredRepositoryAssets": [
+    "desktop/generated/assets.zip",
+    "desktop/generated/assets-manifest.json",
+    "desktop/deps/newtonsoft/Newtonsoft.Json.dll",
+    "desktop/deps/newtonsoft/LICENSE.md",
+    "desktop/deps/microsoft.web.webview2/LICENSE.txt",
+    "desktop/deps/microsoft.web.webview2/NOTICE.txt",
+    "desktop/deps/microsoft.web.webview2/lib/net462/Microsoft.Web.WebView2.Core.dll",
+    "desktop/deps/microsoft.web.webview2/lib/net462/Microsoft.Web.WebView2.Wpf.dll",
+    "desktop/deps/microsoft.web.webview2/runtimes/win-x64/native/WebView2Loader.dll"
+  ],
+  "localOnlyRoots": [
+    ".local-smoke/",
+    ".claude/",
+    "desktop/vendor/",
+    "desktop/extractor-source/vendor/",
+    "desktop/native-world-exporter/deps/",
+    "desktop/framework/dist/"
+  ],
+  "localFixtureRoot": "desktop/tools/fixtures/",
+  "portableFixtureRoot": "desktop/tests/fixtures/"
+}

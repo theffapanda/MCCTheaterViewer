@@ -1,0 +1,167 @@
+{
+  "schema": "halo3-native-shield-index/v1",
+  "maps": {
+    "ec5a29b9427388e45ec6dbe6bd9239eb13c635342ebaacd991fd2320b06c80c6": {
+      "name": "cyberdyne",
+      "file": "shield-assets-cyberdyne.json"
+    },
+    "80aa0b2c98afc456dd9199eef8fceb75d68730c6d5ab9b979ceadba3dd8367a5": {
+      "name": "005_intro",
+      "file": "shield-assets-005_intro.json"
+    },
+    "4498e75a9e75fa71c7f5d07925402344c3611d4a01fe98d3309924c74afe1c6d": {
+      "name": "010_jungle",
+      "file": "shield-assets-010_jungle.json"
+    },
+    "4ba248cd20a27b2e6fbaf9c7c8a0bb07276786424130a06ee81d13cccd2a3078": {
+      "name": "020_base",
+      "file": "shield-assets-020_base.json"
+    },
+    "abc1c0e6d5696660fb253b93c2998cfb4a49bc89f15029539956761e19883d3d": {
+      "name": "030_outskirts",
+      "file": "shield-assets-030_outskirts.json"
+    },
+    "34b4b72ba9a776897767ef0498ec9fd2d161f84742ee792180e8ed29ea8d8930": {
+      "name": "040_voi",
+      "file": "shield-assets-040_voi.json"
+    },
+    "7d9df36d7ce8bac69a78149aec7e3cef0f9cb2e85038e65c9b68184f4b4cfd18": {
+      "name": "050_floodvoi",
+      "file": "shield-assets-050_floodvoi.json"
+    },
+    "61a3f6b45f8840c7b0859013c20eed729621c057f66de27ba83165196d90b219": {
+      "name": "070_waste",
+      "file": "shield-assets-070_waste.json"
+    },
+    "d4b5b71eb66503f7f9a206c2e37d77788b633495766a9d18b949f1ef2dec2868": {
+      "name": "100_citadel",
+      "file": "shield-assets-100_citadel.json"
+    },
+    "a81d0aa04b377ed897fa66a4fb55a10a86621941ab2e6fa2757b47dcf8b8562d": {
+      "name": "110_hc",
+      "file": "shield-assets-110_hc.json"
+    },
+    "a3d3b1a1ead410826205e6abd11acaf1ad2a4a3937cc2d9c23f31543844c2320": {
+      "name": "120_halo",
+      "file": "shield-assets-120_halo.json"
+    },
+    "eff7dda4a275cd0ea807fe2d5d2e18b7c43bca824582cab75c397130cdad8701": {
+      "name": "130_epilogue",
+      "file": "shield-assets-130_epilogue.json"
+    },
+    "326de8512b08f441f795d21d00f450c3c08db99717915153d1a81c7b2c715a4c": {
+      "name": "armory",
+      "file": "shield-assets-armory.json"
+    },
+    "cf446dad65705482e80f190cdb7cfed48d204f863c0c74c4d70e2bce6145809a": {
+      "name": "bunkerworld",
+      "file": "shield-assets-bunkerworld.json"
+    },
+    "fac4ef3dd62f4f6638dece29cb90efe2ebf5f5f41340e885f51d0c4fa0add2e1": {
+      "name": "chill",
+      "file": "shield-assets-chill.json"
+    },
+    "62264c265fe94b28ffb4d0db1771fa056571285c4823132e45b61180de8ef76a": {
+      "name": "chillout",
+      "file": "shield-assets-chillout.json"
+    },
+    "94e85e24d042453d42dcd015c691d29603e12af6eb78ba5aab1d9c2128b6e8bd": {
+      "name": "construct",
+      "file": "shield-assets-construct.json"
+    },
+    "52d5581a2b78fcb34f41c0f36b490164ce60fd493b776cbeee7453b8135506b5": {
+      "name": "deadlock",
+      "file": "shield-assets-deadlock.json"
+    },
+    "8750ea5a3a883523c4d8868f4671717ede31a58ee59d42c6c125776d77eafdab": {
+      "name": "descent",
+      "file": "shield-assets-descent.json"
+    },
+    "43dacc344a6804d35e706bce3149e7ac4ef378518c041c440bb16dc0030cdbdf": {
+      "name": "docks",
+      "file": "shield-assets-docks.json"
+    },
+    "3c8d63be6996f51f77a43f0fe999947fcf4ad72309c8da470b6ca035a6959c86": {
+      "name": "fortress",
+      "file": "shield-assets-fortress.json"
+    },
+    "11ac7cfa7271a6bac1ba70ddb0061e592a41ccd8719f22f10a33444ec15f0089": {
+      "name": "ghosttown",
+      "file": "shield-assets-ghosttown.json"
+    },
+    "edaf64dbe716dd14972b3fd3bf3f3277881a18163b77cda16b830459f5d16504": {
+      "name": "guardian",
+      "file": "shield-assets-guardian.json"
+    },
+    "13312094555a8d58d953d294d11cddf3d0a532f4c1b4dee3e907da422ef52fa6": {
+      "name": "isolation",
+      "file": "shield-assets-isolation.json"
+    },
+    "05a0187987a508d8a2e765adf05ff765d84c1e5f84728440280fffce03935eb5": {
+      "name": "lockout",
+      "file": "shield-assets-lockout.json"
+    },
+    "f0e0932dbc73b2a2b904c20e6ba2f9a0ef7ab559272971d4860f79242baddc3a": {
+      "name": "midship",
+      "file": "shield-assets-midship.json"
+    },
+    "10702fb90541d77d32918e1860e3433c82f2ad11422b65155fb3e719fbbd3ab3": {
+      "name": "REMOVED_riverworld",
+      "file": "shield-assets-riverworld.json"
+    },
+    "0770273c58b6b4f9e58351b0cedac94418a58e67aa6da488c9008af97d1d55b3": {
+      "name": "REMOVED_spacecamp",
+      "file": "shield-assets-REMOVED_spacecamp.json"
+    },
+    "e4c85c58447aa6d9c85b97057fdff05e51320dde7c3ad394b6655a595b152ca2": {
+      "name": "s3d_edge",
+      "file": "shield-assets-s3d_edge.json"
+    },
+    "92d261eba365fab4ecb8e226b86fecb60d76858d6c23a539bc597990fb9ed1a7": {
+      "name": "s3d_turf",
+      "file": "shield-assets-s3d_turf.json"
+    },
+    "aa4cbad74c7306cb9be09b4c280f33e913b2f28161470f76ac80dfe4a9de47bd": {
+      "name": "s3d_waterfall",
+      "file": "shield-assets-s3d_waterfall.json"
+    },
+    "b986213a4c89df56b6f4b8db0e3936be0d656a16c61823aa52618a025c360224": {
+      "name": "salvation",
+      "file": "shield-assets-salvation.json"
+    },
+    "ee9e38307f4011612a886c29ae84b657cdec46fbea20f73ec6bb0c4d3bef0c45": {
+      "name": "sandbox",
+      "file": "shield-assets-sandbox.json"
+    },
+    "06a5828014dfc222e4e82cb2ec1eb3723164d3d681c040f62910f291e4686c14": {
+      "name": "shrine",
+      "file": "shield-assets-shrine.json"
+    },
+    "04c19d6bee8c2554d91536e675ead507a56f0585100a3a94d3452f379de41673": {
+      "name": "sidewinder",
+      "file": "shield-assets-sidewinder.json"
+    },
+    "15e84b3cec1d66a1f774935dd38a7598b8e476f8b7221380fbdc714e4a044ac1": {
+      "name": "snowbound",
+      "file": "shield-assets-snowbound.json"
+    },
+    "d1b0a8394dfdec49208e2400547d6486a3e8d34c8c96b6c4dd6aea798538cf3f": {
+      "name": "warehouse",
+      "file": "shield-assets-warehouse.json"
+    },
+    "8ca1ffe557defcd3cd30e8a5db951f5ee53ef655c05af9f2c4f19808fe697862": {
+      "name": "zanzibar",
+      "file": "shield-assets-zanzibar.json"
+    }
+  },
+  "unavailable": {
+    "218868b5377385cad3cba3e97b1ce6138401f018c06fb9800ea86c18955f750e": {
+      "name": "campaign",
+      "reason": "shared-resource-cache-without-a-playable-shield-model"
+    },
+    "ce5ab4aaa5d66c80664345b5b4287ee9f68f13c51ead8bb7b8be344c0a0cf7ad": {
+      "name": "shared",
+      "reason": "shared-resource-cache-without-a-playable-shield-model"
+    }
+  }
+}

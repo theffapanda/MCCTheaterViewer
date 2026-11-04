@@ -7,7 +7,7 @@ internal sealed class NativeBody
     internal readonly nint Address;
     internal NativeBody(NativeImage image, float[][] capsuleEnds, float radius, float[] position,
         float[] velocity, byte motionType, byte quality, float mass, float friction, float restitution, nint shapeOverride = 0,
-        NativeBodyConfiguration? configuration = null)
+        NativeBodyConfiguration? configuration = null, uint? collisionFilter = null, ushort contactCallbackDelay = 3)
     {
         this.image = image;
         if (capsuleEnds.Length != 2 || capsuleEnds.Any(p => p.Length != 3 || p.Any(v => !float.IsFinite(v)))
@@ -27,7 +27,7 @@ internal sealed class NativeBody
         Marshal.WriteIntPtr(info + 8, shape);
         Marshal.WriteByte(info + 0xc0, motionType);
         Marshal.WriteByte(info + 0xc3, quality);
-        Marshal.WriteInt16(info + 0x12, 3);
+        Marshal.WriteInt16(info + 0x12, unchecked((short)contactCallbackDelay));
         NativeImage.Float(info + 0xa0, mass);
         NativeImage.Float(info + 0xac, friction);
         NativeImage.Float(info + 0xb0, restitution);
@@ -49,6 +49,7 @@ internal sealed class NativeBody
             NativeImage.Float(info+0xa4,configuration.LinearDamping);
             NativeImage.Float(info+0xa8,configuration.AngularDamping);
         }
+        if(collisionFilter is {} filter)Marshal.WriteInt32(info,unchecked((int)filter));
         Address = image.Allocate(0x280);
         image.Function<Create>(0x413ef0)(Address, info);
         physicsEntry = image.Allocate(0xc0); group = image.Allocate(0x60); vector = image.Allocate(16);
@@ -68,6 +69,27 @@ internal sealed class NativeBody
         image.Function<SetVector>(rva)(physicsEntry, 0, vector);
     }
     internal void CacheMotion() => image.Function<Cache>(0x15d8f0)(physicsEntry,0);
+    nint matrix;
+    internal nint Component => physicsEntry;
+    internal nint Record => group;
+    // 15F638: real_matrix4x3 (scale, forward, left, up, position) -> hkTransform,
+    // motion setTransform and broadphase update, inside the havok lock.
+    internal void SetTransform(float[] position, float[] forward, float[] up)
+        => image.Function<SetMatrix>(0x15f638)(physicsEntry, 0, TransformMatrix(position, forward, up));
+    // The halo matrix 15F638 consumes; callers that need the hosted thread state
+    // (the havok lock reads it) invoke 15F638 through NativeGroundProbe instead.
+    internal nint TransformMatrix(float[] position, float[] forward, float[] up)
+    {
+        if (position.Length != 3 || forward.Length != 3 || up.Length != 3 || position.Concat(forward).Concat(up).Any(v => !float.IsFinite(v)))
+            throw new InvalidDataException("Finite body transform required.");
+        float[] left = [up[1]*forward[2]-up[2]*forward[1], up[2]*forward[0]-up[0]*forward[2], up[0]*forward[1]-up[1]*forward[0]];
+        if (matrix == 0) matrix = image.Allocate(0x40);
+        NativeImage.Float(matrix, 1);
+        foreach (var (row, offset) in new[] { (forward, 4), (left, 0x10), (up, 0x1c), (position, 0x28) })
+            for (int i = 0; i < 3; i++) NativeImage.Float(matrix + offset + i * 4, row[i]);
+        return matrix;
+    }
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate void SetMatrix(nint physicsEntry, int bodyIndex, nint matrix);
     internal byte MotionType=>Marshal.ReadByte(Address+0x100);
     internal bool ActiveIsland {get{nint island=Marshal.ReadIntPtr(Address+0xd8);return island!=0&&(Marshal.ReadByte(island+0x34)&0x0c)!=0;}}
     internal void ClampGameMotion(){
@@ -87,10 +109,11 @@ internal sealed class NativeBody
         motionType = Marshal.ReadByte(Address + 0x100),
         quality = (ushort)Marshal.ReadInt16(Address + 0x4a),
         position = Vector(0x140), velocity = Vector(0x1e0),angularVelocity=Vector(0x1f0),
-        transform=Enumerable.Range(0,16).Select(i=>NativeImage.Float(Address+0x110+i*4)).ToArray(),
+        transform=Transform(),
         friction=NativeImage.Float(Address+0x8c),restitution=NativeImage.Float(Address+0x90),
         collisionFilter=unchecked((uint)NativeImage.Int(Address+0x4c))
     };
+    internal float[] Transform() => Enumerable.Range(0,16).Select(i=>NativeImage.Float(Address+0x110+i*4)).ToArray();
     internal float[] Vector(int offset) => Enumerable.Range(0,3).Select(i => NativeImage.Float(Address + offset + i * 4)).ToArray();
     [UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate nint Initialize(nint self);
     [UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate nint Create(nint self, nint info);

@@ -19,7 +19,7 @@ namespace MCCTheaterViewer
                 using var memory = new MemoryStream(); stream.CopyTo(memory); return Assembly.Load(memory.ToArray());
             };
             try { Launch(args); }
-            catch (Exception e) { MessageBox.Show(e.ToString(), "MCC Theater Viewer Beta"); }
+            catch (Exception e) { MessageBox.Show(e.ToString(), "MCCTheaterViewer Beta"); }
         }
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void Launch(string[] args)

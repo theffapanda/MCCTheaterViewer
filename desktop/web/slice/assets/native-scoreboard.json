@@ -1,0 +1,1835 @@
+﻿{
+    "grenades":  {
+                     "widgets":  {
+                                     "brute":  {
+                                                   "text":  {
+                                                                "origin offset":  "22,23",
+                                                                "widget origin":  "0,0",
+                                                                "anchor type":  "parent",
+                                                                "anchor flags":  "0",
+                                                                "widget scale":  "0,0"
+                                                            },
+                                                   "placement":  {
+                                                                     "origin offset":  "-12,-8",
+                                                                     "widget origin":  "0,0",
+                                                                     "anchor type":  "gren. brute",
+                                                                     "anchor flags":  "0",
+                                                                     "widget scale":  "0,0"
+                                                                 }
+                                               },
+                                     "plasma":  {
+                                                    "text":  {
+                                                                 "origin offset":  "22,23",
+                                                                 "widget origin":  "0,0",
+                                                                 "anchor type":  "parent",
+                                                                 "anchor flags":  "0",
+                                                                 "widget scale":  "0,0"
+                                                             },
+                                                    "placement":  {
+                                                                      "origin offset":  "-12,-8",
+                                                                      "widget origin":  "0,0",
+                                                                      "anchor type":  "gren. plasma",
+                                                                      "anchor flags":  "0",
+                                                                      "widget scale":  "0,0"
+                                                                  }
+                                                },
+                                     "firebomb":  {
+                                                      "text":  {
+                                                                   "origin offset":  "22,23",
+                                                                   "widget origin":  "0,0",
+                                                                   "anchor type":  "parent",
+                                                                   "anchor flags":  "0",
+                                                                   "widget scale":  "0,0"
+                                                               },
+                                                      "placement":  {
+                                                                        "origin offset":  "-12,-8",
+                                                                        "widget origin":  "0,0",
+                                                                        "anchor type":  "gren. fire",
+                                                                        "anchor flags":  "0",
+                                                                        "widget scale":  "0,0"
+                                                                    }
+                                                  },
+                                     "frag":  {
+                                                  "text":  {
+                                                               "origin offset":  "22,23",
+                                                               "widget origin":  "0,0",
+                                                               "anchor type":  "parent",
+                                                               "anchor flags":  "0",
+                                                               "widget scale":  "0,0"
+                                                           },
+                                                  "placement":  {
+                                                                    "origin offset":  "-12,-8",
+                                                                    "widget origin":  "0,0",
+                                                                    "anchor type":  "gren. human",
+                                                                    "anchor flags":  "0",
+                                                                    "widget scale":  "0,0"
+                                                                }
+                                              }
+                                 },
+                     "spacing":  53
+                 },
+    "sprite":  {
+                   "y":  4,
+                   "height":  23.000000,
+                   "spacing":  4,
+                   "x":  4,
+                   "sequence":  0,
+                   "sourceMapHash":  "ec5a29b9427388e45ec6dbe6bd9239eb13c635342ebaacd991fd2320b06c80c6",
+                   "tag":  "ui\\chud\\bitmaps\\scoreboard_meter",
+                   "width":  136.0000,
+                   "tagIndex":  7222
+               },
+    "provenance":  {
+                       "sprite":  "desktop/review/shared-visual-fixes/hud-tags.json",
+                       "arrow":  "reports/hud-decals/cyberdyne.json",
+                       "grenades":  "tools/slice-preview/hud-spartan.xml",
+                       "widgets":  "desktop/review/scoreboard.xml",
+                       "colors":  "tools/hud/multiplayer-globals.xml",
+                       "globals":  "tools/slice-preview/hud-globals.xml"
+                   },
+    "teamColors":  [
+                       [
+                           0.384314,
+                           0.0431373,
+                           0.0431373
+                       ],
+                       [
+                           0.0470588,
+                           0.141176,
+                           0.384314
+                       ],
+                       [
+                           0.12549,
+                           0.215686,
+                           0.0117647
+                       ],
+                       [
+                           0.737255,
+                           0.305882,
+                           0
+                       ],
+                       [
+                           0.117647,
+                           0.0627451,
+                           0.32549
+                       ],
+                       [
+                           0.654902,
+                           0.470588,
+                           0.0313726
+                       ],
+                       [
+                           0.109804,
+                           0.0509804,
+                           0.00784314
+                       ],
+                       [
+                           1,
+                           0.305882,
+                           0.545098
+                       ],
+                       [
+                           0.85098,
+                           0.85098,
+                           0.85098
+                       ],
+                       [
+                           0.0431373,
+                           0.0431373,
+                           0.0431373
+                       ],
+                       [
+                           0.462745,
+                           0.478431,
+                           0.247059
+                       ]
+                   ],
+    "schema":  "halo3-authored-scoreboard/v1",
+    "spacing":  26,
+    "arrow":  {
+                  "y":  4,
+                  "height":  38.000000,
+                  "spacing":  4,
+                  "x":  100.00,
+                  "sequence":  0,
+                  "sourceMapHash":  "ec5a29b9427388e45ec6dbe6bd9239eb13c635342ebaacd991fd2320b06c80c6",
+                  "tag":  "ui\\chud\\bitmaps\\posession",
+                  "width":  22.000000,
+                  "tagIndex":  7223
+              },
+    "widgets":  {
+                    "posession_markers":  {
+                                              "texts":  [
+                                                            {
+                                                                "fields":  {
+                                                                               "base flags":  "0",
+                                                                               "scripting class":  "undefined/use parent",
+                                                                               "font type":  "full screen hud message",
+                                                                               "sort layer":  "inherited",
+                                                                               "base":  " ",
+                                                                               "runtime widget index":  "0",
+                                                                               "flags":  "0",
+                                                                               "input string":  "you_have_flag",
+                                                                               "artist name":  "your_team_has_the_flag"
+                                                                           },
+                                                                "placement":  {
+                                                                                  "origin offset":  "0,185",
+                                                                                  "widget origin":  "0,0",
+                                                                                  "anchor type":  "crosshair",
+                                                                                  "anchor flags":  "0",
+                                                                                  "widget scale":  "1.2,1.2"
+                                                                              }
+                                                            },
+                                                            {
+                                                                "fields":  {
+                                                                               "base flags":  "0",
+                                                                               "scripting class":  "undefined/use parent",
+                                                                               "font type":  "full screen hud message",
+                                                                               "sort layer":  "inherited",
+                                                                               "base":  " ",
+                                                                               "runtime widget index":  "0",
+                                                                               "flags":  "0",
+                                                                               "input string":  "enemy_has_your_flag",
+                                                                               "artist name":  "enemy_has_the_flag"
+                                                                           },
+                                                                "placement":  {
+                                                                                  "origin offset":  "0,112",
+                                                                                  "widget origin":  "0,0",
+                                                                                  "anchor type":  "crosshair",
+                                                                                  "anchor flags":  "0",
+                                                                                  "widget scale":  "1.2,1.2"
+                                                                              }
+                                                            },
+                                                            {
+                                                                "fields":  {
+                                                                               "base flags":  "0",
+                                                                               "scripting class":  "undefined/use parent",
+                                                                               "font type":  "full screen hud message",
+                                                                               "sort layer":  "inherited",
+                                                                               "base":  " ",
+                                                                               "runtime widget index":  "0",
+                                                                               "flags":  "0",
+                                                                               "input string":  "flag_away_from_home",
+                                                                               "artist name":  "flag_down"
+                                                                           },
+                                                                "placement":  {
+                                                                                  "origin offset":  "0,112",
+                                                                                  "widget origin":  "0,0",
+                                                                                  "anchor type":  "crosshair",
+                                                                                  "anchor flags":  "0",
+                                                                                  "widget scale":  "1.2,1.2"
+                                                                              }
+                                                            }
+                                                        ],
+                                              "placement":  {
+
+                                                            },
+                                              "bitmaps":  [
+                                                              {
+                                                                  "placement":  {
+                                                                                    "origin offset":  "-159,0",
+                                                                                    "widget origin":  "1,1",
+                                                                                    "anchor type":  "s.b. friendly score offset",
+                                                                                    "anchor flags":  "0",
+                                                                                    "widget scale":  "0.5,0.5"
+                                                                                },
+                                                                  "render":  {
+                                                                                 "scalar output B":  "external input A",
+                                                                                 "scalar output C":  "external input A",
+                                                                                 "scalar output A":  "external input A",
+                                                                                 "scalar output D":  "external input A",
+                                                                                 "color output C":  "custom color A",
+                                                                                 "external input A":  "zero",
+                                                                                 "color output B":  "custom color A",
+                                                                                 "custom color A":  "0",
+                                                                                 "custom color D":  "0",
+                                                                                 "custom scalar D":  "0",
+                                                                                 "custom scalar B":  "0",
+                                                                                 "shader type":  "simple",
+                                                                                 "custom scalar C":  "0",
+                                                                                 "external input B":  "zero",
+                                                                                 "color output A":  "highlight",
+                                                                                 "color output D":  "custom color A",
+                                                                                 "color output E":  "custom color A",
+                                                                                 "scalar output E":  "external input A",
+                                                                                 "scalar output F":  "external input A",
+                                                                                 "custom color C":  "0",
+                                                                                 "custom color B":  "0",
+                                                                                 "custom scalar A":  "0",
+                                                                                 "color output F":  "custom color A"
+                                                                             },
+                                                                  "fields":  {
+                                                                                 "sequence index":  "1",
+                                                                                 "base flags":  "0",
+                                                                                 "scripting class":  "undefined/use parent",
+                                                                                 "sort layer":  "inherited",
+                                                                                 "base":  " ",
+                                                                                 "runtime widget index":  "0",
+                                                                                 "flags":  "0",
+                                                                                 "bitmap":  "ui\\chud\\bitmaps\\posession,bitm",
+                                                                                 "artist name":  "oddball_friendly"
+                                                                             }
+                                                              },
+                                                              {
+                                                                  "placement":  {
+                                                                                    "origin offset":  "-145,0",
+                                                                                    "widget origin":  "1,1",
+                                                                                    "anchor type":  "s.b. enemy score offset",
+                                                                                    "anchor flags":  "0",
+                                                                                    "widget scale":  "0.5,0.5"
+                                                                                },
+                                                                  "render":  {
+                                                                                 "scalar output B":  "external input A",
+                                                                                 "scalar output C":  "external input A",
+                                                                                 "scalar output A":  "external input A",
+                                                                                 "scalar output D":  "external input A",
+                                                                                 "color output C":  "custom color A",
+                                                                                 "external input A":  "zero",
+                                                                                 "color output B":  "custom color A",
+                                                                                 "custom color A":  "0",
+                                                                                 "custom color D":  "0",
+                                                                                 "custom scalar D":  "0",
+                                                                                 "custom scalar B":  "0",
+                                                                                 "shader type":  "simple",
+                                                                                 "custom scalar C":  "0",
+                                                                                 "external input B":  "zero",
+                                                                                 "color output A":  "navpt enemy",
+                                                                                 "color output D":  "custom color A",
+                                                                                 "color output E":  "custom color A",
+                                                                                 "scalar output E":  "external input A",
+                                                                                 "scalar output F":  "external input A",
+                                                                                 "custom color C":  "0",
+                                                                                 "custom color B":  "0",
+                                                                                 "custom scalar A":  "0",
+                                                                                 "color output F":  "custom color A"
+                                                                             },
+                                                                  "fields":  {
+                                                                                 "sequence index":  "1",
+                                                                                 "base flags":  "0",
+                                                                                 "scripting class":  "undefined/use parent",
+                                                                                 "sort layer":  "inherited",
+                                                                                 "base":  " ",
+                                                                                 "runtime widget index":  "0",
+                                                                                 "flags":  "0",
+                                                                                 "bitmap":  "ui\\chud\\bitmaps\\posession,bitm",
+                                                                                 "artist name":  "oddball_enemy"
+                                                                             }
+                                                              },
+                                                              {
+                                                                  "placement":  {
+                                                                                    "origin offset":  "-159,0",
+                                                                                    "widget origin":  "1,1",
+                                                                                    "anchor type":  "s.b. friendly score offset",
+                                                                                    "anchor flags":  "0",
+                                                                                    "widget scale":  "0.5,0.5"
+                                                                                },
+                                                                  "render":  {
+                                                                                 "scalar output B":  "external input A",
+                                                                                 "scalar output C":  "external input A",
+                                                                                 "scalar output A":  "external input A",
+                                                                                 "scalar output D":  "external input A",
+                                                                                 "color output C":  "custom color A",
+                                                                                 "external input A":  "zero",
+                                                                                 "color output B":  "custom color A",
+                                                                                 "custom color A":  "0",
+                                                                                 "custom color D":  "0",
+                                                                                 "custom scalar D":  "0",
+                                                                                 "custom scalar B":  "0",
+                                                                                 "shader type":  "simple",
+                                                                                 "custom scalar C":  "0",
+                                                                                 "external input B":  "zero",
+                                                                                 "color output A":  "highlight",
+                                                                                 "color output D":  "custom color A",
+                                                                                 "color output E":  "custom color A",
+                                                                                 "scalar output E":  "external input A",
+                                                                                 "scalar output F":  "external input A",
+                                                                                 "custom color C":  "0",
+                                                                                 "custom color B":  "0",
+                                                                                 "custom scalar A":  "0",
+                                                                                 "color output F":  "custom color A"
+                                                                             },
+                                                                  "fields":  {
+                                                                                 "sequence index":  "2",
+                                                                                 "base flags":  "0",
+                                                                                 "scripting class":  "undefined/use parent",
+                                                                                 "sort layer":  "inherited",
+                                                                                 "base":  " ",
+                                                                                 "runtime widget index":  "0",
+                                                                                 "flags":  "0",
+                                                                                 "bitmap":  "ui\\chud\\bitmaps\\posession,bitm",
+                                                                                 "artist name":  "flag_friendly"
+                                                                             }
+                                                              },
+                                                              {
+                                                                  "placement":  {
+                                                                                    "origin offset":  "-145,0",
+                                                                                    "widget origin":  "1,1",
+                                                                                    "anchor type":  "s.b. enemy score offset",
+                                                                                    "anchor flags":  "0",
+                                                                                    "widget scale":  "0.5,0.5"
+                                                                                },
+                                                                  "render":  {
+                                                                                 "scalar output B":  "external input A",
+                                                                                 "scalar output C":  "external input A",
+                                                                                 "scalar output A":  "external input A",
+                                                                                 "scalar output D":  "external input A",
+                                                                                 "color output C":  "custom color A",
+                                                                                 "external input A":  "zero",
+                                                                                 "color output B":  "custom color A",
+                                                                                 "custom color A":  "16715792",
+                                                                                 "custom color D":  "0",
+                                                                                 "custom scalar D":  "0",
+                                                                                 "custom scalar B":  "0",
+                                                                                 "shader type":  "simple",
+                                                                                 "custom scalar C":  "0",
+                                                                                 "external input B":  "zero",
+                                                                                 "color output A":  "custom color A",
+                                                                                 "color output D":  "custom color A",
+                                                                                 "color output E":  "custom color A",
+                                                                                 "scalar output E":  "external input A",
+                                                                                 "scalar output F":  "external input A",
+                                                                                 "custom color C":  "0",
+                                                                                 "custom color B":  "0",
+                                                                                 "custom scalar A":  "0",
+                                                                                 "color output F":  "custom color A"
+                                                                             },
+                                                                  "fields":  {
+                                                                                 "sequence index":  "2",
+                                                                                 "base flags":  "0",
+                                                                                 "scripting class":  "undefined/use parent",
+                                                                                 "sort layer":  "inherited",
+                                                                                 "base":  " ",
+                                                                                 "runtime widget index":  "0",
+                                                                                 "flags":  "0",
+                                                                                 "bitmap":  "ui\\chud\\bitmaps\\posession,bitm",
+                                                                                 "artist name":  "flag_enemy"
+                                                                             }
+                                                              },
+                                                              {
+                                                                  "placement":  {
+                                                                                    "origin offset":  "-159,0",
+                                                                                    "widget origin":  "1,1",
+                                                                                    "anchor type":  "s.b. friendly score offset",
+                                                                                    "anchor flags":  "0",
+                                                                                    "widget scale":  "0.5,0.5"
+                                                                                },
+                                                                  "render":  {
+                                                                                 "scalar output B":  "external input A",
+                                                                                 "scalar output C":  "external input A",
+                                                                                 "scalar output A":  "external input A",
+                                                                                 "scalar output D":  "external input A",
+                                                                                 "color output C":  "custom color A",
+                                                                                 "external input A":  "zero",
+                                                                                 "color output B":  "custom color A",
+                                                                                 "custom color A":  "0",
+                                                                                 "custom color D":  "0",
+                                                                                 "custom scalar D":  "0",
+                                                                                 "custom scalar B":  "0",
+                                                                                 "shader type":  "simple",
+                                                                                 "custom scalar C":  "0",
+                                                                                 "external input B":  "zero",
+                                                                                 "color output A":  "highlight",
+                                                                                 "color output D":  "custom color A",
+                                                                                 "color output E":  "custom color A",
+                                                                                 "scalar output E":  "external input A",
+                                                                                 "scalar output F":  "external input A",
+                                                                                 "custom color C":  "0",
+                                                                                 "custom color B":  "0",
+                                                                                 "custom scalar A":  "0",
+                                                                                 "color output F":  "custom color A"
+                                                                             },
+                                                                  "fields":  {
+                                                                                 "sequence index":  "3",
+                                                                                 "base flags":  "0",
+                                                                                 "scripting class":  "undefined/use parent",
+                                                                                 "sort layer":  "inherited",
+                                                                                 "base":  " ",
+                                                                                 "runtime widget index":  "0",
+                                                                                 "flags":  "0",
+                                                                                 "bitmap":  "ui\\chud\\bitmaps\\posession,bitm",
+                                                                                 "artist name":  "bomb_friendly"
+                                                                             }
+                                                              },
+                                                              {
+                                                                  "placement":  {
+                                                                                    "origin offset":  "-145,0",
+                                                                                    "widget origin":  "1,1",
+                                                                                    "anchor type":  "s.b. enemy score offset",
+                                                                                    "anchor flags":  "0",
+                                                                                    "widget scale":  "0.5,0.5"
+                                                                                },
+                                                                  "render":  {
+                                                                                 "scalar output B":  "external input A",
+                                                                                 "scalar output C":  "external input A",
+                                                                                 "scalar output A":  "external input A",
+                                                                                 "scalar output D":  "external input A",
+                                                                                 "color output C":  "custom color A",
+                                                                                 "external input A":  "zero",
+                                                                                 "color output B":  "custom color A",
+                                                                                 "custom color A":  "0",
+                                                                                 "custom color D":  "0",
+                                                                                 "custom scalar D":  "0",
+                                                                                 "custom scalar B":  "0",
+                                                                                 "shader type":  "simple",
+                                                                                 "custom scalar C":  "0",
+                                                                                 "external input B":  "zero",
+                                                                                 "color output A":  "highlight",
+                                                                                 "color output D":  "custom color A",
+                                                                                 "color output E":  "custom color A",
+                                                                                 "scalar output E":  "external input A",
+                                                                                 "scalar output F":  "external input A",
+                                                                                 "custom color C":  "0",
+                                                                                 "custom color B":  "0",
+                                                                                 "custom scalar A":  "0",
+                                                                                 "color output F":  "custom color A"
+                                                                             },
+                                                                  "fields":  {
+                                                                                 "sequence index":  "3",
+                                                                                 "base flags":  "0",
+                                                                                 "scripting class":  "undefined/use parent",
+                                                                                 "sort layer":  "inherited",
+                                                                                 "base":  " ",
+                                                                                 "runtime widget index":  "0",
+                                                                                 "flags":  "0",
+                                                                                 "bitmap":  "ui\\chud\\bitmaps\\posession,bitm",
+                                                                                 "artist name":  "bomb_enemy"
+                                                                             }
+                                                              },
+                                                              {
+                                                                  "placement":  {
+                                                                                    "origin offset":  "-159,0",
+                                                                                    "widget origin":  "1,1",
+                                                                                    "anchor type":  "s.b. friendly score offset",
+                                                                                    "anchor flags":  "0",
+                                                                                    "widget scale":  "0.5,0.5"
+                                                                                },
+                                                                  "render":  {
+                                                                                 "scalar output B":  "external input A",
+                                                                                 "scalar output C":  "external input A",
+                                                                                 "scalar output A":  "external input A",
+                                                                                 "scalar output D":  "external input A",
+                                                                                 "color output C":  "custom color A",
+                                                                                 "external input A":  "zero",
+                                                                                 "color output B":  "custom color A",
+                                                                                 "custom color A":  "0",
+                                                                                 "custom color D":  "0",
+                                                                                 "custom scalar D":  "0",
+                                                                                 "custom scalar B":  "0",
+                                                                                 "shader type":  "simple",
+                                                                                 "custom scalar C":  "0",
+                                                                                 "external input B":  "zero",
+                                                                                 "color output A":  "highlight",
+                                                                                 "color output D":  "custom color A",
+                                                                                 "color output E":  "custom color A",
+                                                                                 "scalar output E":  "external input A",
+                                                                                 "scalar output F":  "external input A",
+                                                                                 "custom color C":  "0",
+                                                                                 "custom color B":  "0",
+                                                                                 "custom scalar A":  "0",
+                                                                                 "color output F":  "custom color A"
+                                                                             },
+                                                                  "fields":  {
+                                                                                 "sequence index":  "4",
+                                                                                 "base flags":  "0",
+                                                                                 "scripting class":  "undefined/use parent",
+                                                                                 "sort layer":  "inherited",
+                                                                                 "base":  " ",
+                                                                                 "runtime widget index":  "0",
+                                                                                 "flags":  "0",
+                                                                                 "bitmap":  "ui\\chud\\bitmaps\\posession,bitm",
+                                                                                 "artist name":  "hill_friendly"
+                                                                             }
+                                                              },
+                                                              {
+                                                                  "placement":  {
+                                                                                    "origin offset":  "-145,0",
+                                                                                    "widget origin":  "1,1",
+                                                                                    "anchor type":  "s.b. enemy score offset",
+                                                                                    "anchor flags":  "0",
+                                                                                    "widget scale":  "0.5,0.5"
+                                                                                },
+                                                                  "render":  {
+                                                                                 "scalar output B":  "external input A",
+                                                                                 "scalar output C":  "external input A",
+                                                                                 "scalar output A":  "external input A",
+                                                                                 "scalar output D":  "external input A",
+                                                                                 "color output C":  "custom color A",
+                                                                                 "external input A":  "zero",
+                                                                                 "color output B":  "custom color A",
+                                                                                 "custom color A":  "0",
+                                                                                 "custom color D":  "0",
+                                                                                 "custom scalar D":  "0",
+                                                                                 "custom scalar B":  "0",
+                                                                                 "shader type":  "simple",
+                                                                                 "custom scalar C":  "0",
+                                                                                 "external input B":  "zero",
+                                                                                 "color output A":  "navpt enemy",
+                                                                                 "color output D":  "custom color A",
+                                                                                 "color output E":  "custom color A",
+                                                                                 "scalar output E":  "external input A",
+                                                                                 "scalar output F":  "external input A",
+                                                                                 "custom color C":  "0",
+                                                                                 "custom color B":  "0",
+                                                                                 "custom scalar A":  "0",
+                                                                                 "color output F":  "custom color A"
+                                                                             },
+                                                                  "fields":  {
+                                                                                 "sequence index":  "4",
+                                                                                 "base flags":  "0",
+                                                                                 "scripting class":  "undefined/use parent",
+                                                                                 "sort layer":  "inherited",
+                                                                                 "base":  " ",
+                                                                                 "runtime widget index":  "0",
+                                                                                 "flags":  "0",
+                                                                                 "bitmap":  "ui\\chud\\bitmaps\\posession,bitm",
+                                                                                 "artist name":  "hill_enemy"
+                                                                             }
+                                                              },
+                                                              {
+                                                                  "placement":  {
+                                                                                    "origin offset":  "-145,-2",
+                                                                                    "widget origin":  "1,1",
+                                                                                    "anchor type":  "s.b. friendly score offset",
+                                                                                    "anchor flags":  "0",
+                                                                                    "widget scale":  "0.5,0.5"
+                                                                                },
+                                                                  "render":  {
+                                                                                 "scalar output B":  "external input A",
+                                                                                 "scalar output C":  "external input A",
+                                                                                 "scalar output A":  "external input A",
+                                                                                 "scalar output D":  "external input A",
+                                                                                 "color output C":  "custom color A",
+                                                                                 "external input A":  "zero",
+                                                                                 "color output B":  "custom color A",
+                                                                                 "custom color A":  "0",
+                                                                                 "custom color D":  "0",
+                                                                                 "custom scalar D":  "0",
+                                                                                 "custom scalar B":  "0",
+                                                                                 "shader type":  "simple",
+                                                                                 "custom scalar C":  "0",
+                                                                                 "external input B":  "zero",
+                                                                                 "color output A":  "highlight",
+                                                                                 "color output D":  "custom color A",
+                                                                                 "color output E":  "custom color A",
+                                                                                 "scalar output E":  "external input A",
+                                                                                 "scalar output F":  "external input A",
+                                                                                 "custom color C":  "0",
+                                                                                 "custom color B":  "0",
+                                                                                 "custom scalar A":  "0",
+                                                                                 "color output F":  "custom color A"
+                                                                             },
+                                                                  "fields":  {
+                                                                                 "sequence index":  "0",
+                                                                                 "base flags":  "0",
+                                                                                 "scripting class":  "undefined/use parent",
+                                                                                 "sort layer":  "inherited",
+                                                                                 "base":  " ",
+                                                                                 "runtime widget index":  "0",
+                                                                                 "flags":  "0",
+                                                                                 "bitmap":  "ui\\chud\\bitmaps\\posession,bitm",
+                                                                                 "artist name":  "who_am_i"
+                                                                             }
+                                                              },
+                                                              {
+                                                                  "placement":  {
+                                                                                    "origin offset":  "-145,-2",
+                                                                                    "widget origin":  "1,1",
+                                                                                    "anchor type":  "s.b. enemy score offset",
+                                                                                    "anchor flags":  "0",
+                                                                                    "widget scale":  "0.5,0.5"
+                                                                                },
+                                                                  "render":  {
+                                                                                 "scalar output B":  "external input A",
+                                                                                 "scalar output C":  "external input A",
+                                                                                 "scalar output A":  "external input A",
+                                                                                 "scalar output D":  "external input A",
+                                                                                 "color output C":  "custom color A",
+                                                                                 "external input A":  "zero",
+                                                                                 "color output B":  "custom color A",
+                                                                                 "custom color A":  "12552960",
+                                                                                 "custom color D":  "0",
+                                                                                 "custom scalar D":  "0",
+                                                                                 "custom scalar B":  "0",
+                                                                                 "shader type":  "simple",
+                                                                                 "custom scalar C":  "0",
+                                                                                 "external input B":  "zero",
+                                                                                 "color output A":  "custom color A",
+                                                                                 "color output D":  "custom color A",
+                                                                                 "color output E":  "custom color A",
+                                                                                 "scalar output E":  "external input A",
+                                                                                 "scalar output F":  "external input A",
+                                                                                 "custom color C":  "0",
+                                                                                 "custom color B":  "0",
+                                                                                 "custom scalar A":  "0",
+                                                                                 "color output F":  "custom color A"
+                                                                             },
+                                                                  "fields":  {
+                                                                                 "sequence index":  "2",
+                                                                                 "base flags":  "0",
+                                                                                 "scripting class":  "undefined/use parent",
+                                                                                 "sort layer":  "inherited",
+                                                                                 "base":  " ",
+                                                                                 "runtime widget index":  "0",
+                                                                                 "flags":  "0",
+                                                                                 "bitmap":  "ui\\chud\\bitmaps\\posession,bitm",
+                                                                                 "artist name":  "flag_down"
+                                                                             }
+                                                              },
+                                                              {
+                                                                  "placement":  {
+                                                                                    "origin offset":  "0,146",
+                                                                                    "widget origin":  "0,0",
+                                                                                    "anchor type":  "crosshair",
+                                                                                    "anchor flags":  "0",
+                                                                                    "widget scale":  "0.75,0.75"
+                                                                                },
+                                                                  "render":  {
+                                                                                 "scalar output B":  "external input A",
+                                                                                 "scalar output C":  "external input A",
+                                                                                 "scalar output A":  "external input A",
+                                                                                 "scalar output D":  "external input A",
+                                                                                 "color output C":  "custom color A",
+                                                                                 "external input A":  "zero",
+                                                                                 "color output B":  "highlight",
+                                                                                 "custom color A":  "0",
+                                                                                 "custom color D":  "0",
+                                                                                 "custom scalar D":  "0",
+                                                                                 "custom scalar B":  "0",
+                                                                                 "shader type":  "simple",
+                                                                                 "custom scalar C":  "0",
+                                                                                 "external input B":  "zero",
+                                                                                 "color output A":  "secondary background",
+                                                                                 "color output D":  "custom color A",
+                                                                                 "color output E":  "custom color A",
+                                                                                 "scalar output E":  "external input A",
+                                                                                 "scalar output F":  "external input A",
+                                                                                 "custom color C":  "0",
+                                                                                 "custom color B":  "0",
+                                                                                 "custom scalar A":  "0",
+                                                                                 "color output F":  "custom color A"
+                                                                             },
+                                                                  "fields":  {
+                                                                                 "sequence index":  "0",
+                                                                                 "base flags":  "0",
+                                                                                 "scripting class":  "undefined/use parent",
+                                                                                 "sort layer":  "inherited",
+                                                                                 "base":  " ",
+                                                                                 "runtime widget index":  "0",
+                                                                                 "flags":  "0",
+                                                                                 "bitmap":  "ui\\chud\\bitmaps\\variant_items\\ctf_icon,bitm",
+                                                                                 "artist name":  "flag_friendly_alert"
+                                                                             }
+                                                              },
+                                                              {
+                                                                  "placement":  {
+                                                                                    "origin offset":  "0,75",
+                                                                                    "widget origin":  "0,0",
+                                                                                    "anchor type":  "crosshair",
+                                                                                    "anchor flags":  "0",
+                                                                                    "widget scale":  "0.75,0.75"
+                                                                                },
+                                                                  "render":  {
+                                                                                 "scalar output B":  "external input A",
+                                                                                 "scalar output C":  "external input A",
+                                                                                 "scalar output A":  "external input A",
+                                                                                 "scalar output D":  "external input A",
+                                                                                 "color output C":  "custom color A",
+                                                                                 "external input A":  "zero",
+                                                                                 "color output B":  "custom color B",
+                                                                                 "custom color A":  "16777215",
+                                                                                 "custom color D":  "0",
+                                                                                 "custom scalar D":  "0",
+                                                                                 "custom scalar B":  "0",
+                                                                                 "shader type":  "simple",
+                                                                                 "custom scalar C":  "0",
+                                                                                 "external input B":  "zero",
+                                                                                 "color output A":  "custom color C",
+                                                                                 "color output D":  "custom color A",
+                                                                                 "color output E":  "custom color A",
+                                                                                 "scalar output E":  "external input A",
+                                                                                 "scalar output F":  "external input A",
+                                                                                 "custom color C":  "5112065",
+                                                                                 "custom color B":  "16715792",
+                                                                                 "custom scalar A":  "0",
+                                                                                 "color output F":  "custom color A"
+                                                                             },
+                                                                  "fields":  {
+                                                                                 "sequence index":  "1",
+                                                                                 "base flags":  "0",
+                                                                                 "scripting class":  "undefined/use parent",
+                                                                                 "sort layer":  "inherited",
+                                                                                 "base":  " ",
+                                                                                 "runtime widget index":  "0",
+                                                                                 "flags":  "0",
+                                                                                 "bitmap":  "ui\\chud\\bitmaps\\variant_items\\ctf_icon,bitm",
+                                                                                 "artist name":  "flag_enemy_alert"
+                                                                             }
+                                                              },
+                                                              {
+                                                                  "placement":  {
+                                                                                    "origin offset":  "0,75",
+                                                                                    "widget origin":  "0,0",
+                                                                                    "anchor type":  "crosshair",
+                                                                                    "anchor flags":  "0",
+                                                                                    "widget scale":  "0.75,0.75"
+                                                                                },
+                                                                  "render":  {
+                                                                                 "scalar output B":  "external input A",
+                                                                                 "scalar output C":  "external input A",
+                                                                                 "scalar output A":  "external input A",
+                                                                                 "scalar output D":  "external input A",
+                                                                                 "color output C":  "custom color A",
+                                                                                 "external input A":  "zero",
+                                                                                 "color output B":  "custom color B",
+                                                                                 "custom color A":  "16777215",
+                                                                                 "custom color D":  "0",
+                                                                                 "custom scalar D":  "0",
+                                                                                 "custom scalar B":  "0",
+                                                                                 "shader type":  "simple",
+                                                                                 "custom scalar C":  "0",
+                                                                                 "external input B":  "zero",
+                                                                                 "color output A":  "custom color C",
+                                                                                 "color output D":  "custom color A",
+                                                                                 "color output E":  "custom color A",
+                                                                                 "scalar output E":  "external input A",
+                                                                                 "scalar output F":  "external input A",
+                                                                                 "custom color C":  "9131530",
+                                                                                 "custom color B":  "16760837",
+                                                                                 "custom scalar A":  "0",
+                                                                                 "color output F":  "custom color A"
+                                                                             },
+                                                                  "fields":  {
+                                                                                 "sequence index":  "2",
+                                                                                 "base flags":  "0",
+                                                                                 "scripting class":  "undefined/use parent",
+                                                                                 "sort layer":  "inherited",
+                                                                                 "base":  " ",
+                                                                                 "runtime widget index":  "0",
+                                                                                 "flags":  "0",
+                                                                                 "bitmap":  "ui\\chud\\bitmaps\\variant_items\\ctf_icon,bitm",
+                                                                                 "artist name":  "flag_down_alert"
+                                                                             }
+                                                              }
+                                                          ]
+                                          },
+                    "speaker_name":  {
+                                         "texts":  [
+                                                       {
+                                                           "fields":  {
+                                                                          "base flags":  "0",
+                                                                          "scripting class":  "undefined/use parent",
+                                                                          "font type":  "full screen hud message",
+                                                                          "sort layer":  "inherited",
+                                                                          "base":  " ",
+                                                                          "runtime widget index":  "0",
+                                                                          "flags":  "0",
+                                                                          "input string":  "chud_talking_player_name",
+                                                                          "artist name":  "speaker_for_the_dead"
+                                                                      },
+                                                           "placement":  {
+                                                                             "origin offset":  "-14,0",
+                                                                             "widget origin":  "1,1",
+                                                                             "anchor type":  "parent",
+                                                                             "anchor flags":  "0",
+                                                                             "widget scale":  "1,1"
+                                                                         }
+                                                       }
+                                                   ],
+                                         "placement":  {
+                                                           "origin offset":  "-8,-95",
+                                                           "widget origin":  "0,0",
+                                                           "anchor type":  "bottom right",
+                                                           "anchor flags":  "0",
+                                                           "widget scale":  "0,0"
+                                                       },
+                                         "bitmaps":  [
+                                                         {
+                                                             "placement":  {
+                                                                               "origin offset":  "0,-13",
+                                                                               "widget origin":  "0,0",
+                                                                               "anchor type":  "parent",
+                                                                               "anchor flags":  "0",
+                                                                               "widget scale":  "0.5,0.5"
+                                                                           },
+                                                             "render":  {
+
+                                                                        },
+                                                             "fields":  {
+                                                                            "sequence index":  "0",
+                                                                            "base flags":  "0",
+                                                                            "scripting class":  "undefined/use parent",
+                                                                            "sort layer":  "inherited",
+                                                                            "base":  " ",
+                                                                            "runtime widget index":  "0",
+                                                                            "flags":  "0",
+                                                                            "bitmap":  "ui\\chud\\bitmaps\\waypoints,bitm",
+                                                                            "artist name":  "speaker"
+                                                                        }
+                                                         }
+                                                     ]
+                                     },
+                    "enemy_area":  {
+                                       "texts":  [
+                                                     {
+                                                         "fields":  {
+                                                                        "base flags":  "0",
+                                                                        "scripting class":  "undefined/use parent",
+                                                                        "font type":  "full screen hud message",
+                                                                        "sort layer":  "inherited",
+                                                                        "base":  " ",
+                                                                        "runtime widget index":  "0",
+                                                                        "flags":  "1",
+                                                                        "input string":  "chud_out_b",
+                                                                        "artist name":  "enemy_score"
+                                                                    },
+                                                         "placement":  {
+                                                                           "origin offset":  "-140,4",
+                                                                           "widget origin":  "1,1",
+                                                                           "anchor type":  "parent",
+                                                                           "anchor flags":  "0",
+                                                                           "widget scale":  "0,0"
+                                                                       }
+                                                     }
+                                                 ],
+                                       "placement":  {
+                                                         "origin offset":  "0,0",
+                                                         "widget origin":  "0,0",
+                                                         "anchor type":  "s.b. enemy",
+                                                         "anchor flags":  "0",
+                                                         "widget scale":  "0,0"
+                                                     },
+                                       "bitmaps":  [
+                                                       {
+                                                           "placement":  {
+                                                                             "origin offset":  "0,0",
+                                                                             "widget origin":  "1,1",
+                                                                             "anchor type":  "parent",
+                                                                             "anchor flags":  "0",
+                                                                             "widget scale":  "0,0"
+                                                                         },
+                                                           "render":  {
+                                                                          "scalar output B":  "external input B",
+                                                                          "scalar output C":  "custom scalar A",
+                                                                          "scalar output A":  "external input A",
+                                                                          "scalar output D":  "custom scalar B",
+                                                                          "color output C":  "custom color A",
+                                                                          "external input A":  "s.b. enemy score",
+                                                                          "color output B":  "custom color A",
+                                                                          "custom color A":  "9649152",
+                                                                          "custom color D":  "0",
+                                                                          "custom scalar D":  "0",
+                                                                          "custom scalar B":  "0.5",
+                                                                          "shader type":  "meter single-color",
+                                                                          "custom scalar C":  "0.25",
+                                                                          "external input B":  "s.b. max score",
+                                                                          "color output A":  "scoreboard enemy",
+                                                                          "color output D":  "custom color A",
+                                                                          "color output E":  "custom color A",
+                                                                          "scalar output E":  "custom scalar C",
+                                                                          "scalar output F":  "custom scalar D",
+                                                                          "custom color C":  "0",
+                                                                          "custom color B":  "0",
+                                                                          "custom scalar A":  "0",
+                                                                          "color output F":  "custom color A"
+                                                                      },
+                                                           "fields":  {
+                                                                          "sequence index":  "0",
+                                                                          "base flags":  "0",
+                                                                          "scripting class":  "undefined/use parent",
+                                                                          "sort layer":  "inherited",
+                                                                          "base":  " ",
+                                                                          "runtime widget index":  "0",
+                                                                          "flags":  "0",
+                                                                          "bitmap":  "ui\\chud\\bitmaps\\scoreboard_meter,bitm",
+                                                                          "artist name":  "enemy_score"
+                                                                      }
+                                                       },
+                                                       {
+                                                           "placement":  {
+                                                                             "origin offset":  "-50,2",
+                                                                             "widget origin":  "1,1",
+                                                                             "anchor type":  "s.b. enemy",
+                                                                             "anchor flags":  "0",
+                                                                             "widget scale":  "0,0"
+                                                                         },
+                                                           "render":  {
+                                                                          "scalar output B":  "external input A",
+                                                                          "scalar output C":  "external input A",
+                                                                          "scalar output A":  "external input A",
+                                                                          "scalar output D":  "external input A",
+                                                                          "color output C":  "custom color A",
+                                                                          "external input A":  "zero",
+                                                                          "color output B":  "custom color A",
+                                                                          "custom color A":  "0",
+                                                                          "custom color D":  "0",
+                                                                          "custom scalar D":  "0",
+                                                                          "custom scalar B":  "0",
+                                                                          "shader type":  "simple",
+                                                                          "custom scalar C":  "0",
+                                                                          "external input B":  "zero",
+                                                                          "color output A":  "highlight",
+                                                                          "color output D":  "custom color A",
+                                                                          "color output E":  "custom color A",
+                                                                          "scalar output E":  "external input A",
+                                                                          "scalar output F":  "external input A",
+                                                                          "custom color C":  "0",
+                                                                          "custom color B":  "0",
+                                                                          "custom scalar A":  "0",
+                                                                          "color output F":  "custom color A"
+                                                                      },
+                                                           "fields":  {
+                                                                          "sequence index":  "1",
+                                                                          "base flags":  "0",
+                                                                          "scripting class":  "undefined/use parent",
+                                                                          "sort layer":  "inherited",
+                                                                          "base":  " ",
+                                                                          "runtime widget index":  "0",
+                                                                          "flags":  "0",
+                                                                          "bitmap":  "ui\\chud\\bitmaps\\posession,bitm",
+                                                                          "artist name":  "flag_posession"
+                                                                      }
+                                                       },
+                                                       {
+                                                           "placement":  {
+                                                                             "origin offset":  "-190,0",
+                                                                             "widget origin":  "1,1",
+                                                                             "anchor type":  "s.b. enemy",
+                                                                             "anchor flags":  "0",
+                                                                             "widget scale":  "0,0"
+                                                                         },
+                                                           "render":  {
+                                                                          "scalar output B":  "external input A",
+                                                                          "scalar output C":  "external input A",
+                                                                          "scalar output A":  "external input A",
+                                                                          "scalar output D":  "external input A",
+                                                                          "color output C":  "custom color A",
+                                                                          "external input A":  "zero",
+                                                                          "color output B":  "custom color A",
+                                                                          "custom color A":  "0",
+                                                                          "custom color D":  "0",
+                                                                          "custom scalar D":  "0",
+                                                                          "custom scalar B":  "0",
+                                                                          "shader type":  "simple",
+                                                                          "custom scalar C":  "0",
+                                                                          "external input B":  "zero",
+                                                                          "color output A":  "highlight",
+                                                                          "color output D":  "custom color A",
+                                                                          "color output E":  "custom color A",
+                                                                          "scalar output E":  "external input A",
+                                                                          "scalar output F":  "external input A",
+                                                                          "custom color C":  "0",
+                                                                          "custom color B":  "0",
+                                                                          "custom scalar A":  "0",
+                                                                          "color output F":  "custom color A"
+                                                                      },
+                                                           "fields":  {
+                                                                          "sequence index":  "3",
+                                                                          "base flags":  "0",
+                                                                          "scripting class":  "undefined/use parent",
+                                                                          "sort layer":  "inherited",
+                                                                          "base":  " ",
+                                                                          "runtime widget index":  "0",
+                                                                          "flags":  "0",
+                                                                          "bitmap":  "ui\\chud\\bitmaps\\posession,bitm",
+                                                                          "artist name":  "hill_posession"
+                                                                      }
+                                                       },
+                                                       {
+                                                           "placement":  {
+                                                                             "origin offset":  "-172,-1",
+                                                                             "widget origin":  "1,1",
+                                                                             "anchor type":  "s.b. enemy",
+                                                                             "anchor flags":  "0",
+                                                                             "widget scale":  "0,0"
+                                                                         },
+                                                           "render":  {
+                                                                          "scalar output B":  "external input A",
+                                                                          "scalar output C":  "external input A",
+                                                                          "scalar output A":  "external input A",
+                                                                          "scalar output D":  "external input A",
+                                                                          "color output C":  "custom color A",
+                                                                          "external input A":  "zero",
+                                                                          "color output B":  "custom color A",
+                                                                          "custom color A":  "0",
+                                                                          "custom color D":  "0",
+                                                                          "custom scalar D":  "0",
+                                                                          "custom scalar B":  "0",
+                                                                          "shader type":  "simple",
+                                                                          "custom scalar C":  "0",
+                                                                          "external input B":  "zero",
+                                                                          "color output A":  "highlight",
+                                                                          "color output D":  "custom color A",
+                                                                          "color output E":  "custom color A",
+                                                                          "scalar output E":  "external input A",
+                                                                          "scalar output F":  "external input A",
+                                                                          "custom color C":  "0",
+                                                                          "custom color B":  "0",
+                                                                          "custom scalar A":  "0",
+                                                                          "color output F":  "custom color A"
+                                                                      },
+                                                           "fields":  {
+                                                                          "sequence index":  "2",
+                                                                          "base flags":  "0",
+                                                                          "scripting class":  "undefined/use parent",
+                                                                          "sort layer":  "inherited",
+                                                                          "base":  " ",
+                                                                          "runtime widget index":  "0",
+                                                                          "flags":  "0",
+                                                                          "bitmap":  "ui\\chud\\bitmaps\\posession,bitm",
+                                                                          "artist name":  "bomb_posession"
+                                                                      }
+                                                       }
+                                                   ]
+                                   },
+                    "net_latency_debug":  {
+                                              "texts":  [
+                                                            {
+                                                                "fields":  {
+                                                                               "base flags":  "0",
+                                                                               "scripting class":  "undefined/use parent",
+                                                                               "font type":  "full screen hud message",
+                                                                               "sort layer":  "background",
+                                                                               "base":  " ",
+                                                                               "runtime widget index":  "0",
+                                                                               "flags":  "3",
+                                                                               "input string":  "chud_out_a",
+                                                                               "artist name":  "network_latency"
+                                                                           },
+                                                                "placement":  {
+                                                                                  "origin offset":  "120,-75",
+                                                                                  "widget origin":  "-1,0",
+                                                                                  "anchor type":  "bottom left",
+                                                                                  "anchor flags":  "0",
+                                                                                  "widget scale":  "0,0"
+                                                                              }
+                                                            },
+                                                            {
+                                                                "fields":  {
+                                                                               "base flags":  "0",
+                                                                               "scripting class":  "undefined/use parent",
+                                                                               "font type":  "full screen hud message",
+                                                                               "sort layer":  "background",
+                                                                               "base":  " ",
+                                                                               "runtime widget index":  "0",
+                                                                               "flags":  "0",
+                                                                               "input string":  "debug_latency",
+                                                                               "artist name":  "network_latency_quality"
+                                                                           },
+                                                                "placement":  {
+                                                                                  "origin offset":  "120,-50",
+                                                                                  "widget origin":  "-1,0",
+                                                                                  "anchor type":  "bottom left",
+                                                                                  "anchor flags":  "0",
+                                                                                  "widget scale":  "0,0"
+                                                                              }
+                                                            },
+                                                            {
+                                                                "fields":  {
+                                                                               "base flags":  "0",
+                                                                               "scripting class":  "undefined/use parent",
+                                                                               "font type":  "full screen hud message",
+                                                                               "sort layer":  "background",
+                                                                               "base":  " ",
+                                                                               "runtime widget index":  "0",
+                                                                               "flags":  "0",
+                                                                               "input string":  "debug_host",
+                                                                               "artist name":  "network_host_quality"
+                                                                           },
+                                                                "placement":  {
+                                                                                  "origin offset":  "120,-25",
+                                                                                  "widget origin":  "-1,0",
+                                                                                  "anchor type":  "bottom left",
+                                                                                  "anchor flags":  "0",
+                                                                                  "widget scale":  "0,0"
+                                                                              }
+                                                            },
+                                                            {
+                                                                "fields":  {
+                                                                               "base flags":  "0",
+                                                                               "scripting class":  "undefined/use parent",
+                                                                               "font type":  "full screen hud message",
+                                                                               "sort layer":  "background",
+                                                                               "base":  " ",
+                                                                               "runtime widget index":  "0",
+                                                                               "flags":  "0",
+                                                                               "input string":  "debug_local",
+                                                                               "artist name":  "network_local_quality"
+                                                                           },
+                                                                "placement":  {
+                                                                                  "origin offset":  "120,0",
+                                                                                  "widget origin":  "-1,0",
+                                                                                  "anchor type":  "bottom left",
+                                                                                  "anchor flags":  "0",
+                                                                                  "widget scale":  "0,0"
+                                                                              }
+                                                            }
+                                                        ],
+                                              "placement":  {
+
+                                                            },
+                                              "bitmaps":  [
+
+                                                          ]
+                                          },
+                    "arming_meter":  {
+                                         "texts":  [
+                                                       {
+                                                           "fields":  {
+                                                                          "base flags":  "0",
+                                                                          "scripting class":  "undefined/use parent",
+                                                                          "font type":  "full screen hud message",
+                                                                          "sort layer":  "inherited",
+                                                                          "base":  " ",
+                                                                          "runtime widget index":  "0",
+                                                                          "flags":  "0",
+                                                                          "input string":  "chud_arming_meter_name",
+                                                                          "artist name":  "arming_meter_name_1st_person"
+                                                                      },
+                                                           "placement":  {
+                                                                             "origin offset":  "0,-6",
+                                                                             "widget origin":  "0,1",
+                                                                             "anchor type":  "bottom center",
+                                                                             "anchor flags":  "0",
+                                                                             "widget scale":  "1.1,1"
+                                                                         }
+                                                       },
+                                                       {
+                                                           "fields":  {
+                                                                          "base flags":  "0",
+                                                                          "scripting class":  "undefined/use parent",
+                                                                          "font type":  "full screen hud message",
+                                                                          "sort layer":  "inherited",
+                                                                          "base":  " ",
+                                                                          "runtime widget index":  "0",
+                                                                          "flags":  "0",
+                                                                          "input string":  "chud_arming_meter_name",
+                                                                          "artist name":  "arming_meter_name_3rd_person"
+                                                                      },
+                                                           "placement":  {
+                                                                             "origin offset":  "0,-29",
+                                                                             "widget origin":  "0,1",
+                                                                             "anchor type":  "bottom center",
+                                                                             "anchor flags":  "0",
+                                                                             "widget scale":  "1.1,1"
+                                                                         }
+                                                       }
+                                                   ],
+                                         "placement":  {
+
+                                                       },
+                                         "bitmaps":  [
+                                                         {
+                                                             "placement":  {
+                                                                               "origin offset":  "0,16",
+                                                                               "widget origin":  "0,1",
+                                                                               "anchor type":  "bottom center",
+                                                                               "anchor flags":  "0",
+                                                                               "widget scale":  "0,0"
+                                                                           },
+                                                             "render":  {
+                                                                            "scalar output B":  "external input B",
+                                                                            "scalar output C":  "custom scalar A",
+                                                                            "scalar output A":  "external input A",
+                                                                            "scalar output D":  "custom scalar B",
+                                                                            "color output C":  "arming meter",
+                                                                            "external input A":  "arming meter frac",
+                                                                            "color output B":  "arming meter",
+                                                                            "custom color A":  "14755880",
+                                                                            "custom color D":  "0",
+                                                                            "custom scalar D":  "30",
+                                                                            "custom scalar B":  "0.2",
+                                                                            "shader type":  "meter single-color",
+                                                                            "custom scalar C":  "0.4",
+                                                                            "external input B":  "one",
+                                                                            "color output A":  "arming meter",
+                                                                            "color output D":  "arming meter",
+                                                                            "color output E":  "arming meter",
+                                                                            "scalar output E":  "custom scalar C",
+                                                                            "scalar output F":  "custom scalar D",
+                                                                            "custom color C":  "0",
+                                                                            "custom color B":  "0",
+                                                                            "custom scalar A":  "1.2",
+                                                                            "color output F":  "arming meter"
+                                                                        },
+                                                             "fields":  {
+                                                                            "sequence index":  "0",
+                                                                            "base flags":  "0",
+                                                                            "scripting class":  "undefined/use parent",
+                                                                            "sort layer":  "inherited",
+                                                                            "base":  " ",
+                                                                            "runtime widget index":  "0",
+                                                                            "flags":  "1024",
+                                                                            "bitmap":  "ui\\chud\\bitmaps\\arming_meter,bitm",
+                                                                            "artist name":  "arming_meter_1st_person"
+                                                                        }
+                                                         },
+                                                         {
+                                                             "placement":  {
+                                                                               "origin offset":  "-200,4",
+                                                                               "widget origin":  "1,1",
+                                                                               "anchor type":  "s.b. friendly",
+                                                                               "anchor flags":  "0",
+                                                                               "widget scale":  "0.5,0.5"
+                                                                           },
+                                                             "render":  {
+                                                                            "scalar output B":  "external input A",
+                                                                            "scalar output C":  "external input A",
+                                                                            "scalar output A":  "external input A",
+                                                                            "scalar output D":  "external input A",
+                                                                            "color output C":  "custom color A",
+                                                                            "external input A":  "zero",
+                                                                            "color output B":  "custom color A",
+                                                                            "custom color A":  "0",
+                                                                            "custom color D":  "0",
+                                                                            "custom scalar D":  "0",
+                                                                            "custom scalar B":  "0",
+                                                                            "shader type":  "simple",
+                                                                            "custom scalar C":  "0",
+                                                                            "external input B":  "zero",
+                                                                            "color output A":  "highlight",
+                                                                            "color output D":  "custom color A",
+                                                                            "color output E":  "custom color A",
+                                                                            "scalar output E":  "external input A",
+                                                                            "scalar output F":  "external input A",
+                                                                            "custom color C":  "0",
+                                                                            "custom color B":  "0",
+                                                                            "custom scalar A":  "0",
+                                                                            "color output F":  "custom color A"
+                                                                        },
+                                                             "fields":  {
+                                                                            "sequence index":  "0",
+                                                                            "base flags":  "0",
+                                                                            "scripting class":  "undefined/use parent",
+                                                                            "sort layer":  "inherited",
+                                                                            "base":  " ",
+                                                                            "runtime widget index":  "0",
+                                                                            "flags":  "0",
+                                                                            "bitmap":  "ui\\chud\\bitmaps\\posession,bitm",
+                                                                            "artist name":  "oddball_posession"
+                                                                        }
+                                                         },
+                                                         {
+                                                             "placement":  {
+                                                                               "origin offset":  "-172,2",
+                                                                               "widget origin":  "1,1",
+                                                                               "anchor type":  "s.b. friendly",
+                                                                               "anchor flags":  "0",
+                                                                               "widget scale":  "0.5,0.5"
+                                                                           },
+                                                             "render":  {
+                                                                            "scalar output B":  "external input A",
+                                                                            "scalar output C":  "external input A",
+                                                                            "scalar output A":  "external input A",
+                                                                            "scalar output D":  "external input A",
+                                                                            "color output C":  "custom color A",
+                                                                            "external input A":  "zero",
+                                                                            "color output B":  "custom color A",
+                                                                            "custom color A":  "0",
+                                                                            "custom color D":  "0",
+                                                                            "custom scalar D":  "0",
+                                                                            "custom scalar B":  "0",
+                                                                            "shader type":  "simple",
+                                                                            "custom scalar C":  "0",
+                                                                            "external input B":  "zero",
+                                                                            "color output A":  "highlight",
+                                                                            "color output D":  "custom color A",
+                                                                            "color output E":  "custom color A",
+                                                                            "scalar output E":  "external input A",
+                                                                            "scalar output F":  "external input A",
+                                                                            "custom color C":  "0",
+                                                                            "custom color B":  "0",
+                                                                            "custom scalar A":  "0",
+                                                                            "color output F":  "custom color A"
+                                                                        },
+                                                             "fields":  {
+                                                                            "sequence index":  "1",
+                                                                            "base flags":  "0",
+                                                                            "scripting class":  "undefined/use parent",
+                                                                            "sort layer":  "inherited",
+                                                                            "base":  " ",
+                                                                            "runtime widget index":  "0",
+                                                                            "flags":  "0",
+                                                                            "bitmap":  "ui\\chud\\bitmaps\\posession,bitm",
+                                                                            "artist name":  "flag_posession"
+                                                                        }
+                                                         },
+                                                         {
+                                                             "placement":  {
+                                                                               "origin offset":  "-190,0",
+                                                                               "widget origin":  "1,1",
+                                                                               "anchor type":  "s.b. friendly",
+                                                                               "anchor flags":  "0",
+                                                                               "widget scale":  "0.5,0.5"
+                                                                           },
+                                                             "render":  {
+                                                                            "scalar output B":  "external input A",
+                                                                            "scalar output C":  "external input A",
+                                                                            "scalar output A":  "external input A",
+                                                                            "scalar output D":  "external input A",
+                                                                            "color output C":  "custom color A",
+                                                                            "external input A":  "zero",
+                                                                            "color output B":  "custom color A",
+                                                                            "custom color A":  "0",
+                                                                            "custom color D":  "0",
+                                                                            "custom scalar D":  "0",
+                                                                            "custom scalar B":  "0",
+                                                                            "shader type":  "simple",
+                                                                            "custom scalar C":  "0",
+                                                                            "external input B":  "zero",
+                                                                            "color output A":  "highlight",
+                                                                            "color output D":  "custom color A",
+                                                                            "color output E":  "custom color A",
+                                                                            "scalar output E":  "external input A",
+                                                                            "scalar output F":  "external input A",
+                                                                            "custom color C":  "0",
+                                                                            "custom color B":  "0",
+                                                                            "custom scalar A":  "0",
+                                                                            "color output F":  "custom color A"
+                                                                        },
+                                                             "fields":  {
+                                                                            "sequence index":  "3",
+                                                                            "base flags":  "0",
+                                                                            "scripting class":  "undefined/use parent",
+                                                                            "sort layer":  "inherited",
+                                                                            "base":  " ",
+                                                                            "runtime widget index":  "0",
+                                                                            "flags":  "0",
+                                                                            "bitmap":  "ui\\chud\\bitmaps\\posession,bitm",
+                                                                            "artist name":  "hill_posession"
+                                                                        }
+                                                         },
+                                                         {
+                                                             "placement":  {
+                                                                               "origin offset":  "-172,-1",
+                                                                               "widget origin":  "1,1",
+                                                                               "anchor type":  "s.b. friendly",
+                                                                               "anchor flags":  "0",
+                                                                               "widget scale":  "0.5,0.5"
+                                                                           },
+                                                             "render":  {
+                                                                            "scalar output B":  "external input A",
+                                                                            "scalar output C":  "external input A",
+                                                                            "scalar output A":  "external input A",
+                                                                            "scalar output D":  "external input A",
+                                                                            "color output C":  "custom color A",
+                                                                            "external input A":  "zero",
+                                                                            "color output B":  "custom color A",
+                                                                            "custom color A":  "0",
+                                                                            "custom color D":  "0",
+                                                                            "custom scalar D":  "0",
+                                                                            "custom scalar B":  "0",
+                                                                            "shader type":  "simple",
+                                                                            "custom scalar C":  "0",
+                                                                            "external input B":  "zero",
+                                                                            "color output A":  "highlight",
+                                                                            "color output D":  "custom color A",
+                                                                            "color output E":  "custom color A",
+                                                                            "scalar output E":  "external input A",
+                                                                            "scalar output F":  "external input A",
+                                                                            "custom color C":  "0",
+                                                                            "custom color B":  "0",
+                                                                            "custom scalar A":  "0",
+                                                                            "color output F":  "custom color A"
+                                                                        },
+                                                             "fields":  {
+                                                                            "sequence index":  "2",
+                                                                            "base flags":  "0",
+                                                                            "scripting class":  "undefined/use parent",
+                                                                            "sort layer":  "inherited",
+                                                                            "base":  " ",
+                                                                            "runtime widget index":  "0",
+                                                                            "flags":  "0",
+                                                                            "bitmap":  "ui\\chud\\bitmaps\\posession,bitm",
+                                                                            "artist name":  "bomb_posession"
+                                                                        }
+                                                         },
+                                                         {
+                                                             "placement":  {
+                                                                               "origin offset":  "0,-7",
+                                                                               "widget origin":  "0,1",
+                                                                               "anchor type":  "bottom center",
+                                                                               "anchor flags":  "0",
+                                                                               "widget scale":  "0,0"
+                                                                           },
+                                                             "render":  {
+                                                                            "scalar output B":  "external input B",
+                                                                            "scalar output C":  "custom scalar A",
+                                                                            "scalar output A":  "external input A",
+                                                                            "scalar output D":  "custom scalar B",
+                                                                            "color output C":  "arming meter",
+                                                                            "external input A":  "arming meter frac",
+                                                                            "color output B":  "arming meter",
+                                                                            "custom color A":  "14755880",
+                                                                            "custom color D":  "0",
+                                                                            "custom scalar D":  "30",
+                                                                            "custom scalar B":  "0.2",
+                                                                            "shader type":  "meter single-color",
+                                                                            "custom scalar C":  "0.4",
+                                                                            "external input B":  "one",
+                                                                            "color output A":  "arming meter",
+                                                                            "color output D":  "arming meter",
+                                                                            "color output E":  "arming meter",
+                                                                            "scalar output E":  "custom scalar C",
+                                                                            "scalar output F":  "custom scalar D",
+                                                                            "custom color C":  "0",
+                                                                            "custom color B":  "0",
+                                                                            "custom scalar A":  "1.2",
+                                                                            "color output F":  "arming meter"
+                                                                        },
+                                                             "fields":  {
+                                                                            "sequence index":  "0",
+                                                                            "base flags":  "0",
+                                                                            "scripting class":  "undefined/use parent",
+                                                                            "sort layer":  "inherited",
+                                                                            "base":  " ",
+                                                                            "runtime widget index":  "0",
+                                                                            "flags":  "1024",
+                                                                            "bitmap":  "ui\\chud\\bitmaps\\arming_meter,bitm",
+                                                                            "artist name":  "arming_meter_3rd_person"
+                                                                        }
+                                                         }
+                                                     ]
+                                     },
+                    "variant_name":  {
+                                         "texts":  [
+                                                       {
+                                                           "fields":  {
+                                                                          "base flags":  "0",
+                                                                          "scripting class":  "undefined/use parent",
+                                                                          "font type":  "full screen hud message",
+                                                                          "sort layer":  "inherited",
+                                                                          "base":  " ",
+                                                                          "runtime widget index":  "0",
+                                                                          "flags":  "0",
+                                                                          "input string":  "chud_variant_name",
+                                                                          "artist name":  ""
+                                                                      },
+                                                           "placement":  {
+                                                                             "origin offset":  "0,0",
+                                                                             "widget origin":  "1,1",
+                                                                             "anchor type":  "parent",
+                                                                             "anchor flags":  "0",
+                                                                             "widget scale":  "0,0"
+                                                                         }
+                                                       }
+                                                   ],
+                                         "placement":  {
+                                                           "origin offset":  "0,-50",
+                                                           "widget origin":  "0,0",
+                                                           "anchor type":  "bottom right",
+                                                           "anchor flags":  "0",
+                                                           "widget scale":  "0,0"
+                                                       },
+                                         "bitmaps":  [
+
+                                                     ]
+                                     },
+                    "team_broadcast_indicator":  {
+                                                     "texts":  [
+
+                                                               ],
+                                                     "placement":  {
+                                                                       "origin offset":  "4,-131",
+                                                                       "widget origin":  "0,0",
+                                                                       "anchor type":  "bottom right",
+                                                                       "anchor flags":  "0",
+                                                                       "widget scale":  "0,0"
+                                                                   },
+                                                     "bitmaps":  [
+                                                                     {
+                                                                         "placement":  {
+                                                                                           "origin offset":  "0,0",
+                                                                                           "widget origin":  "1,1",
+                                                                                           "anchor type":  "parent",
+                                                                                           "anchor flags":  "0",
+                                                                                           "widget scale":  "0,0"
+                                                                                       },
+                                                                         "render":  {
+                                                                                        "scalar output B":  "external input A",
+                                                                                        "scalar output C":  "external input A",
+                                                                                        "scalar output A":  "external input A",
+                                                                                        "scalar output D":  "external input A",
+                                                                                        "color output C":  "custom color A",
+                                                                                        "external input A":  "zero",
+                                                                                        "color output B":  "custom color A",
+                                                                                        "custom color A":  "0",
+                                                                                        "custom color D":  "0",
+                                                                                        "custom scalar D":  "0",
+                                                                                        "custom scalar B":  "0",
+                                                                                        "shader type":  "simple",
+                                                                                        "custom scalar C":  "0",
+                                                                                        "external input B":  "zero",
+                                                                                        "color output A":  "highlight",
+                                                                                        "color output D":  "custom color A",
+                                                                                        "color output E":  "custom color A",
+                                                                                        "scalar output E":  "external input A",
+                                                                                        "scalar output F":  "external input A",
+                                                                                        "custom color C":  "0",
+                                                                                        "custom color B":  "0",
+                                                                                        "custom scalar A":  "0",
+                                                                                        "color output F":  "custom color A"
+                                                                                    },
+                                                                         "fields":  {
+                                                                                        "sequence index":  "1",
+                                                                                        "base flags":  "0",
+                                                                                        "scripting class":  "undefined/use parent",
+                                                                                        "sort layer":  "inherited",
+                                                                                        "base":  " ",
+                                                                                        "runtime widget index":  "0",
+                                                                                        "flags":  "0",
+                                                                                        "bitmap":  "ui\\chud\\bitmaps\\vox,bitm",
+                                                                                        "artist name":  "broadcast"
+                                                                                    }
+                                                                     },
+                                                                     {
+                                                                         "placement":  {
+                                                                                           "origin offset":  "0,0",
+                                                                                           "widget origin":  "1,1",
+                                                                                           "anchor type":  "parent",
+                                                                                           "anchor flags":  "0",
+                                                                                           "widget scale":  "0,0"
+                                                                                       },
+                                                                         "render":  {
+                                                                                        "scalar output B":  "external input A",
+                                                                                        "scalar output C":  "external input A",
+                                                                                        "scalar output A":  "external input A",
+                                                                                        "scalar output D":  "external input A",
+                                                                                        "color output C":  "custom color A",
+                                                                                        "external input A":  "zero",
+                                                                                        "color output B":  "custom color A",
+                                                                                        "custom color A":  "0",
+                                                                                        "custom color D":  "0",
+                                                                                        "custom scalar D":  "0",
+                                                                                        "custom scalar B":  "0",
+                                                                                        "shader type":  "simple",
+                                                                                        "custom scalar C":  "0",
+                                                                                        "external input B":  "zero",
+                                                                                        "color output A":  "highlight",
+                                                                                        "color output D":  "custom color A",
+                                                                                        "color output E":  "custom color A",
+                                                                                        "scalar output E":  "external input A",
+                                                                                        "scalar output F":  "external input A",
+                                                                                        "custom color C":  "0",
+                                                                                        "custom color B":  "0",
+                                                                                        "custom scalar A":  "0",
+                                                                                        "color output F":  "custom color A"
+                                                                                    },
+                                                                         "fields":  {
+                                                                                        "sequence index":  "3",
+                                                                                        "base flags":  "0",
+                                                                                        "scripting class":  "undefined/use parent",
+                                                                                        "sort layer":  "inherited",
+                                                                                        "base":  " ",
+                                                                                        "runtime widget index":  "0",
+                                                                                        "flags":  "0",
+                                                                                        "bitmap":  "ui\\chud\\bitmaps\\vox,bitm",
+                                                                                        "artist name":  "broadcast_available"
+                                                                                    }
+                                                                     },
+                                                                     {
+                                                                         "placement":  {
+                                                                                           "origin offset":  "-18,2",
+                                                                                           "widget origin":  "1,1",
+                                                                                           "anchor type":  "parent",
+                                                                                           "anchor flags":  "0",
+                                                                                           "widget scale":  "0,0"
+                                                                                       },
+                                                                         "render":  {
+                                                                                        "scalar output B":  "external input A",
+                                                                                        "scalar output C":  "external input A",
+                                                                                        "scalar output A":  "external input A",
+                                                                                        "scalar output D":  "external input A",
+                                                                                        "color output C":  "custom color A",
+                                                                                        "external input A":  "zero",
+                                                                                        "color output B":  "custom color A",
+                                                                                        "custom color A":  "0",
+                                                                                        "custom color D":  "0",
+                                                                                        "custom scalar D":  "0",
+                                                                                        "custom scalar B":  "0",
+                                                                                        "shader type":  "simple",
+                                                                                        "custom scalar C":  "0",
+                                                                                        "external input B":  "zero",
+                                                                                        "color output A":  "highlight",
+                                                                                        "color output D":  "custom color A",
+                                                                                        "color output E":  "custom color A",
+                                                                                        "scalar output E":  "external input A",
+                                                                                        "scalar output F":  "external input A",
+                                                                                        "custom color C":  "0",
+                                                                                        "custom color B":  "0",
+                                                                                        "custom scalar A":  "0",
+                                                                                        "color output F":  "custom color A"
+                                                                                    },
+                                                                         "fields":  {
+                                                                                        "sequence index":  "2",
+                                                                                        "base flags":  "0",
+                                                                                        "scripting class":  "undefined/use parent",
+                                                                                        "sort layer":  "inherited",
+                                                                                        "base":  " ",
+                                                                                        "runtime widget index":  "0",
+                                                                                        "flags":  "0",
+                                                                                        "bitmap":  "ui\\chud\\bitmaps\\vox,bitm",
+                                                                                        "artist name":  "broadcast_ptt_symbol"
+                                                                                    }
+                                                                     },
+                                                                     {
+                                                                         "placement":  {
+                                                                                           "origin offset":  "0,0",
+                                                                                           "widget origin":  "1,1",
+                                                                                           "anchor type":  "parent",
+                                                                                           "anchor flags":  "0",
+                                                                                           "widget scale":  "0,0"
+                                                                                       },
+                                                                         "render":  {
+                                                                                        "scalar output B":  "external input A",
+                                                                                        "scalar output C":  "external input A",
+                                                                                        "scalar output A":  "external input A",
+                                                                                        "scalar output D":  "external input A",
+                                                                                        "color output C":  "custom color A",
+                                                                                        "external input A":  "zero",
+                                                                                        "color output B":  "custom color A",
+                                                                                        "custom color A":  "0",
+                                                                                        "custom color D":  "0",
+                                                                                        "custom scalar D":  "0",
+                                                                                        "custom scalar B":  "0",
+                                                                                        "shader type":  "simple",
+                                                                                        "custom scalar C":  "0",
+                                                                                        "external input B":  "zero",
+                                                                                        "color output A":  "highlight",
+                                                                                        "color output D":  "custom color A",
+                                                                                        "color output E":  "custom color A",
+                                                                                        "scalar output E":  "external input A",
+                                                                                        "scalar output F":  "external input A",
+                                                                                        "custom color C":  "0",
+                                                                                        "custom color B":  "0",
+                                                                                        "custom scalar A":  "0",
+                                                                                        "color output F":  "custom color A"
+                                                                                    },
+                                                                         "fields":  {
+                                                                                        "sequence index":  "4",
+                                                                                        "base flags":  "0",
+                                                                                        "scripting class":  "undefined/use parent",
+                                                                                        "sort layer":  "inherited",
+                                                                                        "base":  " ",
+                                                                                        "runtime widget index":  "0",
+                                                                                        "flags":  "0",
+                                                                                        "bitmap":  "ui\\chud\\bitmaps\\vox,bitm",
+                                                                                        "artist name":  "broadcast_no"
+                                                                                    }
+                                                                     }
+                                                                 ]
+                                                 },
+                    "time_remaining":  {
+                                           "texts":  [
+                                                         {
+                                                             "fields":  {
+                                                                            "base flags":  "0",
+                                                                            "scripting class":  "undefined/use parent",
+                                                                            "font type":  "full screen hud message",
+                                                                            "sort layer":  "inherited",
+                                                                            "base":  " ",
+                                                                            "runtime widget index":  "0",
+                                                                            "flags":  "0",
+                                                                            "input string":  "chud_time_left",
+                                                                            "artist name":  ""
+                                                                        },
+                                                             "placement":  {
+                                                                               "origin offset":  "0,0",
+                                                                               "widget origin":  "1,1",
+                                                                               "anchor type":  "parent",
+                                                                               "anchor flags":  "0",
+                                                                               "widget scale":  "0,0"
+                                                                           }
+                                                         }
+                                                     ],
+                                           "placement":  {
+                                                             "origin offset":  "0,-72",
+                                                             "widget origin":  "0,0",
+                                                             "anchor type":  "bottom right",
+                                                             "anchor flags":  "0",
+                                                             "widget scale":  "0,0"
+                                                         },
+                                           "bitmaps":  [
+
+                                                       ]
+                                       },
+                    "friendly_area":  {
+                                          "texts":  [
+                                                        {
+                                                            "fields":  {
+                                                                           "base flags":  "0",
+                                                                           "scripting class":  "undefined/use parent",
+                                                                           "font type":  "full screen hud message",
+                                                                           "sort layer":  "inherited",
+                                                                           "base":  " ",
+                                                                           "runtime widget index":  "0",
+                                                                           "flags":  "1",
+                                                                           "input string":  "chud_out_b",
+                                                                           "artist name":  "friendly_score"
+                                                                       },
+                                                            "placement":  {
+                                                                              "origin offset":  "-140,4",
+                                                                              "widget origin":  "1,1",
+                                                                              "anchor type":  "parent",
+                                                                              "anchor flags":  "0",
+                                                                              "widget scale":  "0,0"
+                                                                          }
+                                                        }
+                                                    ],
+                                          "placement":  {
+                                                            "origin offset":  "0,0",
+                                                            "widget origin":  "0,0",
+                                                            "anchor type":  "s.b. friendly",
+                                                            "anchor flags":  "0",
+                                                            "widget scale":  "0,0"
+                                                        },
+                                          "bitmaps":  [
+                                                          {
+                                                              "placement":  {
+                                                                                "origin offset":  "0,0",
+                                                                                "widget origin":  "1,1",
+                                                                                "anchor type":  "parent",
+                                                                                "anchor flags":  "0",
+                                                                                "widget scale":  "0,0"
+                                                                            },
+                                                              "render":  {
+                                                                             "scalar output B":  "external input B",
+                                                                             "scalar output C":  "custom scalar A",
+                                                                             "scalar output A":  "external input A",
+                                                                             "scalar output D":  "custom scalar B",
+                                                                             "color output C":  "custom color A",
+                                                                             "external input A":  "s.b. friendly score",
+                                                                             "color output B":  "custom color A",
+                                                                             "custom color A":  "9649152",
+                                                                             "custom color D":  "0",
+                                                                             "custom scalar D":  "0",
+                                                                             "custom scalar B":  "0.4",
+                                                                             "shader type":  "meter single-color",
+                                                                             "custom scalar C":  "0.6",
+                                                                             "external input B":  "s.b. max score",
+                                                                             "color output A":  "scoreboard friendly",
+                                                                             "color output D":  "custom color A",
+                                                                             "color output E":  "custom color A",
+                                                                             "scalar output E":  "custom scalar C",
+                                                                             "scalar output F":  "custom scalar D",
+                                                                             "custom color C":  "0",
+                                                                             "custom color B":  "0",
+                                                                             "custom scalar A":  "0",
+                                                                             "color output F":  "custom color A"
+                                                                         },
+                                                              "fields":  {
+                                                                             "sequence index":  "0",
+                                                                             "base flags":  "0",
+                                                                             "scripting class":  "undefined/use parent",
+                                                                             "sort layer":  "inherited",
+                                                                             "base":  " ",
+                                                                             "runtime widget index":  "0",
+                                                                             "flags":  "0",
+                                                                             "bitmap":  "ui\\chud\\bitmaps\\scoreboard_meter,bitm",
+                                                                             "artist name":  "friendly_score"
+                                                                         }
+                                                          }
+                                                      ]
+                                      }
+                },
+    "highlight":  "#5da9ff"
+}

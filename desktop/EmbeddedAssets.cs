@@ -29,6 +29,7 @@ internal sealed class EmbeddedAssets : IDisposable
     private ZipArchive? archive;
     private bool disposed;
     private long addedBytesSinceTrim;
+    private static readonly TimeSpan LegacyBundleIdle = TimeSpan.FromDays(7);
     public string Root { get; }
     public string Identity { get; }
     public EmbeddedAssets(string dataRoot, Assembly? source = null, long cacheBudget = 2L * 1024 * 1024 * 1024)
@@ -122,15 +123,22 @@ internal sealed class EmbeddedAssets : IDisposable
         lock (maintenanceGate)
         {
             var bundles = Path.Combine(cacheRoot, "Bundles");
-            long before = CacheStorage.UniqueBytes(cacheRoot);
-            if (!clear && before <= cacheBudget) return new { removedBytes = 0L, remainingBytes = before, budgetBytes = cacheBudget };
             // Old file views can be reconstructed from the EXE. Active viewers
             // hold leases, including another process running the same build.
-            if (Directory.Exists(CacheStorage.IOPath(bundles))) foreach (var directory in CacheStorage.Directories(bundles).OrderBy(directory => Directory.GetLastWriteTimeUtc(CacheStorage.IOPath(directory))))
+            // Views are hard links into Objects, so they rarely push the cache
+            // over budget; prune them on every pass or each rebuild leaves
+            // another full tree for every later walk.
+            if (Directory.Exists(CacheStorage.IOPath(bundles))) foreach (var directory in CacheStorage.Directories(bundles))
             {
-                if (directory == Root || !File.Exists(CacheStorage.IOPath(Path.Combine(directory, "cache-index.json")))) continue;
-                if (System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(directory), "^[a-f0-9]{16}$")) CacheStorage.TryRemove(cacheRoot, directory);
+                if (directory == Root || !System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(directory), "^[a-f0-9]{16}$")) continue;
+                // Viewers that predate leases saved no inventory. Remove their
+                // views only once they have been idle long enough not to be open.
+                if (!File.Exists(CacheStorage.IOPath(Path.Combine(directory, "cache-index.json"))) &&
+                    DateTime.UtcNow - Directory.GetLastWriteTimeUtc(CacheStorage.IOPath(directory)) < LegacyBundleIdle) continue;
+                CacheStorage.TryRemove(cacheRoot, directory);
             }
+            long before = CacheStorage.UniqueBytes(cacheRoot);
+            if (!clear && before <= cacheBudget) return new { removedBytes = 0L, remainingBytes = before, budgetBytes = cacheBudget };
             var retained = new HashSet<string>(StringComparer.Ordinal);
             if (Directory.Exists(CacheStorage.IOPath(bundles))) foreach (var directory in CacheStorage.Directories(bundles))
             {

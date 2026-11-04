@@ -2,13 +2,14 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
-using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Win32;
 using Microsoft.Web.WebView2.Core;
@@ -22,14 +23,14 @@ internal static class Program
     public static void Main(string[] args)
     {
         var app = new Application();
-        app.DispatcherUnhandledException += (_, e) => { MessageBox.Show(e.Exception.Message, "MCC Theater Viewer Beta"); e.Handled = true; };
+        app.DispatcherUnhandledException += (_, e) => { MessageBox.Show(e.Exception.Message, "MCCTheaterViewer Beta"); e.Handled = true; };
         app.Run(new ViewerWindow(args));
     }
 }
 
 internal sealed class Preferences
 {
-    public const int DefaultSceneCacheMiB = 8192;
+    public const int DefaultSceneCacheMiB = 16384;
     public static string DefaultMovies => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "LocalLow", "MCC", "Temporary", "UserContent", "Halo3", "Movie");
     public string Movies { get; set; } = DefaultMovies;
     public string Maps { get; set; } = "";
@@ -42,25 +43,130 @@ internal sealed class Preferences
 
     public void UpgradeSceneCachePolicy()
     {
-        if (SceneCachePolicyVersion >= 1) return;
+        if (SceneCachePolicyVersion >= 2) return;
         // Old builds serialized their 2 GiB default, so a new property initializer
         // alone cannot give existing profiles room for more than one large map.
-        if (SceneCacheMiB == 2048) SceneCacheMiB = DefaultSceneCacheMiB;
-        SceneCachePolicyVersion = 1;
+        // Policy 1's 8 GiB default holds only about five of today's ~1.6 GB scenes.
+        if (SceneCacheMiB == 2048 || SceneCacheMiB == 8192) SceneCacheMiB = DefaultSceneCacheMiB;
+        SceneCachePolicyVersion = 2;
     }
 }
 
 internal sealed record FilmEntry(string Id, string Name, string Map, long Bytes, string Modified, bool CanDecode, string? Reason,
-    bool HasGeometry, string FilmUrl, string MapUrl, string MapMetadataUrl, string? GeometryUrl, string CacheKey);
+    bool HasGeometry, string FilmUrl, string MapUrl, string MapMetadataUrl, string? GeometryUrl, string CacheKey,
+    string? GameType, string? GameVariantName);
 internal sealed record FilmSource(FilmEntry Entry, string FilmPath, string MapPath);
 
 internal sealed class ViewerWindow : Window
 {
     private const string Origin = "https://mcc-theater.local";
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true };
+    // The user's own MCC video settings for Halo 3: LocalLow\MCC\Saved\Config\WindowsNoEditor\
+    // GameUserSettings.ini, GraphicsQualityThrottlesPerGame[2]. halo3.dll consumes these through the
+    // host video settings (MotionBlur -> render flag 0x20, texture filtering -> 1800D88A0 anisotropy
+    // scale, AntiAliasing -> the FXAAPS pass). Read-only; an absent or unreadable file gives
+    // {available:false} and the viewer keeps its own defaults.
+    private static object ReadMccHalo3VideoSettings()
+    {
+        try
+        {
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "LocalLow", "MCC", "Saved", "Config", "WindowsNoEditor", "GameUserSettings.ini");
+            if (!File.Exists(path)) return new { available = false, reason = "GameUserSettings.ini not found" };
+            var lines = File.ReadAllLines(path);
+            var line = lines.FirstOrDefault(l => l.StartsWith("GraphicsQualityThrottlesPerGame[2]=", StringComparison.Ordinal));
+            if (line == null) return new { available = false, reason = "No Halo 3 (index 2) settings entry" };
+            // FOVSetting[2] is the Halo 3 profile FOV (degrees) that halo3.dll reads at profile+0x6C
+            // (18017EB88); the pixel gate registered native frames at 0.0 px with this value.
+            // VehicleFOVSetting[2] is the profile+0x70 vehicle FOV (18017EC48), read by the following
+            // (third-person vehicle seat) camera c_following_camera::update 180213CF4; see vehicle-camera.js.
+            double? Degrees(string key) { var raw = lines.FirstOrDefault(l => l.StartsWith(key + "=", StringComparison.Ordinal)); return raw != null && double.TryParse(raw.Substring(key.Length + 1), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : (double?)null; }
+            string? Value(string key) { var m = Regex.Match(line, "[(,]" + Regex.Escape(key) + "=([^,()]+)"); return m.Success ? m.Groups[1].Value : null; }
+            int? Integer(string key) => int.TryParse(Value(key), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : (int?)null;
+            bool? Flag(string key) { var s = Value(key); if (s == null) return null; if (s.Equals("True", StringComparison.OrdinalIgnoreCase)) return true; if (s.Equals("False", StringComparison.OrdinalIgnoreCase)) return false; return null; }
+            return new
+            {
+                available = true, source = "GameUserSettings.ini GraphicsQualityThrottlesPerGame[2]",
+                antiAliasing = Flag("AntiAliasing"), motionBlur = Flag("MotionBlur"), textureFilteringQuality = Integer("TextureFilteringQuality"),
+                textureResolution = Integer("TextureResolution"), lightingQuality = Integer("LightingQuality"), effectsQuality = Integer("EffectsQuality"),
+                shadowQuality = Integer("ShadowQuality"), detailsQuality = Integer("DetailsQuality"), postProcessingQuality = Integer("PostProcessingQuality"),
+                disablePatchyFog = Flag("DisablePatchyFog"), disableFirstPersonShadow = Flag("DisableFirstPersonShadow"),
+                fieldOfView = Degrees("FOVSetting[2]"), vehicleFieldOfView = Degrees("VehicleFOVSetting[2]")
+            };
+        }
+        catch (Exception e) { return new { available = false, reason = e.Message }; }
+    }
+    // Accepted v10 pipeline keys are fixed. Feature switches (e.g. motionBlur:false to opt out of a
+    // default-on feature) come from <data dir>\feature-flags.json and then --prototype name=value
+    // arguments; only boolean and numeric values are accepted, and pipeline keys cannot be overridden.
+    private static readonly string[] PipelinePrototypeKeys = { "mode", "navpoints", "geometry", "geometryMerge", "dds", "readiness", "submissionMode", "mapGrouping", "portalCulling", "worldSubmission", "pipelineMode", "pipelineReadiness", "pipelineQueries", "pipelineBackground" };
+    private string PrototypeFlagsJson()
+    {
+        var flags = new Dictionary<string, object> { ["mode"] = "all", ["navpoints"] = true, ["geometry"] = true, ["geometryMerge"] = true, ["dds"] = true, ["readiness"] = true, ["submissionMode"] = "map", ["mapGrouping"] = true, ["portalCulling"] = true, ["worldSubmission"] = true, ["pipelineMode"] = "combined", ["pipelineReadiness"] = true, ["pipelineQueries"] = true, ["pipelineBackground"] = false };
+        void Set(string key, object value) { if (Regex.IsMatch(key, "^[A-Za-z][A-Za-z0-9]{0,63}$") && Array.IndexOf(PipelinePrototypeKeys, key) < 0) flags[key] = value; }
+        try
+        {
+            var path = Path.Combine(dataRoot, "feature-flags.json");
+            if (File.Exists(path))
+                using (var document = JsonDocument.Parse(File.ReadAllText(path)))
+                    foreach (var property in document.RootElement.EnumerateObject())
+                        if (property.Value.ValueKind is JsonValueKind.True or JsonValueKind.False) Set(property.Name, property.Value.GetBoolean());
+                        else if (property.Value.ValueKind == JsonValueKind.Number) Set(property.Name, property.Value.GetDouble());
+        }
+        catch (Exception e) { RecordStartupEvent("feature-flags-unreadable", new { reason = e.Message }); }
+        for (var i = 0; i + 1 < args.Length; i++)
+        {
+            if (args[i] != "--prototype") continue;
+            var pair = args[i + 1].Split(new[] { '=' }, 2);
+            if (pair.Length != 2) continue;
+            if (bool.TryParse(pair[1], out var b)) Set(pair[0], b);
+            else if (double.TryParse(pair[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d)) Set(pair[0], d);
+        }
+        return JsonSerializer.Serialize(flags);
+    }
+    // MCC's presented frame rate drives frame-counted CHUD state (halo3.dll samples the motion sensor
+    // ring once per main frame, 0x18032DA98): [/Script/MCC.MCCGameUserSettings] bUseVSync and
+    // FrameRateLimit (0 = none) from the same GameUserSettings.ini, and the primary display's current
+    // refresh rate (EnumDisplaySettings), where MCC presents. Read-only; the web side combines them.
+    private static object ReadMccFrameCadence()
+    {
+        try
+        {
+            var mode = new DisplayMode { dmSize = (short)Marshal.SizeOf(typeof(DisplayMode)) };
+            int? refreshHz = EnumDisplaySettings(null, -1, ref mode) && mode.dmDisplayFrequency > 1 ? mode.dmDisplayFrequency : null;
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "LocalLow", "MCC", "Saved", "Config", "WindowsNoEditor", "GameUserSettings.ini");
+            if (!File.Exists(path)) return new { available = false, reason = "GameUserSettings.ini not found", refreshHz };
+            string? section = null, vSync = null, limit = null;
+            foreach (var raw in File.ReadLines(path))
+            {
+                var line = raw.Trim();
+                if (line.StartsWith("[", StringComparison.Ordinal)) { section = line; continue; }
+                if (section != "[/Script/MCC.MCCGameUserSettings]") continue;
+                if (line.StartsWith("bUseVSync=", StringComparison.Ordinal)) vSync = line.Substring(10);
+                else if (line.StartsWith("FrameRateLimit=", StringComparison.Ordinal)) limit = line.Substring(15);
+            }
+            bool? vSyncFlag = vSync == null ? null : vSync.Equals("True", StringComparison.OrdinalIgnoreCase) ? true : vSync.Equals("False", StringComparison.OrdinalIgnoreCase) ? false : null;
+            double? frameRateLimit = double.TryParse(limit, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var l) ? l : null;
+            if (vSyncFlag == null || frameRateLimit == null || refreshHz == null) return new { available = false, reason = "bUseVSync, FrameRateLimit or display refresh unavailable", vSync = vSyncFlag, frameRateLimit, refreshHz };
+            return new { available = true, source = "GameUserSettings.ini MCCGameUserSettings + EnumDisplaySettings", vSync = vSyncFlag, frameRateLimit, refreshHz };
+        }
+        catch (Exception e) { return new { available = false, reason = e.Message }; }
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DisplayMode
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+        public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+        public int dmFields, dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+        public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+        public short dmLogPixels;
+        public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency, dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumDisplaySettings(string? deviceName, int modeNumber, ref DisplayMode mode);
     private readonly WebView2 browser = new();
-    private readonly TextBlock status = new() { Text = "Preparing the viewer…", Foreground = Brushes.LightGray, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 6, 0) };
-    private readonly Button openButton;
+    private readonly ContextMenu moreMenu = new() { Background = new SolidColorBrush(Color.FromRgb(23, 35, 47)), Foreground = Brushes.White };
+    private readonly TextBlock status = new() { Text = "Preparing the viewer\u2026", Foreground = Brushes.LightGray, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 6, 0) };
     private readonly string[] args;
     private readonly string dataRoot;
     private readonly string? startupDiagnostics;
@@ -85,10 +191,11 @@ internal sealed class ViewerWindow : Window
         args = arguments;
         dataRoot = Path.GetFullPath(Argument("--data-dir") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MCCTheaterViewer", "Beta"));
         startupDiagnostics = Argument("--startup-diagnostics");
-        smokeReport = Argument("--smoke-report") ?? Argument("--map-smoke-report") ?? Argument("--local-scene-smoke-report") ?? Argument("--startup-smoke-report");
+        smokeReport = Argument("--animation-smoke-report") ?? Argument("--focused-smoke-report") ?? Argument("--map-switch-smoke-report") ?? Argument("--map-storage-report") ?? Argument("--clear-prepared-maps-report") ?? Argument("--prepare-installed-maps-report") ?? Argument("--smoke-report") ?? Argument("--map-smoke-report") ?? Argument("--local-scene-smoke-report") ?? Argument("--startup-smoke-report");
         RecordStartupEvent("window-created");
-        Title = "MCC Theater Viewer · Beta"; Width = 1440; Height = 960; MinWidth = 920; MinHeight = 650;
+        Title = "MCCTheaterViewer \u00B7 Beta"; Width = 1440; Height = 960; MinWidth = 920; MinHeight = 650;
         WindowStartupLocation = WindowStartupLocation.CenterScreen; Background = new SolidColorBrush(Color.FromRgb(12, 17, 24));
+        SourceInitialized += (_, _) => ApplyWindowAppearance();
         LoadPreferences();
         preferences.UpgradeSceneCachePolicy();
         if (preferences.WindowPlacement is { IsValid: true } placement)
@@ -96,19 +203,25 @@ internal sealed class ViewerWindow : Window
             WindowStartupLocation = WindowStartupLocation.Manual;
             SourceInitialized += (_, _) => placement.Restore(this);
         }
-        var layout = new DockPanel();
-        var toolbar = new DockPanel { Background = new SolidColorBrush(Color.FromRgb(17, 25, 35)), LastChildFill = true, Margin = new Thickness(0, 0, 0, 1) };
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 7, 0, 7) };
-        openButton = MakeButton("Open recording…", async () => { var film = PickFilm(); if (film != null) await OpenFilm(film); });
-        buttons.Children.Add(openButton);
-        buttons.Children.Add(MakeButton("Library", () => { Navigate("home.html"); return Task.CompletedTask; }));
-        buttons.Children.Add(MakeButton("Maps", () => { Navigate("maps.html"); return Task.CompletedTask; }));
-        buttons.Children.Add(MakeButton("Movie folder…", () => { PickFolder(false); Navigate("home.html"); return Task.CompletedTask; }));
-        buttons.Children.Add(MakeButton("Map folder…", () => { PickFolder(true); Navigate("home.html"); return Task.CompletedTask; }));
-        buttons.Children.Add(MakeButton("Clear replay cache", async () => {
+        void AddMoreItem(string label, Func<Task> action)
+        {
+            var item = new MenuItem { Header = label };
+            item.Click += async (_, _) => { try { if (ready) await action(); } catch (Exception e) { ShowError(e.Message); } };
+            moreMenu.Items.Add(item);
+        }
+        AddMoreItem("Theater folder\u2026", () => { PickFolder(false); Navigate("home.html"); return Task.CompletedTask; });
+        AddMoreItem("Map folder\u2026", () => { PickFolder(true); Navigate("home.html"); return Task.CompletedTask; });
+        moreMenu.Items.Add(new Separator());
+        AddMoreItem("Prepare theater map visuals", () => { StartMapPreparation(); return Task.CompletedTask; });
+        AddMoreItem("Stop map preparation", () => { localScenes.CancelPrewarm(); return Task.CompletedTask; });
+        moreMenu.Items.Add(new Separator());
+        AddMoreItem("Clear replay cache", async () => {
             if (ready) await browser.CoreWebView2.ExecuteScriptAsync("window.MCCDesktop?.clearCache().then(()=>window.MCCDesktop.native('status',{text:'Replay cache cleared. Source recordings were kept.'})).catch(e=>window.MCCDesktop.native('status',{text:'Unable to clear cache: '+e.message}))");
-        }));
-        buttons.Children.Add(MakeButton("Clear unused assets", async () => {
+        });
+        AddMoreItem("Delete saved scenes and unused generated assets...", async () => {
+            if (MessageBox.Show(this,
+                "Delete saved prepared map scenes and unused generated assets? They can be built again. Installed MCC maps and recordings will remain.",
+                "Delete generated data", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
             var scene = await localScenes.ClearUnused();
             var bundled = await Task.Run(() => assetStore.TrimUnused(true));
             var bitmaps = await localBitmaps.ClearUnused();
@@ -118,9 +231,8 @@ internal sealed class ViewerWindow : Window
             var removed = a.RootElement.GetProperty("removedBytes").GetDouble()+b.RootElement.GetProperty("removedBytes").GetDouble()+c.RootElement.GetProperty("removedBytes").GetDouble();
             var remaining = a.RootElement.GetProperty("remainingBytes").GetDouble()+b.RootElement.GetProperty("remainingBytes").GetDouble()+c.RootElement.GetProperty("remainingBytes").GetDouble();
             status.Text = $"Cleared {removed/1048576:F0} MiB; generated scenes/assets use {remaining/1048576:F0} MiB. Open assets were kept.";
-        }));
-        DockPanel.SetDock(buttons, Dock.Left); toolbar.Children.Add(buttons); toolbar.Children.Add(status);
-        DockPanel.SetDock(toolbar, Dock.Top); layout.Children.Add(toolbar); layout.Children.Add(browser); Content = layout;
+        });
+        Content = browser;
         Loaded += async (_, _) => await Initialize();
         Closing += (_, _) => SaveWindowPlacement();
         Closed += (_, _) => { closing = true; nativePhysics.Dispose(); localScenes?.Dispose(); localBitmaps?.Dispose(); browser.Dispose(); assetStore?.Dispose(); foreach (var stream in responses.Keys) stream.Dispose(); };
@@ -134,22 +246,31 @@ internal sealed class ViewerWindow : Window
         };
     }
 
-    private string? Argument(string name) { var index = Array.IndexOf(args, name); return index >= 0 && index + 1 < args.Length ? args[index + 1] : null; }
-    private Button MakeButton(string text, Func<Task> action)
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref uint value, int size);
+
+    private void ApplyWindowAppearance()
     {
-        var button = new Button { Content = text, Padding = new Thickness(12, 7, 12, 7), Margin = new Thickness(0, 0, 7, 0), Background = new SolidColorBrush(Color.FromRgb(33, 48, 61)), Foreground = Brushes.White, BorderBrush = Brushes.SlateGray };
-        button.Click += async (_, _) => { try { if (ready) await action(); } catch (Exception e) { ShowError(e.Message); } }; return button;
+        var window = new WindowInteropHelper(this).Handle;
+        // Match TheaterCapture: COLORREF is 0x00BBGGRR, with standard caption controls.
+        // Dark mode provides a non-white fallback on older Windows versions.
+        uint dark = 1, gold = 0x0072bbe7, text = 0x00101a21;
+        DwmSetWindowAttribute(window, 20, ref dark, sizeof(uint));
+        int captionResult = DwmSetWindowAttribute(window, 35, ref gold, sizeof(uint));
+        int textResult = DwmSetWindowAttribute(window, 36, ref text, sizeof(uint));
+        RecordStartupEvent("window-appearance", new { caption = "#e7bb72", text = "#211a10", captionResult, textResult });
     }
-    private void ShowError(string message) { status.Text = message; if (smokeReport == null) MessageBox.Show(this, message, "MCC Theater Viewer Beta", MessageBoxButton.OK, MessageBoxImage.Information); }
+
+    private string? Argument(string name) { var index = Array.IndexOf(args, name); return index >= 0 && index + 1 < args.Length ? args[index + 1] : null; }
+    private void ShowError(string message) { status.Text = message; if (smokeReport == null) MessageBox.Show(this, message, "MCCTheaterViewer Beta", MessageBoxButton.OK, MessageBoxImage.Information); }
     private async Task Initialize()
     {
         try
         {
             Directory.CreateDirectory(dataRoot);
             preferences.Recent ??= new();
-            if (!Directory.Exists(preferences.Movies) && Directory.Exists(Preferences.DefaultMovies)) preferences.Movies = Preferences.DefaultMovies;
             if (!Directory.Exists(preferences.Maps)) preferences.Maps = FindMaps() ?? "";
-            preferences.SceneCacheMiB = Math.Max(0, Math.Min(16384, preferences.SceneCacheMiB));
+            preferences.SceneCacheMiB = Math.Max(0, Math.Min(32768, preferences.SceneCacheMiB));
             preferences.AssetCacheMiB = Math.Max(0, Math.Min(16384, preferences.AssetCacheMiB));
             assetStore = await Task.Run(() => new EmbeddedAssets(dataRoot, cacheBudget: preferences.AssetCacheMiB * 1024L * 1024L));
             assets = assetStore.Root;
@@ -159,7 +280,10 @@ internal sealed class ViewerWindow : Window
             await Task.Run(() => assetStore.Ensure("local-bitmaps/index.json"));
             localBitmaps = new LocalBitmaps(dataRoot, assets, () => assetStore.EnsureGroup("extractor/"), sharedRuntime);
             localScenes = new LocalScenes(dataRoot, assets, () => assetStore.EnsureGroup("extractor/"), sharedRuntime, preferences.SceneCacheMiB * 1024L * 1024L,
-                startupDiagnostics == null ? null : RecordStartupEvent, prototypeDds: true);
+                startupDiagnostics == null ? null : RecordStartupEvent, prototypeDds: true,
+                assetIdentity: assetStore.ContentIdentity, prepareConstructPreview: () => assetStore.Ensure("scene-preview/construct.zip"),
+                // Fidelity smokes must measure this converter's output, not an earlier one shown meanwhile.
+                reuseEarlierScenes: Array.IndexOf(args, "--require-current-scene") < 0, reuseStages: Array.IndexOf(args, "--full-scene-conversion") < 0);
             using (var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(assets, "geometry-manifest.json"))))
                 foreach (var map in manifest.RootElement.GetProperty("maps").EnumerateArray()) geometries[map.GetProperty("name").GetString()!] = map.GetProperty("path").GetString()!;
             SavePreferences();
@@ -173,22 +297,54 @@ internal sealed class ViewerWindow : Window
             var core = browser.CoreWebView2;
             core.ProcessFailed += (_, e) => RecordStartupEvent("webview-process-failed", new { kind = e.ProcessFailedKind.ToString(), reason = e.Reason.ToString(), exitCode = e.ExitCode, description = e.ProcessDescription });
             // Accepted v10 configuration. The historical property name is a runtime ABI.
-            await core.AddScriptToExecuteOnDocumentCreatedAsync("window.HaloPrototype=Object.freeze({mode:'all',navpoints:true,geometry:true,geometryMerge:true,dds:true,readiness:true,submissionMode:'map',mapGrouping:true,portalCulling:true,worldSubmission:false,pipelineMode:'combined',pipelineReadiness:true,pipelineQueries:true,pipelineBackground:true});");
+            await core.AddScriptToExecuteOnDocumentCreatedAsync("window.HaloPrototype=Object.freeze(" + PrototypeFlagsJson() + ");");
+            await core.AddScriptToExecuteOnDocumentCreatedAsync("window.HaloBuildIdentity=Object.freeze(" + JsonSerializer.Serialize(new { archiveSha256 = assetStore.Identity }, Json) + ");");
+            await core.AddScriptToExecuteOnDocumentCreatedAsync("window.HaloMccVideoSettings=Object.freeze(" + JsonSerializer.Serialize(ReadMccHalo3VideoSettings(), Json) + ");");
+            await core.AddScriptToExecuteOnDocumentCreatedAsync("window.HaloMccFrameCadence=Object.freeze(" + JsonSerializer.Serialize(ReadMccFrameCadence(), Json) + ");");
             RecordStartupEvent("webview-injection-ready");
             core.Settings.AreDefaultContextMenusEnabled = false;
-            core.Settings.AreDevToolsEnabled = smokeReport != null;
+            // Manual QA traces need the console without entering a smoke path
+            // that automatically closes the viewer.
+            core.Settings.AreDevToolsEnabled = smokeReport != null || Array.IndexOf(args, "--frame-trace-debug") >= 0;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreBrowserAcceleratorKeysEnabled = false;
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
             core.WebResourceRequested += ResourceRequested;
             core.WebMessageReceived += MessageReceived;
             bool maintenanceStarted = false;
-            core.NavigationCompleted += (_, _) => { if (!maintenanceStarted) { maintenanceStarted = true; assetStore.QueueMaintenance(); } };
-            core.NavigationStarting += (_, e) => { if (!IsLocal(e.Uri)) e.Cancel = true; else foreach (var stream in responses.Keys) stream.Dispose(); };
+            core.NavigationCompleted += (_, _) => {
+                if (maintenanceStarted) return;
+                maintenanceStarted = true; assetStore.QueueMaintenance();
+                _ = Task.Run(() => {
+                    RecordStartupEvent("staging-cleanup-ready", localScenes.RemoveAbandonedStaging());
+                    RecordStartupEvent("superseded-scenes-cleanup-ready", localScenes.RemoveSupersededScenes());
+                });
+            };
+            core.NavigationStarting += (_, e) => {
+                if (!IsLocal(e.Uri)) { e.Cancel = true; return; }
+                foreach (var stream in responses.Keys) stream.Dispose();
+            };
             core.NewWindowRequested += (_, e) => e.Handled = true;
             core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
-            ready = true; status.Text = "Beta · Local playback · Choose a Halo 3 .mov recording";
+            ready = true; status.Text = "Beta \u00B7 Local playback \u00B7 Choose a Halo 3 .mov recording";
+            if (Argument("--prepare-installed-maps-report") != null)
+            {
+                var selected = Argument("--prepare-installed-maps-maps")?.Split(',');
+                var maps = InstalledSceneMaps().Where(map => selected == null || selected.Contains(map.Name, StringComparer.OrdinalIgnoreCase)).ToArray();
+                WriteSmoke(await localScenes.StartPrewarm(maps, _ => { })); Close(); return;
+            }
+            if (Argument("--map-storage-report") != null)
+            {
+                WriteSmoke(await Task.Run(() => localScenes.StorageReport(InstalledSceneMaps()))); Close(); return;
+            }
+            if (Argument("--clear-prepared-maps-report") != null)
+            {
+                WriteSmoke(await localScenes.ClearPrepared()); Close(); return;
+            }
             if (Argument("--startup-smoke-report") != null) { Navigate("home.html"); await RunStartupSmoke(); return; }
+            if (Argument("--animation-smoke-report") != null) { await RunAnimationSmoke(); return; }
+            if (Argument("--focused-smoke-report") != null) { await RunFocusedSmoke(); return; }
+            if (Argument("--map-switch-smoke-report") != null) { await RunMapSwitchSmoke(); return; }
             if (Argument("--local-scene-smoke-report") != null) { await RunLocalSceneSmoke(); return; }
             if (Argument("--map-smoke-report") != null) { await RunMapSmoke(); return; }
             if (smokeReport != null) { await RunSmoke(); return; }
@@ -282,7 +438,14 @@ internal sealed class ViewerWindow : Window
     {
         var dialog = new OpenFileDialog { Title = "Choose a Halo 3 Theater recording", Filter = "Halo 3 Theater recordings (*.mov)|*.mov", CheckFileExists = true, Multiselect = false };
         if (Directory.Exists(preferences.Movies)) dialog.InitialDirectory = preferences.Movies;
-        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+        if (dialog.ShowDialog(this) != true) return null;
+        var folder = Path.GetDirectoryName(dialog.FileName)!;
+        if (!string.Equals(preferences.Movies, folder, StringComparison.OrdinalIgnoreCase))
+        {
+            preferences.Movies = folder;
+            SavePreferences();
+        }
+        return dialog.FileName;
     }
     private void PickFolder(bool maps)
     {
@@ -299,6 +462,7 @@ internal sealed class ViewerWindow : Window
         var header = new byte[0x340]; using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) stream.ReadExactly(header);
         var map = Encoding.ASCII.GetString(header, 0x2ec, 0x54).Split('\0')[0].Split('\\', '/').Last();
         if (Encoding.ASCII.GetString(header, 0, 4) != "_blf" || !Regex.IsMatch(map, "^[a-zA-Z0-9_]+$")) throw new IOException("This file does not have a supported Halo 3 film header.");
+        var metadata = FilmMetadata.Read(file);
         var mapFile = Path.Combine(preferences.Maps, map + ".map");
         if (!File.Exists(mapFile) && File.Exists(Path.Combine(preferences.Maps, "REMOVED_" + map + ".map"))) mapFile = Path.Combine(preferences.Maps, "REMOVED_" + map + ".map");
         var mapInfo = new FileInfo(mapFile);
@@ -308,7 +472,8 @@ internal sealed class ViewerWindow : Window
         key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant();
         var reason = !mapInfo.Exists ? $"Matching map is missing: {map}.map. Choose your MCC halo3/maps folder." : !geometries.ContainsKey(map) ? "This map is not included in the embedded multiplayer maps." : null;
         var entry = new FilmEntry(id, info.Name, map, info.Length, info.LastWriteTimeUtc.ToString("O"), reason == null, reason,
-            geometries.ContainsKey(map), $"{Origin}/input/{id}/film.mov", $"{Origin}/input/{id}/map.map", $"{Origin}/input/{id}/map-metadata.json", geometries.ContainsKey(map) ? Origin + "/" + geometries[map] : null, key);
+            geometries.ContainsKey(map), $"{Origin}/input/{id}/film.mov", $"{Origin}/input/{id}/map.map", $"{Origin}/input/{id}/map-metadata.json", geometries.ContainsKey(map) ? Origin + "/" + geometries[map] : null, key,
+            metadata?.GameType, metadata?.GameVariantName);
         sources[id] = new(entry, file, mapFile); return entry;
     }
     private object Catalog()
@@ -327,7 +492,12 @@ internal sealed class ViewerWindow : Window
         if (!film.CanDecode) { ShowError(film.Reason!); Navigate("home.html"); return; }
         preferences.Recent.RemoveAll(f => string.Equals(f, Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase));
         preferences.Recent.Insert(0, Path.GetFullPath(file)); preferences.Recent = preferences.Recent.Take(20).ToList(); SavePreferences();
-        status.Text = $"Opening {film.Name} · {film.Map}"; Navigate("index.html?film=" + film.Id); await Task.CompletedTask;
+        // The recording header already identifies its map. Begin opening the
+        // prepared scene while the browser decodes the film and builds playback.
+        var sceneMap = Path.Combine(preferences.Maps, film.Map + ".map");
+        if (!File.Exists(sceneMap)) sceneMap = Path.Combine(preferences.Maps, "REMOVED_" + film.Map + ".map");
+        if (File.Exists(sceneMap)) localScenes.Start(film.Map, sceneMap);
+        status.Text = $"Opening {film.Name} \u00B7 {film.Map}"; Navigate("index.html?film=" + film.Id); await Task.CompletedTask;
     }
     private void OpenMap(string fileOrName)
     {
@@ -335,6 +505,68 @@ internal sealed class ViewerWindow : Window
         if (name.StartsWith("REMOVED_", StringComparison.OrdinalIgnoreCase)) name = name.Substring(8);
         if (!geometries.ContainsKey(name)) throw new IOException("This map is not included. Use Maps to choose a bundled multiplayer map.");
         Navigate("maps.html?map=" + Uri.EscapeDataString(name.ToLowerInvariant()));
+    }
+    private (string Name, string MapFile)[] InstalledSceneMaps()
+    {
+        var recentMaps = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var recording in preferences.Recent.Where(File.Exists))
+        {
+            try
+            {
+                using var stream = new FileStream(recording, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                if (stream.Length < 0x340) continue;
+                stream.Position = 0x2ec;
+                var bytes = new byte[0x54]; stream.ReadExactly(bytes);
+                var name = Encoding.ASCII.GetString(bytes).Split('\0')[0].Split('\\', '/').Last();
+                if (geometries.ContainsKey(name) && !recentMaps.ContainsKey(name)) recentMaps[name] = recentMaps.Count;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+        return geometries.Keys.OrderBy(name => recentMaps.TryGetValue(name, out var order) ? order : int.MaxValue)
+            .ThenBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .Select(name =>
+            {
+                var normal = Path.Combine(preferences.Maps, name + ".map");
+                var removed = Path.Combine(preferences.Maps, "REMOVED_" + name + ".map");
+                return (Name: name, MapFile: File.Exists(normal) ? normal : removed);
+            }).Where(map => File.Exists(map.MapFile)).ToArray();
+    }
+    private Dictionary<string, int> TheaterRecordingCounts()
+    {
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (!Directory.Exists(preferences.Movies)) return counts;
+        string[] recordings;
+        try { recordings = Directory.GetFiles(preferences.Movies, "*.mov"); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return counts; }
+        foreach (var recording in recordings)
+        {
+            try
+            {
+                var header = new byte[0x340];
+                using (var stream = new FileStream(recording, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) stream.ReadExactly(header);
+                var map = Encoding.ASCII.GetString(header, 0x2ec, 0x54).Split('\0')[0].Split('\\', '/').Last();
+                if (Encoding.ASCII.GetString(header, 0, 4) != "_blf" || !Regex.IsMatch(map, "^[a-zA-Z0-9_]+$")) continue;
+                counts[map] = counts.TryGetValue(map, out var count) ? count + 1 : 1;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+        return counts;
+    }
+    private (string Name, string MapFile, int Recordings)[] TheaterSceneMaps()
+    {
+        var counts = TheaterRecordingCounts();
+        return InstalledSceneMaps().Where(map => counts.ContainsKey(map.Name))
+            .OrderByDescending(map => counts[map.Name]).ThenBy(map => map.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(map => (map.Name, map.MapFile, counts[map.Name])).ToArray();
+    }
+    // Only maps with theater recordings: a full scene is ~1.6 GB, and opening any
+    // other map still builds its scene on demand.
+    private int StartMapPreparation()
+    {
+        var maps = TheaterSceneMaps().Select(map => (map.Name, map.MapFile)).ToArray();
+        if (maps.Length == 0) throw new IOException("No supported installed maps match recordings in the selected theater folder.");
+        _ = localScenes.StartPrewarm(maps, text => Dispatcher.BeginInvoke(new Action(() => { if (!closing) status.Text = text; })));
+        return maps.Length;
     }
     private async void MessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
@@ -349,13 +581,29 @@ internal sealed class ViewerWindow : Window
                 case "catalog": data = Catalog(); break;
                 case "native-world-open":
                     if (!sources.TryGetValue(root.GetProperty("filmId").GetString() ?? "", out var nativeSource)) throw new IOException("Open a local replay first.");
-                    await Task.Run(() => { assetStore.EnsureGroup("native-physics/"); assetStore.EnsureGroup("native-world-assets/" + Path.GetFileNameWithoutExtension(nativeSource.MapPath) + "/"); });
+                    // extractor/ carries the exporter for maps without packaged native assets.
+                    await Task.Run(() => { assetStore.EnsureGroup("native-physics/"); assetStore.EnsureGroup("extractor/"); assetStore.EnsureGroup("native-world-assets/" + Path.GetFileNameWithoutExtension(nativeSource.MapPath) + "/"); });
                     var physicsHost = await sharedRuntime.Ensure(text => Dispatcher.Invoke(() => status.Text = text), CancellationToken.None);
-                    data = await nativePhysics.Open(assets, nativeSource.MapPath, root.GetProperty("tickRate").GetInt32(), root.GetProperty("mapSha256").GetString() ?? "",root.TryGetProperty("collisionPolicy",out var nativePolicy)?nativePolicy.GetString()??"default":"default",physicsHost); break;
+                    data = await nativePhysics.Open(assets, nativeSource.MapPath, root.GetProperty("tickRate").GetInt32(), root.GetProperty("mapSha256").GetString() ?? "",root.TryGetProperty("collisionPolicy",out var nativePolicy)?nativePolicy.GetString()??"default":"default",physicsHost,dataRoot); break;
                 case "native-world-execute": data = await nativePhysics.Execute(root.GetProperty("session").GetString() ?? "", root.GetProperty("operations")); break;
                 case "native-world-close": data = await nativePhysics.Close(root.GetProperty("session").GetString() ?? ""); break;
                 case "maps": data = geometries.OrderBy(m => m.Key).Select(m => new { name = m.Key, url = Origin + "/" + m.Value }).ToArray(); break;
                 case "scene-settings": data = new { enabled = preferences.LocalVisuals }; break;
+                case "map-storage-report": data = await Task.Run(() => localScenes.StorageReport(InstalledSceneMaps())); break;
+                case "theater-map-targets": data = new { movies = preferences.Movies, maps = TheaterSceneMaps().Select(map => new { name = map.Name, recordings = map.Recordings }).ToArray() }; break;
+                case "map-cache-budget":
+                    if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var budgetHome) || budgetHome.AbsolutePath != "/home.html") throw new IOException("Open the library to change the map cache limit.");
+                    var budgetMiB = root.GetProperty("mib").GetInt32();
+                    if (budgetMiB != 8192 && budgetMiB != 16384 && budgetMiB != 24576 && budgetMiB != 32768) throw new IOException("Unsupported map cache limit.");
+                    preferences.SceneCacheMiB = budgetMiB; SavePreferences(); localScenes.SetCacheBudget(budgetMiB * 1024L * 1024L);
+                    data = new { cacheBudgetMiB = budgetMiB }; break;
+                case "prepare-theater-maps":
+                    if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var prepareHome) || prepareHome.AbsolutePath != "/home.html") throw new IOException("Open the library to prepare maps.");
+                    data = new { started = true, count = StartMapPreparation() }; break;
+                case "stop-map-preparation": localScenes.CancelPrewarm(); data = null; break;
+                case "clear-prepared-maps":
+                    if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var home) || home.AbsolutePath != "/home.html") throw new IOException("Open the library to clear prepared maps.");
+                    data = await localScenes.ClearPrepared(); break;
                 case "scene-state": data = localScenes.Status(SceneName(root)); break;
                 case "scene-disable": preferences.LocalVisuals = false; SavePreferences(); localScenes.Cancel(); data = null; break;
                 case "scene-prepare":
@@ -366,6 +614,11 @@ internal sealed class ViewerWindow : Window
                     localScenes.Start(sceneName, sceneMap); data = localScenes.Status(sceneName); break;
                 case "pick-film": var file = PickFilm(); if (file != null) await OpenFilm(file); data = null; break;
                 case "pick-maps": PickFolder(true); data = Catalog(); break;
+                case "pick-movies": PickFolder(false); data = Catalog(); break;
+                case "show-menu":
+                    moreMenu.PlacementTarget = browser;
+                    moreMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+                    moreMenu.IsOpen = true; data = null; break;
                 case "status": status.Text = root.GetProperty("text").GetString(); data = null; break;
                 default: throw new InvalidOperationException("Unsupported desktop request.");
             }
@@ -396,6 +649,13 @@ internal sealed class ViewerWindow : Window
                 if (closing) return;
                 var buffer = Encoding.UTF8.GetBytes(json);
                 e.Response = browser.CoreWebView2.Environment.CreateWebResourceResponse(new MemoryStream(buffer), 200, "OK", "Content-Type: application/json\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n");
+                return;
+            }
+            if (parts.Length >= 2 && parts[0] == "mcc-emblems")
+            {
+                var (body, contentType) = await Task.Run(() => MccEmblems.Serve(parts, preferences.Maps));
+                if (closing) return;
+                e.Response = browser.CoreWebView2.Environment.CreateWebResourceResponse(new MemoryStream(body), 200, "OK", $"Content-Type: {contentType}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n");
                 return;
             }
             if (parts.Length == 3 && parts[0] == "local-scene") file = localScenes.Resolve(parts[1], parts[2]);
@@ -429,16 +689,339 @@ internal sealed class ViewerWindow : Window
         while (timer.Elapsed < TimeSpan.FromSeconds(30))
         {
             await Task.Delay(100);
-            var response = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({ready:location.pathname==='/home.html'&&document.readyState==='complete'&&!!window.MCCDesktop&&!!document.getElementById('films')&&/recordings found|Choose your MCC|Choose a/.test(document.getElementById('status')?.textContent||''),status:document.getElementById('status')?.textContent,heading:document.querySelector('h1')?.textContent,bodyBackground:getComputedStyle(document.body).backgroundColor,films:document.querySelectorAll('#films button').length})");
+            var response = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({ready:location.pathname==='/home.html'&&document.readyState==='complete'&&!!window.MCCDesktop&&!!document.getElementById('films')&&/recordings found|Choose your MCC|Choose a/.test(document.getElementById('status')?.textContent||''),status:document.getElementById('status')?.textContent,heading:document.querySelector('h1')?.textContent,bodyBackground:getComputedStyle(document.body).backgroundColor,films:document.querySelectorAll('#films button').length,gametypes:Array.from(document.querySelectorAll('#films .film-gametype'),node=>node.textContent)})");
             var json = JsonSerializer.Deserialize<string>(response);
             if (json == null) continue;
             result = JsonSerializer.Deserialize<JsonElement>(json);
             if (result.GetProperty("ready").GetBoolean()) break;
         }
         if (result.ValueKind == JsonValueKind.Undefined || !result.GetProperty("ready").GetBoolean()) throw new TimeoutException("Recording library did not become ready during normal startup.");
+        object? storage = null;
+        if (args.Contains("--startup-smoke-storage"))
+        {
+            while (timer.Elapsed < TimeSpan.FromSeconds(90))
+            {
+                await Task.Delay(250);
+                var response = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({ready:document.querySelectorAll('#storage-list .map-row').length===27&&document.querySelectorAll('#storage-metrics .storage-metric').length===3,estimate:document.querySelector('#storage-metrics .storage-metric strong')?.textContent,stored:document.querySelectorAll('#storage-metrics .storage-metric strong')[1]?.textContent,generated:document.querySelectorAll('#storage-metrics .storage-metric strong')[2]?.textContent,limit:document.getElementById('storage-budget')?.value,rows:document.querySelectorAll('#storage-list .map-row').length,fullRows:document.querySelectorAll('#storage-list .map-state.full').length,clearEnabled:!document.getElementById('clear-storage')?.disabled,status:document.getElementById('storage-status')?.textContent})");
+                var json = JsonSerializer.Deserialize<string>(response);
+                if (json == null) continue;
+                var panel = JsonSerializer.Deserialize<JsonElement>(json);
+                if (!panel.GetProperty("ready").GetBoolean()) continue;
+                storage = new { estimate = panel.GetProperty("estimate").GetString(), stored = panel.GetProperty("stored").GetString(),
+                    generated = panel.GetProperty("generated").GetString(), limit = panel.GetProperty("limit").GetString(),
+                    rows = panel.GetProperty("rows").GetInt32(), fullRows = panel.GetProperty("fullRows").GetInt32(),
+                    clearEnabled = panel.GetProperty("clearEnabled").GetBoolean(), status = panel.GetProperty("status").GetString() };
+                break;
+            }
+            if (storage == null) throw new TimeoutException("Map storage panel did not become ready.");
+        }
         using (var picture = File.Create(Path.ChangeExtension(smokeReport!, ".png"))) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, picture);
-        WriteSmoke(new { ok = true, seconds = timer.Elapsed.TotalSeconds, library = result, executable = Environment.ProcessPath, dataRoot });
+        WriteSmoke(new { ok = true, seconds = timer.Elapsed.TotalSeconds, library = result, storage,
+            theaterMaps = TheaterSceneMaps().Select(map => new { name = map.Name, recordings = map.Recordings }).ToArray(),
+            executable = Environment.ProcessPath, dataRoot });
         if (!args.Contains("--startup-smoke-keep-open")) Close();
+    }
+    // ExecuteScriptAsync returns "null" when the page script throws; name the step.
+    private static JsonDocument SmokeJson(string raw, string step) =>
+        JsonDocument.Parse(JsonSerializer.Deserialize<string>(raw) ?? throw new Exception("Animation smoke page probe failed: " + step));
+    private async Task RunAnimationSmoke()
+    {
+        var timer = Stopwatch.StartNew();
+        try
+        {
+            var film = Argument("--film") ?? throw new ArgumentException("--animation-smoke-report requires --film.");
+            await OpenFilm(film);
+            var loaded = false;
+            while (timer.Elapsed < TimeSpan.FromMinutes(3))
+            {
+                await Task.Delay(300);
+                var value = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({ready:document.getElementById('loading')?.classList.contains('hidden')===true,error:document.getElementById('loading')?.innerText})");
+                using var state = SmokeJson(value, "replay-loaded");
+                loaded =state.RootElement.GetProperty("ready").GetBoolean();
+                if (loaded) break;
+            }
+            if (!loaded) throw new TimeoutException("Replay did not load within three minutes.");
+            await browser.CoreWebView2.ExecuteScriptAsync("if(document.getElementById('animatedBeta').getAttribute('aria-pressed')!=='true')document.getElementById('animatedBeta').click()");
+            string? lastJson = null;
+            while (timer.Elapsed < TimeSpan.FromMinutes(6))
+            {
+                await Task.Delay(350);
+                var value = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const frame=document.querySelector('iframe.animated-beta-frame'),api=frame?.contentWindow?.slicePreview;return {ready:!!api?.ready&&Number.isFinite(api.state?.clock),error:api?.error??null,hidden:frame?.hidden??true,view:api?.state?.view??null,clock:api?.state?.clock??null,beta:api?.animationBeta??null,performance:api?.performance??null,startup:api?.startupStage??null}})())");
+                lastJson = JsonSerializer.Deserialize<string>(value);
+                using var state = JsonDocument.Parse(lastJson!);
+                var current = state.RootElement;
+                if (current.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String) throw new Exception("Animation renderer: " + error.GetString());
+                if (current.GetProperty("ready").GetBoolean() && !current.GetProperty("hidden").GetBoolean()) break;
+            }
+            using var lastDocument = JsonDocument.Parse(lastJson ?? "{}");
+            var last = lastDocument.RootElement;
+            if (!last.TryGetProperty("ready", out var readyFrame) || !readyFrame.GetBoolean() || last.GetProperty("hidden").GetBoolean()) throw new TimeoutException("Animation beta did not render a visible film frame within six minutes. Last state: " + (lastJson ?? "none"));
+            var requestedPlayer = Argument("--animation-smoke-player");
+            if (!string.IsNullOrWhiteSpace(requestedPlayer))
+            {
+                var playerName = JsonSerializer.Serialize(requestedPlayer);
+                var selectedJson = await browser.CoreWebView2.ExecuteScriptAsync("(()=>{const button=[...document.querySelectorAll('#roster .player')].find(item=>item.querySelector('strong')?.textContent.includes(" + playerName + "));if(!button)return false;button.click();return true})()");
+                if (!JsonSerializer.Deserialize<bool>(selectedJson)) throw new Exception("Animation smoke player was not found: " + requestedPlayer);
+            }
+            await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('play').click()");
+            await Task.Delay(3500);
+            await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('play').click()");
+            await Task.Delay(400);
+            var seekChecks = new List<JsonElement>();
+            foreach (var seconds in new[] { 15, 45, 90 })
+            {
+                await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('timeline').value=Math.min(HALO_REPLAY.lastClock,HALO_REPLAY.firstClock+" + seconds + "*HALO_REPLAY.rate.value);document.getElementById('timeline').dispatchEvent(new Event('input',{bubbles:true}))");
+                await Task.Delay(700);
+                var sampled = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const api=document.querySelector('iframe.animated-beta-frame')?.contentWindow?.slicePreview;return {clock:api?.state?.clock??null,error:api?.error??null,worldRigs:api?.animationBeta?.worldRigs??null,activeProfile:api?.animationBeta?.activeProfile??null}})())");
+                using var seekDocument = SmokeJson(sampled, "seek-" + seconds + "s");
+                var seek = seekDocument.RootElement;
+                seekChecks.Add(seek);
+                if (seek.GetProperty("error").ValueKind == JsonValueKind.String) throw new Exception("Animation seek: " + seek.GetProperty("error").GetString());
+            }
+            var requestedSecond = int.TryParse(Argument("--animation-smoke-second"), out var second) && second >= 0 && second <= 3600 ? second : 90;
+            var hudClockJson = await browser.CoreWebView2.ExecuteScriptAsync("(()=>{const replay=HALO_REPLAY,id=HaloAnimatedInput?.frame?.tracks?.[0]?.playerId;if(!id)return null;for(const seconds of [" + requestedSecond + ",90,45,15,5]){const clock=Math.min(replay.lastClock,replay.firstClock+seconds*replay.rate.value),actor=HaloPlayback.animatedFocus(replay,id,clock,{interpolate:true,interpolateAim:true,staleAfter:Infinity,order:Infinity});if(actor?.mode!=='death'&&actor?.sample?.position)return clock;}return null})()");
+            var hudClock = JsonSerializer.Deserialize<int?>(hudClockJson);
+            JsonElement hudProbe = default;
+            string? hudPicture = null;
+            if (hudClock.HasValue)
+            {
+                await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('timeline').value=" + hudClock.Value + ";document.getElementById('timeline').dispatchEvent(new Event('input',{bubbles:true}))");
+                var hudTimer = Stopwatch.StartNew();
+                while (hudTimer.Elapsed < TimeSpan.FromSeconds(90))
+                {
+                    await Task.Delay(200);
+                    var hudSample = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const frame=document.querySelector('iframe.animated-beta-frame'),api=frame?.contentWindow?.slicePreview,canvas=frame?.contentDocument?.getElementById('first-person-hud');return {clock:api?.state?.clock??null,view:api?.state?.view??null,error:api?.error??null,pending:api?.pending?.reason??null,lighting:api?.state?.visuals?.lighting?.mode??null,canvasVisible:!!canvas&&!canvas.hidden&&canvas.width>0&&canvas.height>0,hud:api?.state?.hud??null}})())");
+                    using var hudDocument = SmokeJson(hudSample, "first-person-hud");
+                    hudProbe = hudDocument.RootElement;
+                    if (hudProbe.GetProperty("clock").ValueKind == JsonValueKind.Number && hudProbe.GetProperty("clock").GetInt32() == hudClock.Value && hudProbe.GetProperty("view").GetString() == "first" && hudProbe.GetProperty("canvasVisible").GetBoolean() && hudProbe.GetProperty("hud").ValueKind == JsonValueKind.Object && hudProbe.GetProperty("pending").ValueKind == JsonValueKind.Null && hudProbe.GetProperty("lighting").ValueKind == JsonValueKind.String && hudProbe.GetProperty("lighting").GetString() != "pending") break;
+                }
+                hudPicture = Path.ChangeExtension(smokeReport, ".first-person.png");
+                using var hudStream = File.Create(hudPicture!);
+                await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, hudStream);
+            }
+            var deathClockJson = await browser.CoreWebView2.ExecuteScriptAsync("(()=>{const replay=HALO_REPLAY,id=HaloAnimatedInput?.frame?.tracks?.[0]?.playerId;if(!id)return null;for(const track of replay.tracks.filter(t=>t.playerId===id))for(const row of track.vitality||[])if(row.health?.value<=0)for(const delta of [1,15,45,90]){const clock=row.key[0]+delta,actor=HaloPlayback.animatedFocus(replay,id,clock,{interpolate:true,interpolateAim:true,staleAfter:Infinity,order:Infinity});if(actor?.mode==='death'&&actor.sample?.position)return clock;}return null})()");
+            var deathClock = JsonSerializer.Deserialize<int?>(deathClockJson);
+            JsonElement deathProbe = default;
+            var deathSamples = new List<JsonElement>();
+            if (deathClock.HasValue)
+            {
+                await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('timeline').value=" + deathClock.Value + ";document.getElementById('timeline').dispatchEvent(new Event('input',{bubbles:true}))");
+                var deathTimer = Stopwatch.StartNew();
+                while (deathTimer.Elapsed < TimeSpan.FromSeconds(15))
+                {
+                    await Task.Delay(250);
+                    var sampled = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const api=document.querySelector('iframe.animated-beta-frame')?.contentWindow?.slicePreview;return {clock:api?.state?.clock??null,view:api?.state?.view??null,error:api?.error??null,activeDeaths:api?.animationBeta?.activeDeaths??null,animatedCorpses:api?.animationBeta?.animatedCorpses??null,fallbackCorpses:api?.animationBeta?.fallbackCorpses??null,physicsSteps:api?.animationBeta?.physicsSteps??null,deathWorkMs:api?.animationBeta?.deathWorkMs??null,ragdollCalls:api?.animationBeta?.ragdollCalls??null,p95FrameMs:api?.animationBeta?.p95FrameMs??null}})())");
+                    using var deathDocument = SmokeJson(sampled, "death-probe");
+                    deathProbe = deathDocument.RootElement;
+                    deathSamples.Add(deathProbe);
+                    if (deathProbe.GetProperty("error").ValueKind == JsonValueKind.String) throw new Exception("Death animation: " + deathProbe.GetProperty("error").GetString());
+                    if (deathProbe.GetProperty("clock").ValueKind == JsonValueKind.Number && deathProbe.GetProperty("clock").GetInt32() == deathClock.Value && deathProbe.GetProperty("activeDeaths").ValueKind == JsonValueKind.Number && deathProbe.GetProperty("activeDeaths").GetInt32() > 0 && deathProbe.GetProperty("animatedCorpses").GetInt32() == deathProbe.GetProperty("activeDeaths").GetInt32() && deathProbe.GetProperty("fallbackCorpses").GetInt32() == 0) break;
+                }
+            }
+            var final = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const api=document.querySelector('iframe.animated-beta-frame')?.contentWindow?.slicePreview;return {state:api?.state?{clock:api.state.clock,view:api.state.view,visiblePlayers:api.state.visiblePlayers,clip:api.state.clip,drawCalls:api.state.drawCalls,visuals:api.state.visuals}:null,beta:api?.animationBeta??null,performance:api?.performance??null,physics:api?.physics??null}})())");
+            using var document = SmokeJson(final, "final-state");
+            var picture = Path.ChangeExtension(smokeReport, ".png");
+            using (var stream = File.Create(picture!)) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
+            JsonElement cachedDeathProbe = default;
+            var deathSweeps = new List<object>();
+            if (deathClock.HasValue)
+            {
+                await browser.CoreWebView2.ExecuteScriptAsync("document.querySelector('iframe.animated-beta-frame')?.contentWindow?.slicePreview?.setLiveDeaths(false)");
+                await Task.Delay(400);
+                var cached = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const api=document.querySelector('iframe.animated-beta-frame')?.contentWindow?.slicePreview;return {clock:api?.state?.clock??null,mode:api?.animationBeta?.deathMode??null,activeDeaths:api?.animationBeta?.activeDeaths??null,animatedCorpses:api?.animationBeta?.animatedCorpses??null,fallbackCorpses:api?.animationBeta?.fallbackCorpses??null,physicsSteps:api?.animationBeta?.physicsSteps??null,deathWorkMs:api?.animationBeta?.deathWorkMs??null,frameMs:api?.animationBeta?.frameMs??null,p95FrameMs:api?.animationBeta?.p95FrameMs??null}})())");
+                using var cachedDocument = SmokeJson(cached, "cached-deaths");
+                cachedDeathProbe = cachedDocument.RootElement;
+                foreach (var live in new[] { false, true })
+                {
+                    await browser.CoreWebView2.ExecuteScriptAsync("document.querySelector('iframe.animated-beta-frame')?.contentWindow?.slicePreview?.setLiveDeaths(" + (live ? "true" : "false") + ")");
+                    var samples = new List<JsonElement>();
+                    for (var offset = 0; offset < 24; offset++)
+                    {
+                        await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('timeline').value=" + (deathClock.Value + offset) + ";document.getElementById('timeline').dispatchEvent(new Event('input',{bubbles:true}))");
+                        await Task.Delay(80);
+                        var sample = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const api=document.querySelector('iframe.animated-beta-frame')?.contentWindow?.slicePreview;return {clock:api?.state?.clock??null,error:api?.error??null,activeDeaths:api?.animationBeta?.activeDeaths??null,animatedCorpses:api?.animationBeta?.animatedCorpses??null,fallbackCorpses:api?.animationBeta?.fallbackCorpses??null,physicsSteps:api?.animationBeta?.physicsSteps??null,deathWorkMs:api?.animationBeta?.deathWorkMs??null,frameMs:api?.animationBeta?.frameMs??null,drawCalls:api?.animationBeta?.drawCalls??null}})())");
+                        using var sampleDocument = SmokeJson(sample, (live ? "live" : "cached") + "-sweep-" + offset);
+                        samples.Add(sampleDocument.RootElement);
+                    }
+                    deathSweeps.Add(new { mode = live ? "live" : "cached", samples });
+                }
+            }
+            var deathPassed = !deathClock.HasValue || deathProbe.ValueKind == JsonValueKind.Object && deathProbe.GetProperty("clock").ValueKind == JsonValueKind.Number && deathProbe.GetProperty("clock").GetInt32() == deathClock.Value && deathProbe.GetProperty("activeDeaths").ValueKind == JsonValueKind.Number && deathProbe.GetProperty("activeDeaths").GetInt32() > 0 && deathProbe.GetProperty("animatedCorpses").GetInt32() == deathProbe.GetProperty("activeDeaths").GetInt32() && deathProbe.GetProperty("fallbackCorpses").GetInt32() == 0;
+            var hudPassed = hudClock.HasValue && hudProbe.ValueKind == JsonValueKind.Object && hudProbe.GetProperty("clock").ValueKind == JsonValueKind.Number && hudProbe.GetProperty("clock").GetInt32() == hudClock.Value && hudProbe.GetProperty("view").GetString() == "first" && hudProbe.GetProperty("canvasVisible").GetBoolean() && hudProbe.GetProperty("hud").ValueKind == JsonValueKind.Object && hudProbe.GetProperty("pending").ValueKind == JsonValueKind.Null && hudProbe.GetProperty("lighting").ValueKind == JsonValueKind.String && hudProbe.GetProperty("lighting").GetString() != "pending";
+            WriteSmoke(new { ok = last.GetProperty("ready").GetBoolean() && !last.GetProperty("hidden").GetBoolean() && document.RootElement.GetProperty("beta").ValueKind == JsonValueKind.Object && hudPassed && deathPassed, seconds = timer.Elapsed.TotalSeconds, seeks = seekChecks, hudClock, hudProbe, hudScreenshot = hudPicture, deathClock, deathProbe, deathSamples, cachedDeathProbe, deathSweeps, result = document.RootElement, screenshot = picture, executable = Environment.ProcessPath, dataRoot });
+        }
+        catch (Exception error) { WriteSmoke(new { ok = false, seconds = timer.Elapsed.TotalSeconds, error = error.ToString(), executable = Environment.ProcessPath, dataRoot }); }
+        Close();
+    }
+    // Map-specific fidelity probes use the same follow script contract as the
+    // broad smoke without depending on its film-specific scoreboard fixtures.
+    private async Task RunFocusedSmoke()
+    {
+        var film = Argument("--film") ?? throw new ArgumentException("--focused-smoke-report requires --film.");
+        var followScript = Argument("--follow-smoke-script") ?? throw new ArgumentException("--focused-smoke-report requires --follow-smoke-script.");
+        // Opt-in bridge for WGC diagnostics. Stopwatch uses the Windows QPC
+        // clock; the JS sample must execute between these two host readings.
+        var calibrateQpc = args.Contains("--focused-smoke-qpc-calibration");
+        var clockSamples = new List<object>();
+        async Task SampleParentClock(string phase)
+        {
+            if (!calibrateQpc || clockSamples.Count >= 1536) return;
+            var before = Stopwatch.GetTimestamp();
+            var response = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({nowMs:performance.now(),timeOriginMs:performance.timeOrigin,url:location.href,traceSchema:window.HaloFrameTrace?.schema??null})");
+            var after = Stopwatch.GetTimestamp();
+            var inner = JsonSerializer.Deserialize<string>(response);
+            if (inner == null) throw new InvalidDataException("WebView clock sample was unavailable.");
+            using var sample = JsonDocument.Parse(inner);
+            var value = sample.RootElement;
+            var now = value.GetProperty("nowMs").GetDouble();
+            var origin = value.GetProperty("timeOriginMs").GetDouble();
+            if (after < before || double.IsNaN(now) || double.IsInfinity(now) ||
+                double.IsNaN(origin) || double.IsInfinity(origin))
+                throw new InvalidDataException("WebView/QPC clock sample was invalid.");
+            clockSamples.Add(new { phase, qpcBeforeTicks = before, qpcAfterTicks = after,
+                performanceNowMs = now, timeOriginMs = origin,
+                url = value.GetProperty("url").GetString(), traceSchema = value.GetProperty("traceSchema").GetString() });
+        }
+        await OpenFilm(film);
+        var timer = Stopwatch.StartNew();
+        while (timer.Elapsed < TimeSpan.FromMinutes(3))
+        {
+            await Task.Delay(300);
+            var stateJson = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({ready:document.getElementById('loading')?.classList.contains('hidden')===true,error:document.getElementById('loading')?.firstElementChild?.textContent==='Unable to open replay'?document.getElementById('loading').innerText:null})");
+            var inner = JsonSerializer.Deserialize<string>(stateJson);
+            if (inner == null) continue;
+            using var state = JsonDocument.Parse(inner);
+            if (state.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String) throw new Exception(error.GetString());
+            if (state.RootElement.GetProperty("ready").GetBoolean()) break;
+        }
+        if (timer.Elapsed >= TimeSpan.FromMinutes(3)) throw new TimeoutException("Desktop replay did not become ready.");
+        await SampleParentClock("before-follow");
+        await browser.CoreWebView2.ExecuteScriptAsync(File.ReadAllText(Path.GetFullPath(followScript)));
+        var followTimer = Stopwatch.StartNew();
+        var preparationTimer = Stopwatch.StartNew();
+        JsonElement follow = default;
+        while (followTimer.Elapsed < TimeSpan.FromSeconds(60))
+        {
+            await Task.Delay(250);
+            await SampleParentClock("follow-poll");
+            if (await browser.CoreWebView2.ExecuteScriptAsync("window.__mccScenePreparationEvidence?.phase === 'preparing'") == "true")
+            {
+                if (preparationTimer.Elapsed >= TimeSpan.FromMinutes(5)) throw new TimeoutException("MCC scene preparation did not finish within five minutes.");
+                followTimer.Restart();
+            }
+            var value = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify(window.__mccFollowCheck || null)");
+            var inner = JsonSerializer.Deserialize<string>(value);
+            if (inner == null || inner == "null") continue;
+            follow = JsonSerializer.Deserialize<JsonElement>(inner);
+            break;
+        }
+        if (follow.ValueKind != JsonValueKind.Object) throw new TimeoutException("Focused follow check did not finish.");
+        await SampleParentClock("after-follow");
+        var picture = Path.ChangeExtension(smokeReport, ".follow.png");
+        using (var stream = File.Create(picture!)) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
+        WriteSmoke(new { ok = follow.GetProperty("passed").GetBoolean(), seconds = timer.Elapsed.TotalSeconds, followCamera = follow,
+            clockCalibration = calibrateQpc ? new { schema = "halo3-webview-qpc-brackets/v1", qpcFrequency = Stopwatch.Frequency,
+                stopwatchHighResolution = Stopwatch.IsHighResolution, samples = clockSamples } : null,
+            screenshot = picture, executable = Environment.ProcessPath, dataRoot });
+        Close();
+    }
+    // Run a map A -> B -> A diagnostic in one host/WebView process. Each step
+    // navigates normally, so map-owned scene and child-frame state must reload.
+    private async Task RunMapSwitchSmoke()
+    {
+        var planPath = Argument("--map-switch-plan") ?? throw new ArgumentException("--map-switch-smoke-report requires --map-switch-plan.");
+        var timer = Stopwatch.StartNew();
+        var completed = new List<object>();
+        try
+        {
+            using var plan = JsonDocument.Parse(File.ReadAllText(Path.GetFullPath(planPath)));
+            if (plan.RootElement.GetProperty("schema").GetString() != "mcc-map-switch-smoke-plan/v1") throw new InvalidDataException("Unsupported map-switch plan.");
+            var steps = plan.RootElement.GetProperty("steps").EnumerateArray().Select(item => new
+            {
+                Film = item.GetProperty("film").GetString() ?? "",
+                FilmHash = item.GetProperty("filmSha256").GetString() ?? "",
+                MapHash = item.GetProperty("mapSha256").GetString() ?? "",
+                Script = item.GetProperty("followScript").GetString() ?? "",
+                Weather = item.GetProperty("expectedWeatherState").GetString() ?? ""
+            }).ToArray();
+            if (steps.Length != 3 || steps[0].FilmHash != steps[2].FilmHash || steps[0].MapHash != steps[2].MapHash ||
+                steps[0].MapHash == steps[1].MapHash || steps.Any(step =>
+                    !Regex.IsMatch(step.FilmHash, "^[0-9a-f]{64}$") || !Regex.IsMatch(step.MapHash, "^[0-9a-f]{64}$") ||
+                    !new[] { "ready", "absent", "pending", "unsupported" }.Contains(step.Weather)))
+                throw new InvalidDataException("Map-switch plan must name pinned map A, distinct map B, then map A with expected weather states.");
+            var fingerprints = new List<string?>();
+            var states = new List<string>();
+            var passed = new List<bool>();
+            for (var index = 0; index < steps.Length; index++)
+            {
+                var step = steps[index];
+                var stepTimer = Stopwatch.StartNew();
+                await OpenFilm(Path.GetFullPath(step.Film));
+                var readyTimer = Stopwatch.StartNew();
+                while (readyTimer.Elapsed < TimeSpan.FromMinutes(3))
+                {
+                    await Task.Delay(300);
+                    var response = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({ready:document.getElementById('loading')?.classList.contains('hidden')===true,error:document.getElementById('loading')?.firstElementChild?.textContent==='Unable to open replay'?document.getElementById('loading').innerText:null,film:window.HALO_REPLAY?.film?.sha256??null,map:window.HALO_REPLAY?.map?.sha256??null})");
+                    var inner = JsonSerializer.Deserialize<string>(response);
+                    if (inner == null) continue;
+                    using var state = JsonDocument.Parse(inner);
+                    if (state.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String) throw new InvalidDataException(error.GetString());
+                    if (state.RootElement.GetProperty("ready").GetBoolean() &&
+                        state.RootElement.GetProperty("film").GetString() == step.FilmHash &&
+                        state.RootElement.GetProperty("map").GetString() == step.MapHash) break;
+                }
+                if (readyTimer.Elapsed >= TimeSpan.FromMinutes(3)) throw new TimeoutException("Map-switch film did not become ready: " + step.Film);
+                await browser.CoreWebView2.ExecuteScriptAsync(File.ReadAllText(Path.GetFullPath(step.Script)));
+                var followTimer = Stopwatch.StartNew();
+                var preparationTimer = Stopwatch.StartNew();
+                JsonElement follow = default;
+                while (followTimer.Elapsed < TimeSpan.FromSeconds(60))
+                {
+                    await Task.Delay(250);
+                    if (await browser.CoreWebView2.ExecuteScriptAsync("window.__mccScenePreparationEvidence?.phase === 'preparing'") == "true")
+                    {
+                        if (preparationTimer.Elapsed >= TimeSpan.FromMinutes(5)) throw new TimeoutException("Map-switch scene preparation timed out.");
+                        followTimer.Restart();
+                    }
+                    var value = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify(window.__mccFollowCheck || null)");
+                    var inner = JsonSerializer.Deserialize<string>(value);
+                    if (inner == null || inner == "null") continue;
+                    follow = JsonSerializer.Deserialize<JsonElement>(inner);
+                    break;
+                }
+                if (follow.ValueKind != JsonValueKind.Object) throw new TimeoutException("Map-switch follow check did not finish: " + step.Film);
+                JsonElement weather = default;
+                JsonElement pairs = default;
+                if (follow.TryGetProperty("weather", out var direct)) weather = direct;
+                else if (follow.TryGetProperty("pairs", out pairs))
+                {
+                    var first = pairs.EnumerateArray().FirstOrDefault();
+                    if (first.ValueKind == JsonValueKind.Object) weather = first.GetProperty("on").GetProperty("weather");
+                }
+                var observed = weather.ValueKind == JsonValueKind.Object ? weather.GetProperty("state").GetString() ?? "" : "unavailable";
+                var stepPassed = follow.GetProperty("passed").GetBoolean() && observed == step.Weather;
+                var fingerprint = pairs.ValueKind == JsonValueKind.Array && pairs.EnumerateArray().Any() ?
+                    Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(pairs)))).ToLowerInvariant() : null;
+                var picture = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(smokeReport!))!,
+                    Path.GetFileNameWithoutExtension(smokeReport) + "." + (index + 1) + ".png");
+                using (var stream = File.Create(picture)) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
+                completed.Add(new { index = index + 1, filmSha256 = step.FilmHash, mapSha256 = step.MapHash,
+                    expectedWeatherState = step.Weather, observedWeatherState = observed, passed = stepPassed,
+                    fingerprint, seconds = stepTimer.Elapsed.TotalSeconds, followCamera = follow, screenshot = picture });
+                states.Add(observed); passed.Add(stepPassed);
+                fingerprints.Add(fingerprint);
+            }
+            var returnMatches = fingerprints.Count == 3 && fingerprints[0] != null && fingerprints[0] == fingerprints[2];
+            WriteSmoke(new { ok = passed.All(value => value) && returnMatches, schema = "mcc-map-switch-smoke/v1",
+                seconds = timer.Elapsed.TotalSeconds, processId = Process.GetCurrentProcess().Id, stages = completed,
+                weatherStates = states, returnFingerprintMatches = returnMatches, executable = Environment.ProcessPath, dataRoot });
+        }
+        catch (Exception error)
+        {
+            WriteSmoke(new { ok = false, schema = "mcc-map-switch-smoke/v1", seconds = timer.Elapsed.TotalSeconds,
+                processId = Process.GetCurrentProcess().Id, stages = completed, error = error.ToString(), executable = Environment.ProcessPath, dataRoot });
+        }
+        finally { Close(); }
     }
     private async Task RunSmoke()
     {
@@ -481,7 +1064,7 @@ internal sealed class ViewerWindow : Window
         {
             await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('timeline').value=window.HALO_REPLAY.firstClock+" + (seconds * 60) + ";document.getElementById('timeline').dispatchEvent(new Event('input',{bubbles:true}))");
             await Task.Delay(200);
-            var combatJson = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const s=HaloScoreboard.sample(HALO_REPLAY,Number(document.getElementById('timeline').value));const rows=[...document.querySelectorAll('#objectiveRoster tr')].map(r=>[...r.children].map(c=>c.textContent));const expected=s.players.map(p=>[p.gamertag,...[p.score,p.kills,p.deaths].map(v=>v===null?'—':String(v)),HaloScoreboard.formatRatio(p.kills,p.deaths),...[p.damageDone,p.damageTaken].map(v=>v===null?'—':'≈'+v.toFixed(1)),HaloScoreboard.formatRatio(p.damageDone,p.damageTaken)]);return {clock:Number(document.getElementById('timeline').value),mode:s.mode,rows,visible:!document.getElementById('objectiveHud').hidden,matched:JSON.stringify(rows)===JSON.stringify(expected),available:s.available}})())");
+            var combatJson = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const s=HaloScoreboard.sample(HALO_REPLAY,Number(document.getElementById('timeline').value));const rows=[...document.querySelectorAll('#objectiveRoster tr')].map(r=>[...r.children].map(c=>c.textContent));const expected=s.players.map(p=>[p.gamertag,...[p.score,p.kills,p.deaths].map(v=>v===null?'\u2014':String(v)),HaloScoreboard.formatRatio(p.kills,p.deaths),p.shotsFired===null?'\u2014':'\u2265'+p.shotsFired,...[p.damageDone,p.damageTaken].map(v=>v===null?'\u2014':'\u2248'+v.toFixed(1)),HaloScoreboard.formatRatio(p.damageDone,p.damageTaken)]);return {clock:Number(document.getElementById('timeline').value),mode:s.mode,rows,visible:!document.getElementById('objectiveHud').hidden,matched:JSON.stringify(rows)===JSON.stringify(expected),available:s.available}})())");
             var combatResult = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(combatJson)!);
             if (!combatResult.GetProperty("matched").GetBoolean() || !combatResult.GetProperty("visible").GetBoolean() || !combatResult.GetProperty("available").GetBoolean()) throw new Exception("Native scoreboard did not match decoded cursor state.");
             combatOpening.Add(combatResult);
@@ -493,14 +1076,22 @@ internal sealed class ViewerWindow : Window
         var heat2d = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({on:document.getElementById('viewHeatmap').getAttribute('aria-pressed'),view:document.getElementById('view2d').getAttribute('aria-pressed'),summary:document.getElementById('heatCoverage').textContent})");
         await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('timeline').value=Math.min(window.HALO_REPLAY.lastClock,4200);document.getElementById('timeline').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('heatWindow').value='60';document.getElementById('heatWindow').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('heatScope').value='0';document.getElementById('heatScope').dispatchEvent(new Event('input',{bubbles:true}))"); await Task.Delay(350);
         var filtered = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({summary:document.getElementById('heatSummary').textContent,coverage:document.getElementById('heatCoverage').textContent,before:Number(document.getElementById('timeline').value)})");
-        await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('play').click()"); await Task.Delay(450);
-        var played = await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('play').click();Number(document.getElementById('timeline').value)");
+        var playbackStart = double.Parse(await browser.CoreWebView2.ExecuteScriptAsync("Number(document.getElementById('timeline').value)"), System.Globalization.CultureInfo.InvariantCulture);
+        await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('play').click()");
+        var played = "0";
+        for (var attempt = 0; attempt < 120; attempt++)
+        {
+            await Task.Delay(250);
+            played = await browser.CoreWebView2.ExecuteScriptAsync("Number(document.getElementById('timeline').value)");
+            if (double.Parse(played, System.Globalization.CultureInfo.InvariantCulture) > playbackStart) break;
+        }
+        await browser.CoreWebView2.ExecuteScriptAsync("if(document.getElementById('play').textContent.trim()==='Pause')document.getElementById('play').click()");
         await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('viewHeatmap').click();document.getElementById('view3d').click()"); await Task.Delay(250);
         var off = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({on:document.getElementById('viewHeatmap').getAttribute('aria-pressed'),view:document.getElementById('view3d').getAttribute('aria-pressed')})");
         var a = JsonSerializer.Deserialize<JsonElement>(start!); var b = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(heat3d)!);
         var c = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(heat2d)!); var d = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(off)!);
         var f = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(filtered)!);
-        var advanced = double.Parse(played, System.Globalization.CultureInfo.InvariantCulture) > f.GetProperty("before").GetDouble();
+        var advanced = double.Parse(played, System.Globalization.CultureInfo.InvariantCulture) > playbackStart;
         var ok = a.GetProperty("view").GetString() == "true" && a.GetProperty("players").GetInt32() > 0 && b.GetProperty("on").GetString() == "true" && b.GetProperty("view").GetString() == "true" && b.GetProperty("error").ValueKind == JsonValueKind.Null && c.GetProperty("on").GetString() == "true" && c.GetProperty("view").GetString() == "true" && d.GetProperty("on").GetString() == "false" && d.GetProperty("view").GetString() == "true" && advanced && f.GetProperty("summary").GetString()!.Contains("Red team");
         var followCamera = JsonSerializer.Deserialize<JsonElement>("null");
         var followScript = Argument("--follow-smoke-script");
@@ -580,18 +1171,86 @@ internal sealed class ViewerWindow : Window
                 await Task.Delay(200);
                 if (await browser.CoreWebView2.ExecuteScriptAsync("window.HaloMapPreview?.name === '" + name + "' && !!document.getElementById('local-visuals')") == "true") break;
             }
+            // A map with authored animated sky must use the same material clock
+            // for each baked-lighting comparison in this smoke check.
+            await browser.CoreWebView2.ExecuteScriptAsync("(()=>{const proto=HaloRenderer.Renderer.prototype,draw=proto.draw;proto.draw=function(camera,bounds,units,options){return draw.call(this,camera,bounds,units,{...options,effectTime:140});}})()");
             var sample = "JSON.stringify((()=>{HaloMapPreview.draw();const c=document.getElementById('map-canvas'),g=c.getContext('webgl2'),p=new Uint8Array(c.width*c.height*4);g.readPixels(0,0,c.width,c.height,g.RGBA,g.UNSIGNED_BYTE,p);let sum=0;for(let i=0;i<p.length;i+=4)sum=(sum+p[i]*3+p[i+1]*5+p[i+2]*7)>>>0;return {sum,error:g.getError(),enhanced:HaloMapPreview.enhanced}})())";
             var before = await browser.CoreWebView2.ExecuteScriptAsync(sample);
+            var profileScript = @"(function() {
+                const api = window.HaloLocalScene;
+                const profile = { startedAt: performance.now(), events: [] };
+                window.__mccLoadProfile = profile;
+                for (const method of ['loadSource', 'load']) {
+                    const original = api[method];
+                    api[method] = async function(...args) {
+                        profile.events.push({ stage: method + '-start', elapsedMs: performance.now() - profile.startedAt });
+                        if (method === 'load') {
+                            const options = args[3] || {}, report = options.onProgress;
+                            args[3] = { ...options, onProgress: progress => {
+                                profile.events.push({ stage: 'load-' + progress.phase, elapsedMs: performance.now() - profile.startedAt,
+                                    resourcesReady: progress.resourcesReady, programsReady: progress.programsReady });
+                                report?.(progress);
+                            } };
+                        }
+                        try {
+                            const result = await original.apply(this, args);
+                            profile.events.push({ stage: method + '-ready', elapsedMs: performance.now() - profile.startedAt,
+                                textureTimings: method === 'load' ? result.textureTimings : null,
+                                sourceCacheTimings: method === 'load' ? result.sourceCacheTimings : null });
+                            return result;
+                        } catch (error) {
+                            profile.events.push({ stage: method + '-error', elapsedMs: performance.now() - profile.startedAt, error: error.message });
+                            throw error;
+                        }
+                    };
+                }
+            })()";
+            await browser.CoreWebView2.ExecuteScriptAsync(profileScript);
             await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('local-visuals').click()");
             timer.Restart(); bool loaded = false;
-            while (timer.Elapsed < TimeSpan.FromMinutes(5))
+            while (timer.Elapsed < TimeSpan.FromSeconds(45))
             {
                 await Task.Delay(300);
                 if (await browser.CoreWebView2.ExecuteScriptAsync("window.HaloMapPreview?.enhanced === true") == "true") { loaded = true; break; }
                 var statusText = JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('local-visuals-status').textContent"));
                 if (statusText != null && (statusText.Contains("could not") || statusText.Contains("retained"))) throw new IOException(statusText);
             }
-            if (!loaded) throw new TimeoutException("Local scene did not become ready: " + name);
+            if (!loaded) {
+                var diagnostic = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({status:document.getElementById('local-visuals-status')?.textContent,events:window.__mccLoadProfile?.events})");
+                throw new TimeoutException("Local scene did not become ready: " + name + " " + diagnostic);
+            }
+            var loadProfile = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify(window.__mccLoadProfile)");
+            RecordStartupEvent("browser-local-scene", JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(loadProfile)!));
+            if (Argument("--local-scene-smoke-upgrade") != null)
+            {
+                var firstSeconds = timer.Elapsed.TotalSeconds;
+                var firstUrl = JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('local-visuals').dataset.sourceUrl"));
+                var firstPixels = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync(sample))!);
+                using (var stream = File.Create(Path.ChangeExtension(smokeReport, ".first.png"))) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
+                using (var initial = JsonDocument.Parse(JsonSerializer.Serialize(localScenes.Status(name))))
+                    if (!initial.RootElement.GetProperty("upgrading").GetBoolean())
+                    {
+                        WriteSmoke(new { ok = firstPixels.GetProperty("error").GetInt32() == 0, firstReadySeconds = firstSeconds,
+                            fullReadySeconds = firstSeconds, firstPixels, fullPixels = firstPixels, firstUrl, fullUrl = firstUrl, cachedFull = true,
+                            state = localScenes.Status(name) });
+                        Close(); return;
+                    }
+                bool upgraded = false;
+                while (timer.Elapsed < TimeSpan.FromMinutes(3))
+                {
+                    await Task.Delay(300);
+                    using var state = JsonDocument.Parse(JsonSerializer.Serialize(localScenes.Status(name)));
+                    if (state.RootElement.GetProperty("upgrading").GetBoolean() || state.RootElement.GetProperty("url").GetString() == new Uri(firstUrl!).AbsolutePath) continue;
+                    var source = JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('local-visuals').dataset.sourceUrl"));
+                    var active = JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('local-visuals').dataset.activeUrl"));
+                    if (source == active && source != firstUrl && source != null) { upgraded = true; break; }
+                }
+                var fullPixels = upgraded ? JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync(sample))!) : default;
+                if (upgraded) using (var stream = File.Create(Path.ChangeExtension(smokeReport, ".full.png"))) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
+                WriteSmoke(new { ok = upgraded && firstPixels.GetProperty("error").GetInt32() == 0 && fullPixels.GetProperty("error").GetInt32() == 0,
+                    firstReadySeconds = firstSeconds, fullReadySeconds = timer.Elapsed.TotalSeconds, firstPixels, fullPixels, firstUrl, fullUrl = JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('local-visuals').dataset.sourceUrl")), state = localScenes.Status(name) });
+                Close(); return;
+            }
             // Hold gain at one while comparing lighting modes; temporal adaptation is tested separately.
             await browser.CoreWebView2.ExecuteScriptAsync("HaloMapPreview.setAutoExposure(false)");
             var after = await browser.CoreWebView2.ExecuteScriptAsync(sample);
@@ -607,7 +1266,7 @@ internal sealed class ViewerWindow : Window
             var coverage = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(coverageJson)!);
             var restoredJson = await browser.CoreWebView2.ExecuteScriptAsync(sample);
             var restored = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(restoredJson)!);
-            if (restored.GetProperty("sum").GetDouble() != b.GetProperty("sum").GetDouble()) throw new IOException("Baked lighting did not restore deterministically.");
+            if (restored.GetProperty("sum").GetDouble() != b.GetProperty("sum").GetDouble()) throw new IOException("Baked lighting did not restore deterministically: before=" + b.GetProperty("sum").GetDouble() + ", restored=" + restored.GetProperty("sum").GetDouble() + ".");
             var autoExposure = await browser.CoreWebView2.ExecuteScriptAsync("HaloMapPreview.exposure");
             await browser.CoreWebView2.ExecuteScriptAsync("HaloMapPreview.setAutoExposure(false)");
             var fixedJson = await browser.CoreWebView2.ExecuteScriptAsync(sample);
@@ -618,6 +1277,15 @@ internal sealed class ViewerWindow : Window
             results.Add(JsonSerializer.Deserialize<JsonElement>(info));
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(smokeReport!))!);
             using (var stream = File.Create(Path.ChangeExtension(smokeReport, "." + name + ".png"))) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
+            if (name == "snowbound")
+            {
+                for (var direction = 0; direction < 4; direction++)
+                {
+                    await browser.CoreWebView2.ExecuteScriptAsync("Object.assign(HaloMapPreview.camera,{perspective:true,center:[0,0,2],distance:8,fov:1.15,azimuth:" + (direction * Math.PI / 2).ToString(System.Globalization.CultureInfo.InvariantCulture) + ",elevation:0});HaloMapPreview.draw()");
+                    using var horizon = File.Create(Path.ChangeExtension(smokeReport, ".snowbound.horizon-" + direction + ".png"));
+                    await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, horizon);
+                }
+            }
             if (name == "construct")
             {
                 await browser.CoreWebView2.ExecuteScriptAsync("Object.assign(HaloMapPreview.camera,{perspective:true,center:[0,2,7.1],distance:11,fov:.9273,azimuth:0,elevation:.025});HaloMapPreview.draw()");

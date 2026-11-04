@@ -6,7 +6,7 @@ using System.Text.Json;
 internal static class NativePolyhedron
 {
     [UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate nint Initialize(nint self);
-    internal static nint Create(NativeImage image,JsonElement model,int index)
+    internal static nint Create(NativeImage image,JsonElement model,int index,NativeContactMaterials? materials=null)
     {
         var polys=model.GetProperty("Polyhedra");var poly=polys[index];
         int startV=0,startP=0;
@@ -27,6 +27,7 @@ internal static class NativePolyhedron
         for(int i=0;i<countP;i++){var row=planes[startP+i].GetProperty("PlaneEquation");Write(p+i*16,new[]{"I","J","K","D"}.Select(k=>row.GetProperty(k).GetSingle()));}
         Marshal.WriteIntPtr(shape+0x50,v);Marshal.WriteInt32(shape+0x58,countV);Marshal.WriteInt32(shape+0x5c,unchecked((int)0x80000000)|countV);
         Marshal.WriteInt32(shape+0x60,vertices);Marshal.WriteIntPtr(shape+0x68,p);Marshal.WriteInt32(shape+0x70,countP);Marshal.WriteInt32(shape+0x74,unchecked((int)0x80000000)|countP);
+        materials?.RegisterAuthored(shape,poly);
         return shape;
     }
 }

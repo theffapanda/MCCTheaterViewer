@@ -17,6 +17,8 @@ internal sealed class NativeCollisionAssets
     internal readonly JsonElement BipedDefinitions;
     readonly nint materialGlobals;
     readonly int materialCount;
+    internal readonly Dictionary<string,double> StartupMs=new();
+    internal readonly bool ResourceCacheHit;
     internal object CharacterDefinitions()
     {
         var lookup = image.Function<MaterialLookup>(0x14b274);
@@ -33,6 +35,8 @@ internal sealed class NativeCollisionAssets
     [UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate nint MaterialLookup(ref short index, nint globals);
     internal NativeCollisionAssets(NativeImage image, string directory)
     {
+        var startup=System.Diagnostics.Stopwatch.StartNew();
+        void Mark(string phase){StartupMs[phase]=startup.Elapsed.TotalMilliseconds;startup.Restart();}
         this.image = image;
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(directory, "manifest.json")));
         MapSha256 = manifest.RootElement.GetProperty("mapSha256").GetString()!;
@@ -80,14 +84,14 @@ internal sealed class NativeCollisionAssets
         }
         Marshal.WriteInt32(globals+0x738,si); Marshal.WriteInt32(globals+0x73c,Compressed(soft));
         Marshal.WriteIntPtr(image.Base+0xa46a08,globals);
+        Mark("materials");
         var bsps=manifest.RootElement.GetProperty("bsps");
         if(bsps.GetArrayLength()!=1)throw new NotSupportedException("A single authored structure BSP is required.");
         var bsp = bsps[0];
-        using var resource = Read(bsp.GetProperty("resource"));
-        var geometries = resource.RootElement.GetProperty("CollisionBsps");
-        if (geometries.GetArrayLength()!=1 || resource.RootElement.GetProperty("LargeCollisionBsps").GetArrayLength()!=0)
-            throw new NotSupportedException("Only a single small BSP is currently supported.");
-        Geometry = ReadGeometry(geometries[0]);
+        var resource=NativeCollisionResource.Load(directory,bsp.GetProperty("resource"));
+        Geometry=ReadGeometry(resource.Geometry);
+        ResourceCacheHit=resource.CacheHit;
+        Mark("resource");
         using var physics = Read(bsp.GetProperty("physics"));
         var codes=physics.RootElement.GetProperty("CollisionMoppCodes");
         if(codes.GetArrayLength()!=1)throw new NotSupportedException("A single authored BSP MOPP is required.");
@@ -112,27 +116,32 @@ internal sealed class NativeCollisionAssets
         nint materialData=Allocate(materials.GetArrayLength()*24);
         Marshal.WriteInt32(bspTag+0x28,materials.GetArrayLength());Marshal.WriteInt32(bspTag+0x2c,Compressed(materialData));
         for(int i=0;i<materials.GetArrayLength();i++) {
+            // +0C shader tag index: shader tags and the tag-group table are not
+            // hosted, so NONE takes 200964's own no-shader exit (ground material
+            // NONE) instead of resolving tag 0 through a missing group table.
+            Marshal.WriteInt32(materialData+i*24+0x0c,-1);
             Marshal.WriteInt16(materialData+i*24+0x10,(short)materials[i].GetProperty("RuntimeGlobalMaterialIndex").GetInt32());
             Marshal.WriteInt16(materialData+i*24+0x12,(short)materials[i].GetProperty("ConveyorSurfaceIndex").GetInt32());
             Marshal.WriteInt16(materialData+i*24+0x14,(short)materials[i].GetProperty("SeamMappingIndex").GetInt32());
             Marshal.WriteInt16(materialData+i*24+0x16,(short)materials[i].GetProperty("Flags").GetProperty("value").GetInt32());
         }
-        var definitions=resource.RootElement.GetProperty("InstancedGeometry");
-        nint definitionData=Allocate(definitions.GetArrayLength()*0xc4);
-        Marshal.WriteInt32(resourceHeader+0x18,definitions.GetArrayLength());Marshal.WriteInt32(resourceHeader+0x1c,Compressed(definitionData));
-        var geometryPointers=new nint[definitions.GetArrayLength()];
-        var moppPointers=new nint[definitions.GetArrayLength()];
-        for(int i=0;i<definitions.GetArrayLength();i++) {
-            nint geometry=ReadGeometry(definitions[i].GetProperty("CollisionInfo"));
+        Mark("bspPhysics");
+        var definitions=resource.Definitions;
+        nint definitionData=Allocate(definitions.Length*0xc4);
+        Marshal.WriteInt32(resourceHeader+0x18,definitions.Length);Marshal.WriteInt32(resourceHeader+0x1c,Compressed(definitionData));
+        var geometryPointers=definitionGeometry=new nint[definitions.Length];
+        var moppPointers=new nint[definitions.Length];
+        for(int i=0;i<definitions.Length;i++) {
+            nint geometry=ReadGeometry(definitions[i].Geometry);
             byte[] header=new byte[0x60];Marshal.Copy(geometry,header,0,header.Length);Marshal.Copy(header,0,definitionData+i*0xc4+0x14,header.Length);
             geometryPointers[i]=definitionData+i*0xc4+0x14;
-            var instanceCodes=definitions[i].GetProperty("CollisionMoppCodes");
-            if(instanceCodes.GetArrayLength()>1)throw new NotSupportedException("Multiple instance MOPPs.");
-            if(instanceCodes.GetArrayLength()==1)moppPointers[i]=ReadMopp(instanceCodes[0]);
+            if(definitions[i].Code is {} code)moppPointers[i]=ReadMopp(code);
         }
+        Mark("instanceDefinitions");
         using var instanceDoc=Read(bsp.GetProperty("instances"));
         var instances=instanceDoc.RootElement;
         nint instanceData=Allocate(instances.GetArrayLength()*0x78);
+        instanceDefinition=instances.EnumerateArray().Select(i=>i.GetProperty("DefinitionIndex").GetInt32()).ToArray();
         Marshal.WriteInt32(bspTag+0x1c0,instances.GetArrayLength());Marshal.WriteInt32(bspTag+0x1c4,Compressed(instanceData));
         for(int i=0;i<instances.GetArrayLength();i++) {
             var instance=instances[i];nint p=instanceData+i*0x78;
@@ -152,14 +161,29 @@ internal sealed class NativeCollisionAssets
             image.Function<CreateGeometry>(0x21be14)(shape,0,descriptor,0,0,-1,authored.GetProperty("Scale").GetSingle(),0,center,extent);
             Marshal.WriteByte(shape+0x68,0);Marshal.WriteByte(shape+0x69,2);Marshal.WriteInt16(shape+0x6a,(short)i);
             image.Function<CreateMoppShape>(0x3f0ec0)(shape+0x70,shape,moppPointers[definition]);
-            Marshal.WriteIntPtr(shape+0x70,image.Base+0x794fa0);
-            Marshal.WriteInt32(p+0x60,1);Marshal.WriteInt32(p+0x64,Compressed(shape));
+            Marshal.WriteIntPtr(shape+0x70,image.Base+0x794fa0);            Marshal.WriteInt32(p+0x60,1);Marshal.WriteInt32(p+0x64,Compressed(shape));
         }
         // Native 141C91 initialization of the shared surface-shape cache.
         byte[] empty=Enumerable.Repeat((byte)255,0x3800).ToArray();
         Marshal.Copy(empty,0,image.Base+0x2d126b0,empty.Length);
         Marshal.WriteInt64(image.Base+0x2d2deb0,0);
         Marshal.WriteByte(image.Base+0x2d2deb8,1);
+        Mark("instances");
+    }
+    nint[] definitionGeometry=[];int[] instanceDefinition=[];
+    // Collision surface flags (two sided, invisible, climbable, breakable,
+    // invalid, conveyor, slip) for an environment shape key, decoded as 15DEB0
+    // does: type 1 structure surface = key&0x3FFFFFF; type 3 instance =
+    // key&0xFFFF, surface = (key>>16)&0x1FFF. Type 2 takes its surface from the
+    // collision agent, which is not observable here: null.
+    internal int? SurfaceFlags(uint key)
+    {
+        uint type=key>>29;nint geometry;long surface;
+        if(type==1){geometry=Geometry;surface=key&0x3FFFFFF;}
+        else if(type==3){long instance=key&0xFFFF;if(instance>=instanceDefinition.Length)return null;geometry=definitionGeometry[instanceDefinition[instance]];surface=(key>>16)&0x1FFF;}
+        else return null;
+        int count=Marshal.ReadInt32(geometry+5*12);if(surface>=count)return null;
+        return Marshal.ReadByte((nint)(arena+Marshal.ReadInt32(geometry+5*12+4)*4L+surface*12+10));
     }
     nint Allocate(int bytes) {
         used=(used+15)&~15;
@@ -167,31 +191,13 @@ internal sealed class NativeCollisionAssets
         nint p=arena+used; used+=bytes; return p;
     }
     int Compressed(nint address) => checked((int)((address-arena)/4));
-    nint ReadGeometry(JsonElement source) {
+    nint ReadGeometry(byte[][] blocks) {
         nint bsp=Allocate(0x60);
-        string[] fields=["Bsp3dNodes","Planes","Leaves","Bsp2dReferences","Bsp2dNodes","Surfaces","Edges","Vertices"];
-        int[] sizes=[8,16,8,4,16,12,12,16];
-        int Enum(JsonElement e,string f)=>e.GetProperty(f).GetProperty("value").GetInt32();
-        for(int block=0;block<fields.Length;block++) {
-            var rows=source.GetProperty(fields[block]); int count=rows.GetArrayLength();
-            nint data=Allocate(count*sizes[block]);
+        for(int block=0;block<blocks.Length;block++) {
+            var bytes=blocks[block];int count=bytes.Length/NativeCollisionResource.Strides[block];
+            nint data=Allocate(bytes.Length);
             Marshal.WriteInt32(bsp+block*12,count); Marshal.WriteInt32(bsp+block*12+4,count==0?0:Compressed(data));
-            int index=0;
-            foreach(var row in rows.EnumerateArray()) {
-                nint p=data+index++*sizes[block];
-                void S(int offset,string f)=>Marshal.WriteInt16(p+offset,unchecked((short)row.GetProperty(f).GetInt32()));
-                void F(int offset,JsonElement value)=>NativeImage.Float(p+offset,value.GetSingle());
-                switch(block) {
-                    case 0: Marshal.WriteInt64(p,unchecked((long)row.GetProperty("Value").GetUInt64())); break;
-                    case 1: { var v=row.GetProperty("Value"); F(0,v.GetProperty("I"));F(4,v.GetProperty("J"));F(8,v.GetProperty("K"));F(12,v.GetProperty("D"));break; }
-                    case 2: Marshal.WriteByte(p,(byte)Enum(row,"Flags"));Marshal.WriteByte(p+1,(byte)Enum(row,"Flags2"));S(2,"Bsp2dReferenceCount");Marshal.WriteInt32(p+4,unchecked((int)row.GetProperty("FirstBsp2dReference").GetUInt32()));break;
-                    case 3:S(0,"PlaneIndex");S(2,"Bsp2dNodeIndex");break;
-                    case 4:{var v=row.GetProperty("Plane");F(0,v.GetProperty("I"));F(4,v.GetProperty("J"));F(8,v.GetProperty("D"));S(12,"LeftChild");S(14,"RightChild");break;}
-                    case 5:S(0,"Plane");S(2,"FirstEdge");S(4,"MaterialIndex");S(6,"BreakableSurfaceSet");S(8,"BreakableSurfaceIndex");Marshal.WriteByte(p+10,(byte)Enum(row,"Flags"));Marshal.WriteByte(p+11,row.GetProperty("BestPlaneCalculationVertex").GetByte());break;
-                    case 6:{string[] names=["StartVertex","EndVertex","ForwardEdge","ReverseEdge","LeftSurface","RightSurface"];for(int j=0;j<6;j++)S(j*2,names[j]);break;}
-                    case 7:{var v=row.GetProperty("Point");F(0,v.GetProperty("X"));F(4,v.GetProperty("Y"));F(8,v.GetProperty("Z"));S(12,"FirstEdge");S(14,"Sink");break;}
-                }
-            }
+            Marshal.Copy(bytes,0,data,bytes.Length);
         }
         return bsp;
     }
@@ -202,14 +208,16 @@ internal sealed class NativeCollisionAssets
         return shape;
     }
     nint ReadMopp(JsonElement source) {
-        nint code=Allocate(0x40);
         var data=source.GetProperty("Data");
         byte[] bytes=data.EnumerateArray().Select(b=>b.GetByte()).ToArray();
+        var offset=source.GetProperty("Info").GetProperty("Offset");
+        return ReadMopp(new NativeCollisionResource.Mopp(new[]{"I","J","K","W"}.Select(axis=>offset.GetProperty(axis).GetSingle()).ToArray(),bytes));
+    }
+    nint ReadMopp(NativeCollisionResource.Mopp source) {
+        nint code=Allocate(0x40);byte[] bytes=source.Instructions;
         nint instructions=Allocate(bytes.Length);
         Marshal.Copy(bytes,0,instructions,bytes.Length);
-        var offset=source.GetProperty("Info").GetProperty("Offset");
-        string[] axes=["I","J","K","W"];
-        for(int i=0;i<4;i++)NativeImage.Float(code+0x10+i*4,offset.GetProperty(axes[i]).GetSingle());
+        for(int i=0;i<4;i++)NativeImage.Float(code+0x10+i*4,source.Offset[i]);
         Marshal.WriteIntPtr(code+0x20,instructions);
         Marshal.WriteInt32(code+0x28,bytes.Length);
         Marshal.WriteInt32(code+0x2c,unchecked((int)0x80000000)|bytes.Length);

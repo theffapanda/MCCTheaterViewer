@@ -1,0 +1,117 @@
+{
+  "schema": "halo3-missile-pod-effects-index/v1",
+  "maps": {
+    "04c19d6bee8c2554d91536e675ead507a56f0585100a3a94d3452f379de41673": {
+      "file": "missile-pod-fx-04c19d6bee8c/effects.json",
+      "map": "sidewinder"
+    },
+    "05a0187987a508d8a2e765adf05ff765d84c1e5f84728440280fffce03935eb5": {
+      "file": "missile-pod-fx-05a0187987a5/effects.json",
+      "map": "lockout"
+    },
+    "06a5828014dfc222e4e82cb2ec1eb3723164d3d681c040f62910f291e4686c14": {
+      "file": "missile-pod-fx-06a5828014df/effects.json",
+      "map": "shrine"
+    },
+    "0770273c58b6b4f9e58351b0cedac94418a58e67aa6da488c9008af97d1d55b3": {
+      "file": "missile-pod-fx-0770273c58b6/effects.json",
+      "map": "spacecamp"
+    },
+    "10702fb90541d77d32918e1860e3433c82f2ad11422b65155fb3e719fbbd3ab3": {
+      "file": "missile-pod-fx-10702fb90541/effects.json",
+      "map": "riverworld"
+    },
+    "11ac7cfa7271a6bac1ba70ddb0061e592a41ccd8719f22f10a33444ec15f0089": {
+      "file": "missile-pod-fx-11ac7cfa7271/effects.json",
+      "map": "ghosttown"
+    },
+    "13312094555a8d58d953d294d11cddf3d0a532f4c1b4dee3e907da422ef52fa6": {
+      "file": "missile-pod-fx-13312094555a/effects.json",
+      "map": "isolation"
+    },
+    "15e84b3cec1d66a1f774935dd38a7598b8e476f8b7221380fbdc714e4a044ac1": {
+      "file": "missile-pod-fx-15e84b3cec1d/effects.json",
+      "map": "snowbound"
+    },
+    "326de8512b08f441f795d21d00f450c3c08db99717915153d1a81c7b2c715a4c": {
+      "file": "missile-pod-fx-326de8512b08/effects.json",
+      "map": "armory"
+    },
+    "34b4b72ba9a776897767ef0498ec9fd2d161f84742ee792180e8ed29ea8d8930": {
+      "file": "missile-pod-fx-34b4b72ba9a7/effects.json",
+      "map": "040_voi"
+    },
+    "3c8d63be6996f51f77a43f0fe999947fcf4ad72309c8da470b6ca035a6959c86": {
+      "file": "missile-pod-fx-3c8d63be6996/effects.json",
+      "map": "fortress"
+    },
+    "43dacc344a6804d35e706bce3149e7ac4ef378518c041c440bb16dc0030cdbdf": {
+      "file": "missile-pod-fx-43dacc344a68/effects.json",
+      "map": "docks"
+    },
+    "52d5581a2b78fcb34f41c0f36b490164ce60fd493b776cbeee7453b8135506b5": {
+      "file": "missile-pod-fx-52d5581a2b78/effects.json",
+      "map": "deadlock"
+    },
+    "62264c265fe94b28ffb4d0db1771fa056571285c4823132e45b61180de8ef76a": {
+      "file": "missile-pod-fx-62264c265fe9/effects.json",
+      "map": "chillout"
+    },
+    "8750ea5a3a883523c4d8868f4671717ede31a58ee59d42c6c125776d77eafdab": {
+      "file": "missile-pod-fx-8750ea5a3a88/effects.json",
+      "map": "descent"
+    },
+    "8ca1ffe557defcd3cd30e8a5db951f5ee53ef655c05af9f2c4f19808fe697862": {
+      "file": "missile-pod-fx-8ca1ffe557de/effects.json",
+      "map": "zanzibar"
+    },
+    "92d261eba365fab4ecb8e226b86fecb60d76858d6c23a539bc597990fb9ed1a7": {
+      "file": "missile-pod-fx-92d261eba365/effects.json",
+      "map": "s3d_turf"
+    },
+    "94e85e24d042453d42dcd015c691d29603e12af6eb78ba5aab1d9c2128b6e8bd": {
+      "file": "missile-pod-fx-94e85e24d042/effects.json",
+      "map": "construct"
+    },
+    "aa4cbad74c7306cb9be09b4c280f33e913b2f28161470f76ac80dfe4a9de47bd": {
+      "file": "missile-pod-fx-aa4cbad74c73/effects.json",
+      "map": "s3d_waterfall"
+    },
+    "b986213a4c89df56b6f4b8db0e3936be0d656a16c61823aa52618a025c360224": {
+      "file": "missile-pod-fx-b986213a4c89/effects.json",
+      "map": "salvation"
+    },
+    "cf446dad65705482e80f190cdb7cfed48d204f863c0c74c4d70e2bce6145809a": {
+      "file": "missile-pod-fx-cf446dad6570/effects.json",
+      "map": "bunkerworld"
+    },
+    "d1b0a8394dfdec49208e2400547d6486a3e8d34c8c96b6c4dd6aea798538cf3f": {
+      "file": "missile-pod-fx-d1b0a8394dfd/effects.json",
+      "map": "warehouse"
+    },
+    "e4c85c58447aa6d9c85b97057fdff05e51320dde7c3ad394b6655a595b152ca2": {
+      "file": "missile-pod-fx-e4c85c58447a/effects.json",
+      "map": "s3d_edge"
+    },
+    "ec5a29b9427388e45ec6dbe6bd9239eb13c635342ebaacd991fd2320b06c80c6": {
+      "file": "missile-pod-fx-ec5a29b94273/effects.json",
+      "map": "cyberdyne"
+    },
+    "edaf64dbe716dd14972b3fd3bf3f3277881a18163b77cda16b830459f5d16504": {
+      "file": "missile-pod-fx-edaf64dbe716/effects.json",
+      "map": "guardian"
+    },
+    "ee9e38307f4011612a886c29ae84b657cdec46fbea20f73ec6bb0c4d3bef0c45": {
+      "file": "missile-pod-fx-ee9e38307f40/effects.json",
+      "map": "sandbox"
+    },
+    "f0e0932dbc73b2a2b904c20e6ba2f9a0ef7ab559272971d4860f79242baddc3a": {
+      "file": "missile-pod-fx-f0e0932dbc73/effects.json",
+      "map": "midship"
+    },
+    "fac4ef3dd62f4f6638dece29cb90efe2ebf5f5f41340e885f51d0c4fa0add2e1": {
+      "file": "missile-pod-fx-fac4ef3dd62f/effects.json",
+      "map": "chill"
+    }
+  }
+}

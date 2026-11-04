@@ -1,0 +1,168 @@
+{
+ "schema": "halo3-assault-arming-meter/v1",
+ "source": {
+  "definition": "ui\\chud\\scoreboard.chud_definition",
+  "group": "arming_meter",
+  "bitmap": "ui\\chud\\bitmaps\\arming_meter"
+ },
+ "groupState": {
+  "game state": 0,
+  "skin state": 0,
+  "sandbox state": 0,
+  "game team": 0,
+  "window state": 0,
+  "game engine state": 16,
+  "misc state": 0,
+  "hindsight state": 0,
+  "unit impulse state": 0,
+  "unit zoom state": 0,
+  "unit armed state": 0,
+  "unit misc state": 0,
+  "weapon impulse state": 0,
+  "weapon armed state": 0,
+  "weapon crosshair state": 0,
+  "weapon misc state": 0,
+  "hidden state": 0
+ },
+ "otherWidgetsInCollection": [
+  "oddball_posession",
+  "flag_posession",
+  "hill_posession",
+  "bomb_posession"
+ ],
+ "bitmap": {
+  "file": "hud-arming_meter-native.png",
+  "width": 374,
+  "height": 24,
+  "format": "a8r8g8b8",
+  "spriteSpacing": 4,
+  "sequences": []
+ },
+ "widgets": [
+  {
+   "artistName": "arming_meter_1st_person",
+   "state": [
+    {
+     "game state": 0,
+     "skin state": 0,
+     "sandbox state": 0,
+     "game team": 0,
+     "window state": 0,
+     "game engine state": 0,
+     "misc state": 0,
+     "hindsight state": 0,
+     "unit impulse state": 0,
+     "unit zoom state": 0,
+     "unit armed state": 0,
+     "unit misc state": 256,
+     "weapon impulse state": 0,
+     "weapon armed state": 0,
+     "weapon crosshair state": 0,
+     "weapon misc state": 0,
+     "hidden state": 0
+    }
+   ],
+   "placement": {
+    "anchor": "bottom center",
+    "anchorFlags": 0,
+    "origin": [
+     0,
+     1
+    ],
+    "offset": [
+     0,
+     16
+    ],
+    "scale": [
+     0,
+     0
+    ]
+   },
+   "render": {
+    "shader": "meter single-color",
+    "inputA": "arming meter frac",
+    "inputB": "one",
+    "colorOutputA": "arming meter",
+    "custom scalar A": 1.2,
+    "custom scalar B": 0.2,
+    "custom scalar C": 0.4,
+    "custom scalar D": 30,
+    "scalarOutputs": [
+     "external input A",
+     "external input B",
+     "custom scalar A",
+     "custom scalar B",
+     "custom scalar C",
+     "custom scalar D"
+    ]
+   },
+   "flags": 1024,
+   "sequence": 0
+  },
+  {
+   "artistName": "arming_meter_3rd_person",
+   "state": [
+    {
+     "game state": 0,
+     "skin state": 0,
+     "sandbox state": 0,
+     "game team": 0,
+     "window state": 0,
+     "game engine state": 0,
+     "misc state": 0,
+     "hindsight state": 0,
+     "unit impulse state": 0,
+     "unit zoom state": 0,
+     "unit armed state": 0,
+     "unit misc state": 512,
+     "weapon impulse state": 0,
+     "weapon armed state": 0,
+     "weapon crosshair state": 0,
+     "weapon misc state": 0,
+     "hidden state": 0
+    }
+   ],
+   "placement": {
+    "anchor": "bottom center",
+    "anchorFlags": 0,
+    "origin": [
+     0,
+     1
+    ],
+    "offset": [
+     0,
+     -7
+    ],
+    "scale": [
+     0,
+     0
+    ]
+   },
+   "render": {
+    "shader": "meter single-color",
+    "inputA": "arming meter frac",
+    "inputB": "one",
+    "colorOutputA": "arming meter",
+    "custom scalar A": 1.2,
+    "custom scalar B": 0.2,
+    "custom scalar C": 0.4,
+    "custom scalar D": 30,
+    "scalarOutputs": [
+     "external input A",
+     "external input B",
+     "custom scalar A",
+     "custom scalar B",
+     "custom scalar C",
+     "custom scalar D"
+    ]
+   },
+   "flags": 1024,
+   "sequence": 0
+  }
+ ],
+ "nativeInputs": {
+  "available": "HUD state +0xD6 (0x1aace1)",
+  "frac": "HUD state +0xD8 (0x1aad18; CHUD input 20 at 0x2cefe7)",
+  "color": "HUD state +0xDC (0x1aad78)"
+ }
+}

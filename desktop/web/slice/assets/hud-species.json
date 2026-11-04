@@ -1,0 +1,2309 @@
+{
+ "schema": "halo3-hud-species/v1",
+ "source": "H3EK ui\\chud\\globals (skins), ui\\chud\\spartan + elite.chud_definition (720p fullscreen widgets)",
+ "skins": {
+  "spartan": {
+   "type": "default",
+   "primaryBackground": [
+    3,
+    28,
+    56
+   ],
+   "secondaryBackground": [
+    36,
+    139,
+    255
+   ],
+   "highlight": [
+    93,
+    169,
+    255
+   ],
+   "flash": [
+    240,
+    37,
+    37
+   ],
+   "crosshairNormal": [
+    55,
+    149,
+    255
+   ],
+   "crosshairEnemy": [
+    246,
+    6,
+    6
+   ],
+   "crosshairFriendly": [
+    0,
+    255,
+    0
+   ]
+  },
+  "elite": {
+   "type": "dervish",
+   "primaryBackground": [
+    14,
+    98,
+    73
+   ],
+   "secondaryBackground": [
+    39,
+    203,
+    155
+   ],
+   "highlight": [
+    103,
+    255,
+    210
+   ],
+   "flash": [
+    215,
+    50,
+    81
+   ],
+   "crosshairNormal": [
+    103,
+    255,
+    210
+   ],
+   "crosshairEnemy": [
+    245,
+    6,
+    51
+   ],
+   "crosshairFriendly": [
+    14,
+    191,
+    0
+   ]
+  }
+ },
+ "widgets": {
+  "spartan/in_helmet_top/corners_720": {
+   "render": {
+    "shader": "really simple",
+    "externalInputs": [
+     "zero",
+     "zero"
+    ],
+    "customColors": [
+     [
+      255,
+      255,
+      255
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "secondary background",
+     "primary background",
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "spartan/in_helmet_top/center_720": {
+   "render": {
+    "shader": "simple",
+    "externalInputs": [
+     "zero",
+     "zero"
+    ],
+    "customColors": [
+     [
+      255,
+      255,
+      255
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "secondary background",
+     "primary background",
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "spartan/shield_meter/flahsy": {
+   "render": {
+    "shader": "meter",
+    "externalInputs": [
+     "shield amount",
+     "zero"
+    ],
+    "customColors": [
+     [
+      255,
+      17,
+      17
+     ],
+     [
+      3,
+      32,
+      55
+     ],
+     [
+      102,
+      188,
+      255
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     1,
+     0.1,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "flash animation",
+     "custom scalar A",
+     "custom scalar B",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "spartan/shield_meter/border": {
+   "render": {
+    "shader": "meter shield",
+    "externalInputs": [
+     "zero",
+     "shield recent damage"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      3,
+      32,
+      55
+     ],
+     [
+      102,
+      188,
+      255
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     2,
+     1,
+     0.7,
+     1
+    ],
+    "colorOutputs": [
+     "highlight",
+     "highlight",
+     "highlight",
+     "highlight",
+     "flash",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input B",
+     "custom scalar C",
+     "custom scalar B",
+     "flash animation",
+     "custom scalar D"
+    ]
+   }
+  },
+  "spartan/shield_meter/meter": {
+   "render": {
+    "shader": "meter shield",
+    "externalInputs": [
+     "shield amount",
+     "shield recent damage"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      3,
+      32,
+      55
+     ],
+     [
+      102,
+      188,
+      255
+     ],
+     [
+      255,
+      255,
+      255
+     ]
+    ],
+    "customScalars": [
+     2,
+     0.2,
+     0.7,
+     1
+    ],
+    "colorOutputs": [
+     "secondary background",
+     "custom color C",
+     "custom color D",
+     "custom color B",
+     "flash",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input B",
+     "custom scalar C",
+     "custom scalar B",
+     "flash animation",
+     "custom scalar D"
+    ]
+   }
+  },
+  "spartan/shield_meter/meter_sup2": {
+   "render": {
+    "shader": "meter shield",
+    "externalInputs": [
+     "shield amount 2",
+     "shield recent damage 2"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      3,
+      56,
+      3
+     ],
+     [
+      0,
+      255,
+      0
+     ],
+     [
+      255,
+      255,
+      255
+     ]
+    ],
+    "customScalars": [
+     2,
+     0,
+     0.7,
+     1
+    ],
+    "colorOutputs": [
+     "custom color C",
+     "custom color C",
+     "custom color D",
+     "custom color B",
+     "flash",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input B",
+     "custom scalar C",
+     "custom scalar B",
+     "flash animation",
+     "custom scalar D"
+    ]
+   }
+  },
+  "spartan/shield_meter/meter_sup3": {
+   "render": {
+    "shader": "meter shield",
+    "externalInputs": [
+     "shield amount 3",
+     "shield recent damage 3"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      57,
+      40,
+      3
+     ],
+     [
+      255,
+      174,
+      0
+     ],
+     [
+      255,
+      255,
+      255
+     ]
+    ],
+    "customScalars": [
+     2,
+     0,
+     0.7,
+     1
+    ],
+    "colorOutputs": [
+     "custom color C",
+     "custom color C",
+     "custom color D",
+     "custom color B",
+     "flash",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input B",
+     "custom scalar C",
+     "custom scalar B",
+     "flash animation",
+     "custom scalar D"
+    ]
+   }
+  },
+  "spartan/shield_meter/meter_sup4": {
+   "render": {
+    "shader": "meter shield",
+    "externalInputs": [
+     "shield amount 4",
+     "shield recent damage 4"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      49,
+      3,
+      55
+     ],
+     [
+      228,
+      0,
+      255
+     ],
+     [
+      255,
+      255,
+      255
+     ]
+    ],
+    "customScalars": [
+     2,
+     0,
+     0.7,
+     1
+    ],
+    "colorOutputs": [
+     "custom color C",
+     "custom color C",
+     "custom color D",
+     "custom color B",
+     "flash",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input B",
+     "custom scalar C",
+     "custom scalar B",
+     "flash animation",
+     "custom scalar D"
+    ]
+   }
+  },
+  "spartan/in_helmet_bottom/corners_720": {
+   "render": {
+    "shader": "really simple",
+    "externalInputs": [
+     "zero",
+     "zero"
+    ],
+    "customColors": [
+     [
+      255,
+      255,
+      255
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "secondary background",
+     "primary background",
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "spartan/in_helmet_bottom/middle_bar_720": {
+   "render": {
+    "shader": "really simple",
+    "externalInputs": [
+     "zero",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "secondary background",
+     "primary background",
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "spartan/frag_grenade/schematic": {
+   "render": {
+    "shader": "simple",
+    "externalInputs": [
+     "zero",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "spartan/frag_grenade/hilight": {
+   "render": {
+    "shader": "simple",
+    "externalInputs": [
+     "grenade selected",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "custom color A",
+     "custom color A",
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "spartan/plasma_grenade/schematic": {
+   "render": {
+    "shader": "simple",
+    "externalInputs": [
+     "zero",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "spartan/plasma_grenade/hilight": {
+   "render": {
+    "shader": "simple",
+    "externalInputs": [
+     "grenade selected",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "custom color A",
+     "custom color A",
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "spartan/brute_grenade/schematic": {
+   "render": {
+    "shader": "simple",
+    "externalInputs": [
+     "zero",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "spartan/brute_grenade/hilight": {
+   "render": {
+    "shader": "simple",
+    "externalInputs": [
+     "grenade selected",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "custom color A",
+     "custom color A",
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "spartan/firebomb_grenade/schematic": {
+   "render": {
+    "shader": "simple",
+    "externalInputs": [
+     "zero",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "spartan/firebomb_grenade/hilight": {
+   "render": {
+    "shader": "simple",
+    "externalInputs": [
+     "grenade selected",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "custom color A",
+     "custom color A",
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "elite/in_helmet/upper_corners_720": {
+   "sequence index": "0",
+   "widget scale": "0.6,-0.6",
+   "anchor flags": "0",
+   "anchor type": "parent",
+   "widget origin": "-2.743,0.128",
+   "origin offset": "0,75",
+   "bitmap": "ui\\chud\\bitmaps\\elite_corner,bitm",
+   "anchorPoint": [
+    640,
+    -86
+   ],
+   "mirrorHorizontal": true,
+   "mirrorVertical": false,
+   "collection": "in_helmet",
+   "collectionAnchor": {
+    "anchor": "top center",
+    "offset": [
+     0,
+     -86
+    ]
+   },
+   "render": {
+    "shader": "really simple",
+    "externalInputs": [
+     "zero",
+     "zero"
+    ],
+    "customColors": [
+     [
+      255,
+      255,
+      255
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "secondary background",
+     "primary background",
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "elite/in_helmet/lower_corners_720": {
+   "sequence index": "0",
+   "widget scale": "0.6,0.6",
+   "anchor flags": "0",
+   "anchor type": "bottom center",
+   "widget origin": "-2.8,0",
+   "origin offset": "0,0",
+   "bitmap": "ui\\chud\\bitmaps\\elite_corner,bitm",
+   "anchorPoint": [
+    640,
+    720
+   ],
+   "mirrorHorizontal": true,
+   "mirrorVertical": false,
+   "collection": "in_helmet",
+   "collectionAnchor": {
+    "anchor": "top center",
+    "offset": [
+     0,
+     -86
+    ]
+   },
+   "render": {
+    "shader": "really simple",
+    "externalInputs": [
+     "zero",
+     "zero"
+    ],
+    "customColors": [
+     [
+      255,
+      255,
+      255
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "secondary background",
+     "primary background",
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "elite/in_helmet/center_720": {
+   "sequence index": "0",
+   "widget scale": "0.6,0.5",
+   "anchor flags": "0",
+   "anchor type": "center",
+   "widget origin": "1,5.8",
+   "origin offset": "0,0",
+   "bitmap": "ui\\chud\\bitmaps\\elite_middle,bitm",
+   "anchorPoint": [
+    640,
+    360
+   ],
+   "mirrorHorizontal": true,
+   "mirrorVertical": true,
+   "collection": "in_helmet",
+   "collectionAnchor": {
+    "anchor": "top center",
+    "offset": [
+     0,
+     -86
+    ]
+   },
+   "render": {
+    "shader": "really simple",
+    "externalInputs": [
+     "zero",
+     "zero"
+    ],
+    "customColors": [
+     [
+      255,
+      255,
+      255
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "secondary background",
+     "primary background",
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "elite/shield_meter/flahsy": {
+   "sequence index": "0",
+   "widget scale": "1,0.7",
+   "anchor flags": "0",
+   "anchor type": "parent",
+   "widget origin": "1,-1",
+   "origin offset": "0,-28",
+   "bitmap": "ui\\chud\\bitmaps\\elite_shield_flash_bleed,bitm",
+   "anchorPoint": [
+    640,
+    -10
+   ],
+   "mirrorHorizontal": true,
+   "mirrorVertical": false,
+   "collection": "shield_meter",
+   "collectionAnchor": {
+    "anchor": "top center",
+    "offset": [
+     0,
+     -10
+    ]
+   },
+   "render": {
+    "shader": "meter",
+    "externalInputs": [
+     "shield amount",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     1,
+     0.1,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "custom color A",
+     "custom color A",
+     "crosshair enemy",
+     "crosshair enemy",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "flash animation",
+     "custom scalar A",
+     "custom scalar B",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "elite/shield_meter/border": {
+   "sequence index": "0",
+   "widget scale": "0.5,0.5",
+   "anchor flags": "0",
+   "anchor type": "parent",
+   "widget origin": "0,-1",
+   "origin offset": "0,0",
+   "bitmap": "ui\\chud\\bitmaps\\elite_shield_border,bitm",
+   "anchorPoint": [
+    640,
+    -10
+   ],
+   "mirrorHorizontal": false,
+   "mirrorVertical": false,
+   "collection": "shield_meter",
+   "collectionAnchor": {
+    "anchor": "top center",
+    "offset": [
+     0,
+     -10
+    ]
+   },
+   "render": {
+    "shader": "meter shield",
+    "externalInputs": [
+     "zero",
+     "shield recent damage"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      3,
+      32,
+      55
+     ],
+     [
+      102,
+      188,
+      255
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     2,
+     1,
+     0.7,
+     1
+    ],
+    "colorOutputs": [
+     "highlight",
+     "highlight",
+     "highlight",
+     "highlight",
+     "flash",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input B",
+     "custom scalar C",
+     "custom scalar B",
+     "flash animation",
+     "custom scalar D"
+    ]
+   }
+  },
+  "elite/shield_meter/meter": {
+   "sequence index": "0",
+   "widget scale": "0.5,0.5",
+   "anchor flags": "0",
+   "anchor type": "parent",
+   "widget origin": "0,-1",
+   "origin offset": "0,0",
+   "bitmap": "ui\\chud\\bitmaps\\elite_shield_meter,bitm",
+   "anchorPoint": [
+    640,
+    -10
+   ],
+   "mirrorHorizontal": false,
+   "mirrorVertical": false,
+   "collection": "shield_meter",
+   "collectionAnchor": {
+    "anchor": "top center",
+    "offset": [
+     0,
+     -10
+    ]
+   },
+   "render": {
+    "shader": "meter shield",
+    "externalInputs": [
+     "shield amount",
+     "shield recent damage"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      3,
+      32,
+      55
+     ],
+     [
+      11,
+      62,
+      105
+     ],
+     [
+      255,
+      255,
+      255
+     ]
+    ],
+    "customScalars": [
+     2,
+     0.2,
+     0.7,
+     1
+    ],
+    "colorOutputs": [
+     "secondary background",
+     "custom color C",
+     "custom color D",
+     "custom color B",
+     "flash",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input B",
+     "custom scalar C",
+     "custom scalar B",
+     "flash animation",
+     "custom scalar D"
+    ]
+   }
+  },
+  "elite/shield_meter/meter_sup2": {
+   "sequence index": "0",
+   "widget scale": "0.5,0.5",
+   "anchor flags": "0",
+   "anchor type": "parent",
+   "widget origin": "0,-1",
+   "origin offset": "0,0",
+   "bitmap": "ui\\chud\\bitmaps\\elite_shield_meter,bitm",
+   "anchorPoint": [
+    640,
+    -10
+   ],
+   "mirrorHorizontal": false,
+   "mirrorVertical": false,
+   "collection": "shield_meter",
+   "collectionAnchor": {
+    "anchor": "top center",
+    "offset": [
+     0,
+     -10
+    ]
+   },
+   "render": {
+    "shader": "meter shield",
+    "externalInputs": [
+     "shield amount 2",
+     "shield recent damage 2"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      14,
+      47,
+      1
+     ],
+     [
+      42,
+      255,
+      0
+     ],
+     [
+      255,
+      255,
+      255
+     ]
+    ],
+    "customScalars": [
+     2,
+     0,
+     0.7,
+     1
+    ],
+    "colorOutputs": [
+     "custom color C",
+     "custom color C",
+     "custom color D",
+     "custom color B",
+     "flash",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input B",
+     "custom scalar C",
+     "custom scalar B",
+     "flash animation",
+     "custom scalar D"
+    ]
+   }
+  },
+  "elite/shield_meter/meter_sup3": {
+   "sequence index": "0",
+   "widget scale": "0.5,0.5",
+   "anchor flags": "0",
+   "anchor type": "parent",
+   "widget origin": "0,-1",
+   "origin offset": "0,0",
+   "bitmap": "ui\\chud\\bitmaps\\elite_shield_meter,bitm",
+   "anchorPoint": [
+    640,
+    -10
+   ],
+   "mirrorHorizontal": false,
+   "mirrorVertical": false,
+   "collection": "shield_meter",
+   "collectionAnchor": {
+    "anchor": "top center",
+    "offset": [
+     0,
+     -10
+    ]
+   },
+   "render": {
+    "shader": "meter shield",
+    "externalInputs": [
+     "shield amount 3",
+     "shield recent damage 3"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      57,
+      40,
+      3
+     ],
+     [
+      255,
+      174,
+      0
+     ],
+     [
+      255,
+      255,
+      255
+     ]
+    ],
+    "customScalars": [
+     2,
+     0,
+     0.7,
+     1
+    ],
+    "colorOutputs": [
+     "custom color C",
+     "custom color C",
+     "custom color D",
+     "custom color B",
+     "flash",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input B",
+     "custom scalar C",
+     "custom scalar B",
+     "flash animation",
+     "custom scalar D"
+    ]
+   }
+  },
+  "elite/shield_meter/meter_sup4": {
+   "sequence index": "0",
+   "widget scale": "0.5,0.5",
+   "anchor flags": "0",
+   "anchor type": "parent",
+   "widget origin": "0,-1",
+   "origin offset": "0,0",
+   "bitmap": "ui\\chud\\bitmaps\\elite_shield_meter,bitm",
+   "anchorPoint": [
+    640,
+    -10
+   ],
+   "mirrorHorizontal": false,
+   "mirrorVertical": false,
+   "collection": "shield_meter",
+   "collectionAnchor": {
+    "anchor": "top center",
+    "offset": [
+     0,
+     -10
+    ]
+   },
+   "render": {
+    "shader": "meter shield",
+    "externalInputs": [
+     "shield amount 4",
+     "shield recent damage 4"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      49,
+      3,
+      55
+     ],
+     [
+      228,
+      0,
+      255
+     ],
+     [
+      255,
+      255,
+      255
+     ]
+    ],
+    "customScalars": [
+     2,
+     0,
+     0.7,
+     1
+    ],
+    "colorOutputs": [
+     "custom color C",
+     "custom color C",
+     "custom color D",
+     "custom color B",
+     "flash",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input B",
+     "custom scalar C",
+     "custom scalar B",
+     "flash animation",
+     "custom scalar D"
+    ]
+   }
+  },
+  "elite/frag_grenade/schematic": {
+   "sequence index": "0",
+   "widget scale": "0.5,0.5",
+   "anchor flags": "0",
+   "anchor type": "parent",
+   "widget origin": "-1,-1",
+   "origin offset": "35,9",
+   "bitmap": "ui\\chud\\bitmaps\\grenade_scematics,bitm",
+   "anchorPoint": null,
+   "mirrorHorizontal": false,
+   "mirrorVertical": false,
+   "collection": "frag_grenade",
+   "collectionAnchor": {
+    "anchor": "gren. human",
+    "offset": [
+     -12,
+     -8
+    ]
+   },
+   "render": {
+    "shader": "simple",
+    "externalInputs": [
+     "zero",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "elite/frag_grenade/hilight": {
+   "sequence index": "5",
+   "widget scale": "0.55,0.575",
+   "anchor flags": "0",
+   "anchor type": "parent",
+   "widget origin": "-1,-1",
+   "origin offset": "6,1",
+   "bitmap": "ui\\chud\\bitmaps\\grenade_scematics,bitm",
+   "anchorPoint": null,
+   "mirrorHorizontal": false,
+   "mirrorVertical": false,
+   "collection": "frag_grenade",
+   "collectionAnchor": {
+    "anchor": "gren. human",
+    "offset": [
+     -12,
+     -8
+    ]
+   },
+   "render": {
+    "shader": "simple",
+    "externalInputs": [
+     "grenade selected",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "custom color A",
+     "custom color A",
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "elite/plasma_grenade/schematic": {
+   "sequence index": "1",
+   "widget scale": "0.5,0.5",
+   "anchor flags": "0",
+   "anchor type": "parent",
+   "widget origin": "-1,-1",
+   "origin offset": "28,6",
+   "bitmap": "ui\\chud\\bitmaps\\grenade_scematics,bitm",
+   "anchorPoint": null,
+   "mirrorHorizontal": false,
+   "mirrorVertical": false,
+   "collection": "plasma_grenade",
+   "collectionAnchor": {
+    "anchor": "gren. plasma",
+    "offset": [
+     -12,
+     -8
+    ]
+   },
+   "render": {
+    "shader": "simple",
+    "externalInputs": [
+     "zero",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "elite/plasma_grenade/hilight": {
+   "sequence index": "5",
+   "widget scale": "0.55,0.575",
+   "anchor flags": "0",
+   "anchor type": "parent",
+   "widget origin": "-1,-1",
+   "origin offset": "6,1",
+   "bitmap": "ui\\chud\\bitmaps\\grenade_scematics,bitm",
+   "anchorPoint": null,
+   "mirrorHorizontal": false,
+   "mirrorVertical": false,
+   "collection": "plasma_grenade",
+   "collectionAnchor": {
+    "anchor": "gren. plasma",
+    "offset": [
+     -12,
+     -8
+    ]
+   },
+   "render": {
+    "shader": "simple",
+    "externalInputs": [
+     "grenade selected",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "custom color A",
+     "custom color A",
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "elite/brute_grenade/schematic": {
+   "sequence index": "2",
+   "widget scale": "0.5,0.5",
+   "anchor flags": "0",
+   "anchor type": "parent",
+   "widget origin": "-1,-1",
+   "origin offset": "29,8",
+   "bitmap": "ui\\chud\\bitmaps\\grenade_scematics,bitm",
+   "anchorPoint": null,
+   "mirrorHorizontal": false,
+   "mirrorVertical": false,
+   "collection": "brute_grenade",
+   "collectionAnchor": {
+    "anchor": "gren. brute",
+    "offset": [
+     -12,
+     -8
+    ]
+   },
+   "render": {
+    "shader": "simple",
+    "externalInputs": [
+     "zero",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "elite/brute_grenade/hilight": {
+   "sequence index": "5",
+   "widget scale": "0.55,0.575",
+   "anchor flags": "0",
+   "anchor type": "parent",
+   "widget origin": "-1,-1",
+   "origin offset": "6,1",
+   "bitmap": "ui\\chud\\bitmaps\\grenade_scematics,bitm",
+   "anchorPoint": null,
+   "mirrorHorizontal": false,
+   "mirrorVertical": false,
+   "collection": "brute_grenade",
+   "collectionAnchor": {
+    "anchor": "gren. brute",
+    "offset": [
+     -12,
+     -8
+    ]
+   },
+   "render": {
+    "shader": "simple",
+    "externalInputs": [
+     "grenade selected",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "custom color A",
+     "custom color A",
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "elite/firebomb_grenade/schematic": {
+   "sequence index": "3",
+   "widget scale": "0.5,0.5",
+   "anchor flags": "0",
+   "anchor type": "parent",
+   "widget origin": "-1,-1",
+   "origin offset": "35,9",
+   "bitmap": "ui\\chud\\bitmaps\\grenade_scematics,bitm",
+   "anchorPoint": null,
+   "mirrorHorizontal": false,
+   "mirrorVertical": false,
+   "collection": "firebomb_grenade",
+   "collectionAnchor": {
+    "anchor": "gren. fire",
+    "offset": [
+     -12,
+     -8
+    ]
+   },
+   "render": {
+    "shader": "simple",
+    "externalInputs": [
+     "zero",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  },
+  "elite/firebomb_grenade/hilight": {
+   "sequence index": "5",
+   "widget scale": "0.55,0.575",
+   "anchor flags": "0",
+   "anchor type": "parent",
+   "widget origin": "-1,-1",
+   "origin offset": "6,1",
+   "bitmap": "ui\\chud\\bitmaps\\grenade_scematics,bitm",
+   "anchorPoint": null,
+   "mirrorHorizontal": false,
+   "mirrorVertical": false,
+   "collection": "firebomb_grenade",
+   "collectionAnchor": {
+    "anchor": "gren. fire",
+    "offset": [
+     -12,
+     -8
+    ]
+   },
+   "render": {
+    "shader": "simple",
+    "externalInputs": [
+     "grenade selected",
+     "zero"
+    ],
+    "customColors": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "customScalars": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "colorOutputs": [
+     "custom color A",
+     "custom color A",
+     "highlight",
+     "custom color A",
+     "custom color A",
+     "custom color A"
+    ],
+    "scalarOutputs": [
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A",
+     "external input A"
+    ]
+   }
+  }
+ },
+ "bitmaps": {
+  "elite_corner": {
+   "tag": "ui\\chud\\bitmaps\\elite_corner",
+   "width": 768,
+   "height": 512,
+   "native": "hud-elite_corner-native.png",
+   "sha256": "2dc4d39fc8914b2fd2ab06b1af164f89784101eda1e4c5e5b7b5a0cc9f102b0f"
+  },
+  "elite_middle": {
+   "tag": "ui\\chud\\bitmaps\\elite_middle",
+   "width": 768,
+   "height": 256,
+   "native": "hud-elite_middle-native.png",
+   "sha256": "d87d32de2d3ba69397da8545c321d30035d0f2e79cc9cbc33cfdc41381fd9948"
+  },
+  "elite_shield_flash_bleed": {
+   "tag": "ui\\chud\\bitmaps\\elite_shield_flash_bleed",
+   "width": 384,
+   "height": 128,
+   "native": "hud-elite_shield_flash_bleed-native.png",
+   "sha256": "d214c58ccaae15fc899d3933d6a740dbf918b740d09c8200eba20fca941fdbf0"
+  },
+  "elite_shield_border": {
+   "tag": "ui\\chud\\bitmaps\\elite_shield_border",
+   "width": 640,
+   "height": 88,
+   "native": "hud-elite_shield_border-native.png",
+   "sha256": "4b5c2e58242ce7047f303e19b4efd3e5af4f32b1f8fe3dd85a812bbf1c91ecc8"
+  },
+  "elite_shield_meter": {
+   "tag": "ui\\chud\\bitmaps\\elite_shield_meter",
+   "width": 640,
+   "height": 88,
+   "native": "hud-elite_shield_meter-native.png",
+   "sha256": "16c47e71e5002365349c0cc00ad363f5319cf0d4ba61619a028335f4565df689"
+  }
+ }
+}

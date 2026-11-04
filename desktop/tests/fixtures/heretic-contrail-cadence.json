@@ -1,0 +1,343 @@
+{
+  "schema": "heretic-br-native-contrail-emission/v1",
+  "sourceMapHash": "f0e0932dbc73b2a2b904c20e6ba2f9a0ef7ab559272971d4860f79242baddc3a",
+  "engineSha256": "b209d8454b12dc77e54ccd2c9924ec8d44b8619d21cf98e36ffaf601e67efb63",
+  "filmSha256": "d1a48f81d1645349e85541db7ecb92f428ee82c8187fd193ec3f3dc7b0ca2a7a",
+  "playerSlot": 5,
+  "weaponTag": 2043,
+  "projectileTag": 2112,
+  "effectTag": 2113,
+  "contrailTag": 2114,
+  "captureIndices": {
+    "capture-80-images": {
+      "ticks": 360,
+      "frames": 356,
+      "engineSha256": "b209d8454b12dc77e54ccd2c9924ec8d44b8619d21cf98e36ffaf601e67efb63",
+      "filmSha256": "d1a48f81d1645349e85541db7ecb92f428ee82c8187fd193ec3f3dc7b0ca2a7a"
+    },
+    "capture-380-dynamic": {
+      "ticks": 600,
+      "frames": 600,
+      "engineSha256": "b209d8454b12dc77e54ccd2c9924ec8d44b8619d21cf98e36ffaf601e67efb63",
+      "filmSha256": "d1a48f81d1645349e85541db7ecb92f428ee82c8187fd193ec3f3dc7b0ca2a7a"
+    }
+  },
+  "scope": "Native allocation/emission cadence only. Does not certify GPU profile values, rendered pixels, camera alignment or complete MCC-client parity.",
+  "rounds": [
+    {
+      "tick": 87,
+      "systemDatum": 4016242688,
+      "barrelCounter": 1,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 91,
+      "systemDatum": 4016308225,
+      "barrelCounter": 2,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 95,
+      "systemDatum": 4016373762,
+      "barrelCounter": 0,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 114,
+      "systemDatum": 4016439296,
+      "barrelCounter": 1,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 118,
+      "systemDatum": 4016504833,
+      "barrelCounter": 2,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 122,
+      "systemDatum": 4016570370,
+      "barrelCounter": 0,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 142,
+      "systemDatum": 4016635904,
+      "barrelCounter": 1,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 146,
+      "systemDatum": 4016701441,
+      "barrelCounter": 2,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 150,
+      "systemDatum": 4016766978,
+      "barrelCounter": 0,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 170,
+      "systemDatum": 4017029120,
+      "barrelCounter": 1,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 174,
+      "systemDatum": 4017094657,
+      "barrelCounter": 2,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 178,
+      "systemDatum": 4017160194,
+      "barrelCounter": 0,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 280,
+      "systemDatum": 4018667526,
+      "barrelCounter": 1,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 284,
+      "systemDatum": 4018798600,
+      "barrelCounter": 2,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 288,
+      "systemDatum": 4018864137,
+      "barrelCounter": 0,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 307,
+      "systemDatum": 4019060742,
+      "barrelCounter": 1,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 311,
+      "systemDatum": 4019191816,
+      "barrelCounter": 2,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 315,
+      "systemDatum": 4019257353,
+      "barrelCounter": 0,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 335,
+      "systemDatum": 4019519495,
+      "barrelCounter": 1,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 339,
+      "systemDatum": 4019650568,
+      "barrelCounter": 2,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 343,
+      "systemDatum": 4019781642,
+      "barrelCounter": 0,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 363,
+      "systemDatum": 4020043779,
+      "barrelCounter": 1,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 367,
+      "systemDatum": 4020240392,
+      "barrelCounter": 2,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 371,
+      "systemDatum": 4020305921,
+      "barrelCounter": 0,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 391,
+      "systemDatum": 4020371456,
+      "barrelCounter": 1,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 395,
+      "systemDatum": 4020436993,
+      "barrelCounter": 2,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 399,
+      "systemDatum": 4020502530,
+      "barrelCounter": 0,
+      "gpuProfileCount": 6,
+      "capture": "capture-80-images"
+    },
+    {
+      "tick": 530,
+      "systemDatum": 4021944322,
+      "barrelCounter": 1,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    },
+    {
+      "tick": 534,
+      "systemDatum": 4022009859,
+      "barrelCounter": 2,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    },
+    {
+      "tick": 538,
+      "systemDatum": 4022075396,
+      "barrelCounter": 0,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    },
+    {
+      "tick": 557,
+      "systemDatum": 4022403076,
+      "barrelCounter": 1,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    },
+    {
+      "tick": 561,
+      "systemDatum": 4022534149,
+      "barrelCounter": 2,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    },
+    {
+      "tick": 565,
+      "systemDatum": 4022665223,
+      "barrelCounter": 0,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    },
+    {
+      "tick": 867,
+      "systemDatum": 4024500229,
+      "barrelCounter": 1,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    },
+    {
+      "tick": 871,
+      "systemDatum": 4024696840,
+      "barrelCounter": 2,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    },
+    {
+      "tick": 875,
+      "systemDatum": 4024827906,
+      "barrelCounter": 0,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    },
+    {
+      "tick": 895,
+      "systemDatum": 4025090050,
+      "barrelCounter": 1,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    },
+    {
+      "tick": 899,
+      "systemDatum": 4025221125,
+      "barrelCounter": 2,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    },
+    {
+      "tick": 903,
+      "systemDatum": 4025286660,
+      "barrelCounter": 0,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    },
+    {
+      "tick": 923,
+      "systemDatum": 4025679876,
+      "barrelCounter": 1,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    },
+    {
+      "tick": 927,
+      "systemDatum": 4025745409,
+      "barrelCounter": 2,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    },
+    {
+      "tick": 931,
+      "systemDatum": 4025942018,
+      "barrelCounter": 0,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    },
+    {
+      "tick": 951,
+      "systemDatum": 4026269698,
+      "barrelCounter": 1,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    },
+    {
+      "tick": 955,
+      "systemDatum": 4026400771,
+      "barrelCounter": 2,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    },
+    {
+      "tick": 959,
+      "systemDatum": 4026531846,
+      "barrelCounter": 0,
+      "gpuProfileCount": 6,
+      "capture": "capture-380-dynamic"
+    }
+  ]
+}

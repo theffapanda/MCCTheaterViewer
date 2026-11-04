@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net9.0-windows</TargetFramework><UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><EnableDefaultItems>false</EnableDefaultItems>
+    <AssemblyName>MCCSceneExtractor</AssemblyName><RuntimeIdentifier>win-x64</RuntimeIdentifier><DebugType>none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" /><Compile Include="DecoratorAssets.cs" /><Compile Include="SurfaceTexturePrototype.cs" />
+    <Compile Include="ShieldImpactAssets.cs" />
+    <Compile Include="TexturePreparation.cs" />
+    <Compile Include="RuntimeBitmaps.cs" />
+    <Compile Include="BakedLighting.cs" />
+    <Compile Include="MaterialLighting.cs" /><Compile Include="TerrainMaterials.cs" />
+    <Compile Include="CameraEffects.cs" />
+    <Compile Include="AtmosphereData.cs" />
+    <Compile Include="LightingSpatial.cs" /><Compile Include="NativeLightingAssets.cs" />
+    <Compile Include="ObjectMaterialCatalog.cs" />
+    <Compile Include="CookTorranceAssets.cs" />
+    <Compile Include="SkyAssets.cs" />
+    <Compile Include="ReflectionAudit.cs" />
+    <Compile Include="ReflectionAssets.cs" />
+    <Compile Include="ScenarioObjects.cs" />
+    <Compile Include="MapEffects.cs" />
+    <Compile Include="EquipmentAssets.cs" />
+    <Compile Include="AcousticsAssets.cs" />
+    <Compile Include="EffectSoundAssets.cs" />
+    <Compile Include="DeviceAssets.cs" />
+    <Compile Include="WeaponStateAssets.cs" /><Compile Include="WeaponFireAssets.cs" /><Compile Include="NativeFilmDefinitionAssets.cs" />
+    <Compile Include="MachineAssets.cs" /><Compile Include="VehicleAnimationAssets.cs" /><Compile Include="ChudShieldAssets.cs" /><Compile Include="ChudEquipmentAssets.cs" /><Compile Include="ViewfinderAssets.cs" /><Compile Include="MultiplayerPaletteAssets.cs" />
+    <Compile Include="EquipmentParticleDescriptors.cs" />
+    <Compile Include="SceneReuse.cs" />
+    <ProjectReference Include="vendor/Reclaimer-36224d7a4581f2a1f255099bf706aa56be9f6e21/Reclaimer.Blam/Reclaimer.Blam.csproj" />
+  </ItemGroup>
+<ItemGroup><Reference Include="TagTool"><HintPath>../audio/vendor/tagtool-bin/TagTool.dll</HintPath></Reference><Reference Include="Newtonsoft.Json"><HintPath>../audio/vendor/tagtool-bin/Tools/Newtonsoft.Json.dll</HintPath></Reference><None Include="../audio/map-reader/fmod.dll" Link="fmod.dll" CopyToOutputDirectory="PreserveNewest"/></ItemGroup>
+</Project>
+
+
+
+

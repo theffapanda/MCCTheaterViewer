@@ -12,6 +12,8 @@
   <ItemGroup>
     <Compile Include="../WindowPlacement.cs" Link="WindowPlacement.cs" />
     <Compile Include="../MapMetadata.cs" Link="MapMetadata.cs" />
+    <Compile Include="../FilmMetadata.cs" Link="FilmMetadata.cs" />
+    <Compile Include="../MccEmblems.cs" Link="MccEmblems.cs" />
     <Compile Include="../EmbeddedAssets.cs" Link="EmbeddedAssets.cs" />
     <Compile Include="../LocalScenes.cs" Link="LocalScenes.cs" />
     <Compile Include="../SharedRuntime.cs" Link="SharedRuntime.cs" />
@@ -33,7 +35,7 @@
   </ItemGroup>
   <Target Name="BuildAssetIndex" BeforeTargets="AssignTargetPaths" DependsOnTargets="PrepareForBuild">
     <PropertyGroup>
-      <AssetSnapshotDirectory>$(IntermediateOutputPath)asset-snapshots/$([System.Guid]::NewGuid().ToString('N'))/</AssetSnapshotDirectory>
+      <AssetSnapshotDirectory Condition="'$(AssetSnapshotDirectory)' == ''">$(IntermediateOutputPath)asset-snapshots/$([System.Guid]::NewGuid().ToString('N'))/</AssetSnapshotDirectory>
       <AssetSnapshotArchive>$(AssetSnapshotDirectory)assets.zip</AssetSnapshotArchive>
       <AssetSnapshotIndex>$(AssetSnapshotDirectory)asset-index.json</AssetSnapshotIndex>
     </PropertyGroup>

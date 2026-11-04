@@ -77,7 +77,21 @@ internal static class CacheStorage
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
     }
-    private static bool SafeTree(string root, string directory) => IsOwned(root, directory) && Files(directory).All(file => IsOwned(root, file)) && Directories(directory).All(child => SafeTree(root, child));
+    private static bool SafeTree(string root, string directory) => IsOwned(root, directory) && Walk(directory, _ => { }, strict: true);
+    // Top-down walk of a directory already checked with IsOwned. Each entry's
+    // attributes and length come from its parent's enumeration, so descendants
+    // are never re-read per ancestor. Reparse points are skipped, or fail the
+    // walk when strict, and are never followed.
+    private static bool Walk(string directory, Action<FileInfo> visit, bool strict)
+    {
+        foreach (var entry in new DirectoryInfo(IOPath(directory)).EnumerateFileSystemInfos())
+        {
+            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) { if (strict) return false; continue; }
+            if (entry is DirectoryInfo child) { if (!Walk(child.FullName, visit, strict)) return false; }
+            else visit((FileInfo)entry);
+        }
+        return true;
+    }
     private static void RemoveContents(string directory)
     {
         foreach (var child in Directories(directory)) { RemoveContents(child); Directory.Delete(IOPath(child)); }
@@ -88,27 +102,25 @@ internal static class CacheStorage
         directory = CanonicalPath(directory);
         var physical = IOPath(directory);
         if (!Directory.Exists(physical) || (File.GetAttributes(physical) & FileAttributes.ReparsePoint) != 0 || (!string.Equals(CanonicalPath(root), directory, StringComparison.OrdinalIgnoreCase) && !IsOwned(root, directory))) return 0;
-        return Files(directory).Where(file => IsOwned(root, file)).Sum(file => new FileInfo(IOPath(file)).Length) + Directories(directory).Sum(child => Bytes(root, child));
+        long total = 0;
+        Walk(directory, file => total += file.Length, strict: false);
+        return total;
     }
     public static long UniqueBytes(string root)
     {
-        var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        long Visit(string directory)
-        {
-            directory=CanonicalPath(directory);
-            if(!Directory.Exists(IOPath(directory))||(File.GetAttributes(IOPath(directory))&FileAttributes.ReparsePoint)!=0)return 0;
-            long total=0;
-            foreach(var file in Files(directory).Where(file=>IsOwned(root,file)))
-            {
-                var identity=file;
-                try { using var stream=new FileStream(IOPath(file),FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
-                    if(GetFileInformationByHandle(stream.SafeFileHandle,out var info) && (info.FileIndexHigh!=0||info.FileIndexLow!=0)) identity=$"{info.VolumeSerialNumber:x8}:{info.FileIndexHigh:x8}:{info.FileIndexLow:x8}";
-                } catch(IOException){}catch(UnauthorizedAccessException){}
-                try { if(seen.Add(identity))total+=new FileInfo(IOPath(file)).Length; } catch(IOException){}catch(UnauthorizedAccessException){}
-            }
-            return total+Directories(directory).Where(child=>IsOwned(root,child)).Sum(Visit);
-        }
-        return Visit(CanonicalPath(root));
+        root = CanonicalPath(root);
+        var physical = IOPath(root);
+        if (!Directory.Exists(physical) || (File.GetAttributes(physical) & FileAttributes.ReparsePoint) != 0) return 0;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long total = 0;
+        Walk(root, file => {
+            var identity = file.FullName;
+            try { using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                if (GetFileInformationByHandle(stream.SafeFileHandle, out var info) && (info.FileIndexHigh != 0 || info.FileIndexLow != 0)) identity = $"{info.VolumeSerialNumber:x8}:{info.FileIndexHigh:x8}:{info.FileIndexLow:x8}";
+            } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            if (seen.Add(identity)) total += file.Length;
+        }, strict: false);
+        return total;
     }
     [StructLayout(LayoutKind.Sequential)] private struct FileInformation
     {
