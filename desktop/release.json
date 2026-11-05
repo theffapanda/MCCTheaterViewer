@@ -7,6 +7,9 @@
   "repositoryFiles": [
     ".gitattributes", ".gitignore", "README.md", "SHA256SUMS.txt",
     "docs/DEVELOPMENT.md", "docs/RELEASE.md", "desktop/release.json",
+    "docs/images/recording-library.png", "docs/images/tactical-view.png",
+    "docs/images/orbit-view.png", "docs/images/movement-heatmap.png",
+    "docs/images/first-person-pov.gif", "docs/images/stats.png",
     "desktop/App.cs", "desktop/CacheStorage.cs", "desktop/EmbeddedAssets.cs",
     "desktop/FilmMetadata.cs", "desktop/LocalBitmaps.cs", "desktop/LocalScenes.cs",
     "desktop/MapMetadata.cs", "desktop/MccEmblems.cs", "desktop/NativePhysicsBridge.cs",

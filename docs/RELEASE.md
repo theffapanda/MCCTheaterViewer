@@ -2,13 +2,13 @@
 
 | Location | Contents |
 |---|---|
-| Source repository | Desktop host, runtime JavaScript/CSS/HTML, supported build scripts, required DLLs/licenses, asset archive/manifest and these two guides |
+| Source repository | Desktop host, runtime JavaScript/CSS/HTML, supported build scripts, required DLLs/licenses, asset archive/manifest, documentation and README images |
 | GitHub Release downloads | `MCCTheaterViewer.Beta.exe` and `SHA256SUMS.txt` only |
 | Local development workspace | Tests/fixtures, diagnostics, asset builders, native helper source, captures, reports, historical notes and extracted runtime assets |
 
 `desktop/release.json` defines the source allowlist and the separate release download list. `.gitignore` keeps local development files out of new commits. Files already tracked must also be removed from the index; ignoring them alone does not prevent upload.
 
-The source repository uses Git LFS only for `desktop/generated/assets.zip`. The EXE is a release download, not a source-repository file. Loose JSON, images and audio are kept locally because the build already obtains these resources from the archive. Do not remove resources from the archive merely because their names contain `reference`, `coverage` or `diagnostic`: several are active runtime dependencies.
+The source repository uses Git LFS only for `desktop/generated/assets.zip`. The EXE is a release download, not a source-repository file. Loose runtime JSON, images and audio are kept locally because the build already obtains these resources from the archive. README images in `docs/images/` are included explicitly in the source allowlist. Do not remove resources from the archive merely because their names contain `reference`, `coverage` or `diagnostic`: several are active runtime dependencies.
 
 Before committing source changes:
 

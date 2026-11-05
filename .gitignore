@@ -8,6 +8,10 @@
 /docs/*
 !/docs/DEVELOPMENT.md
 !/docs/RELEASE.md
+!/docs/images/
+/docs/images/*
+!/docs/images/*.png
+!/docs/images/*.gif
 !/desktop/
 /desktop/*
 !/desktop/*.cs
