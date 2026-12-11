@@ -4,8 +4,8 @@
   "physicalAssetCount": 8355,
   "mapCount": 27,
   "extractedBytes": 1505586405,
-  "archiveBytes": 984853426,
-  "archiveSha256": "67159b5076c2d86647052aaf0be11f7fba14fcebb1a5ed886c4d36491df65de0",
+  "archiveBytes": 984855116,
+  "archiveSha256": "5eb72dbed032acd07c227d7e4f6f5eb102913d7e3b86553b91c6f84bcdbf1005",
   "uniqueExtractedBytes": 1361930063,
   "localBitmapCount": 2324,
   "files": [
@@ -65447,8 +65447,8 @@
     },
     {
       "name": "slice/player-capsule.js",
-      "bytes": 3123,
-      "sha256": "780d9e246a51aa4a67fbcb6d5ed874d5db763f6545c06a32e46b1464745bad4d",
+      "bytes": 3615,
+      "sha256": "dcf5ab6f8f631605df36e287fe818018c7fc5ef8cb2c86794621980ca948efba",
       "archivePath": "slice/player-capsule.js"
     },
     {
