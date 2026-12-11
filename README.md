@@ -38,7 +38,13 @@ The player presence heatmap highlights where players spent time. Filter by playe
 
 Switch to **First Person**, start playback and click players in the roster to jump between their POVs as the match runs.
 
-![Live first-person playback switching from Synapse X to The FFA Panda to BrainbiterGB through the player roster](docs/images/first-person-pov.gif)
+![Live first-person playback on Ghost Town switching from AuciiX to Rory the gr8 to Jflare02 through the player roster](docs/images/first-person-pov.gif)
+
+### Watch every player at once with Multi-view
+
+Choose **Multi-view** to show every player's first-person view in one grid while the match plays. Each tile has the player's own HUD, and team colours frame the tiles. Click a tile or press its number to focus that player, and press Esc to return to the grid.
+
+![Multi-view grid on Ghost Town showing all eight players' first-person views with their HUDs during playback](docs/images/multi-view.gif)
 
 ### Explore the Stats tab
 
