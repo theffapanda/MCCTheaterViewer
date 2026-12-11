@@ -11,6 +11,7 @@ import {NativeDualBody,dualHands} from './native-dual-wield.js';
 import {nativeDirectionalGridRequest} from './native-directional-grid.js';
 import {nativeQuaternionMix,nativeOverlayQuaternion} from './native-quaternion-mix.js';
 import {nativeLocomotionAt,nativeLocomotionClipSet,nativeLocomotionPose} from './native-locomotion.js';
+import {nativePingOverlay} from './native-ping-flinch.js';
 // Unit state-change transition time: H3EK 140AACA70 stores 8/30 s (14120E068) in the
 // state record (+0x6C) whenever mode/state/class/type change (mask at 140AAD03B..D06B).
 // The consumer captures the current node pose and blends linearly from it, starting one
@@ -23,9 +24,20 @@ export const NATIVE_STATE_CHANGE_SECONDS=Math.fround(8/30);
 const FP_BLEND_NONE=new Set(['fire_1','fire_2','ready','overheated','misfire_1','misfire_2','ready_overheated','reload_exit']);
 const FP_BLEND_HALF=new Set(['melee','reload_empty','reload_full','reload_enter','melee_1sthit','melee_strike_1','melee_strike_2','melee_strike_3','melee_strike_4']);
 const FP_TICK=1/60;
-export function firstPersonLabel(clip){return String(clip||'').replace(/^first_person /,'').replace(/\.JM.$/,'').replace(/ var\d+$/,'');}
-export function nativeFirstPersonBlendSeconds(label){return FP_BLEND_NONE.has(label)?0:FP_BLEND_HALF.has(label)?Math.fround(NATIVE_STATE_CHANGE_SECONDS*.5):NATIVE_STATE_CHANGE_SECONDS;}
-export function nativeFirstPersonBlendWeight(label,age){const T=nativeFirstPersonBlendSeconds(label);return T>0?Math.min(1,(age+FP_TICK)/T):1;}
+function firstPersonLabel(clip){return String(clip||'').replace(/^first_person /,'').replace(/\.JM.$/,'').replace(/ var\d+$/,'');}
+// Measured on halo3.dll's camera through the clips' camera_control track (final camera against the base
+// first-person camera, full recording of film 6eef7f40, recording player): with a = ticks since the tick the
+// action starts in the engine, the new clip's weight is smoothstep((a + 1) / N) for a >= 1, against a frozen
+// snapshot of the pose shown on the start tick (a = 0 still shows the previous state, see preview.js).
+//  N = 16 (8/30 s) into put_away: sniper melee -> put-away 10830, weights 0.043, 0.093, 0.156, 0.232, 0.316,
+//   0.407, 0.5, 0.593, 0.684, 0.768, 0.844 on 10831..10841; sword lunge -> put-away 8971 the same on 8972..8978.
+//  N = 8 into melee and reload: battle rifle melee_strike_1 from 12487, weights 0.156, 0.316, 0.5, 0.684,
+//   0.844, 0.957, 1 on 12488..12494; rocket launcher reload_empty from 27534 the same on 27535..27540.
+// The earlier linear 0.1 s for melee came from one coarser sample (bffc84a3 slot 1: 0.17, 0.33, 0.51, 0.70,
+// 0.88, 0.99), which this curve fits to 0.04.
+function nativeFirstPersonBlendSeconds(label){return FP_BLEND_NONE.has(label)?0:FP_BLEND_HALF.has(label)?Math.fround(NATIVE_STATE_CHANGE_SECONDS*.5):NATIVE_STATE_CHANGE_SECONDS;}
+// age: seconds since the action's engine start tick (film-keyed actions are shifted to it in preview.js).
+export function nativeFirstPersonBlendWeight(label,age){const T=nativeFirstPersonBlendSeconds(label);if(!(T>0))return 1;const x=Math.min(1,Math.max(0,(age+FP_TICK)/T));return x*x*(3-2*x);}
 const nativeFirstPersonBlends=()=>globalThis.window?.HaloPrototype?.firstPersonNativeBlends!==false;
 const vec=()=>new T.Vector3(),quat=()=>new T.Quaternion();
 const smooth=x=>{x=T.MathUtils.clamp(x,0,1);return x*x*(3-2*x);};
@@ -44,6 +56,50 @@ export function actionClipSeconds(action,duration,markers=action.markers){
  return action.poseDuration>0?action.age*duration/action.poseDuration:action.age;
 }
 // Native-route layer weight. Timing/weight carriers remain reconstruction until accepted native state exists.
+// The unit's own (third-person) action, for every weapon and every kind of action. halo3.dll's replacement channel
+// (unit +0x1FF4 state, +0x1FFA animation, +0x2008 frame) for all players of Cyberdyne 6eef7f40 ticks 194..1753 and
+// Standoff bffc84a3 ticks 3009..4567, joined with the action list:
+//  one rule for the length: the clip advances half a frame per tick and the action ends on the tick it shows its
+//   last frame. The engine's last frame is this unit clip's frame count - 1 on every natural end: fire 6 -> 5 (45),
+//   ready 19 -> 18 (36), reload 51 -> 50 (9), grenade 38 -> 37 (7), melee 31 -> 30, put-away 6 -> 5. A re-triggered
+//   action starts again from frame 0 (each shot of a burst, which the list already gives as its own action).
+//  where it starts depends only on how the list keys the action (its source):
+//   recorder-* (the recording player's simulation): on the list's tick, frame 0 (fire 15, ready 18, put-away 18 of 21);
+//   inventory-refill, native-forced-switch: one tick after the list's, frame 0 (3 and 27);
+//   every other source (event, inventory-transition, recorded-player-control...): first shown one tick after the
+//   list's, already at frame 0.5, so the clip itself is not shifted (fire 38, reload 6, grenade 8, melee 2, ready 3).
+// unitActionPhase(action, rate, frames) -> {phase: -1 before it shows, 0 showing, 1 over; shift: ticks the clip
+// time is behind the list's}. frames: the unit clip's frame count (0 when unknown: never cut).
+const UNIT_FRAME_ZERO_SOURCES=new Set(['inventory-refill','native-forced-switch']);
+// Overheat, for every weapon with heat, from the weapon's own heat (native-weapon-heat-state.js, tag-driven). The
+// unit plays 'overheating' from the tick after the weapon enters the overheated state, and 'o_h_exit' timed to show
+// its last frame on the tick before the weapon recovers. Spartan Laser, Standoff bffc84a3, both shots of one player:
+// rounds S..S+8, 'overheating' from S+11, 'o_h_exit' S+98..S+144 (47 ticks for 24 frames), heat back under the
+// recovery threshold at S+145 with the tag's overheated loss of 0.4 /s; a weapon put away while hot and drawn again
+// played the exit on that same tick (3381 = 3283 + 98). Other heat weapons take the same rule from their own tags
+// and clips; none of them overheated in the recordings.
+// span: {enter, recover} engine ticks (enter: the weapon's overheated flag is set; recover: it clears).
+export function unitHeatAction(span,clock,rate,mapping,clips,profileId){
+ if(!span||!mapping||!(clock>span.enter)||!(clock<span.recover))return null;
+ const exit=clips?.[mapping.o_h_exit],exitFrames=exit?Math.round(exit.duration*exit.fps):0,exitTicks=exitFrames>0?2*(exitFrames-1)+1:0;
+ const exitStart=Number.isFinite(span.recover)&&exitTicks?Math.max(span.enter+1,span.recover-exitTicks):Infinity;
+ const leaving=clock>=exitStart,start=leaving?exitStart:span.enter+1,bodyClip=leaving?mapping.o_h_exit:mapping.overheating,clip=clips?.[bodyClip];
+ if(!bodyClip||clock<start)return null;
+ return {kind:leaving?'overheatExit':'overheat',clip:'',bodyClip,profileId,start:[start,-1],age:(clock-start)/rate,duration:clip?.duration??(span.recover-start)/rate,source:'recorder-weapon-heat',markers:[]};
+}
+// A barrel round that no list action carries (recorder-fire-simulation.js chargeRoundsFor: the primary barrel of a
+// spew-charge trigger while it charges). The unit plays that barrel's fire label (weapon +0x17C 1 / 2 = fire_1 /
+// fire_2) from the round's own tick at frame 0, like every other shot; a one-frame clip therefore shows for one
+// tick. Spartan Laser, Standoff bffc84a3: unit state fire_1 on 235 of 235 round ticks and on no other tick.
+export function unitRoundAction(round,clock,rate,mapping,clips,profileId){
+ const bodyClip=round?mapping?.['fire_'+(round.barrel+1)]:null;if(!bodyClip||clock<round.clock)return null;
+ return {kind:'fire',clip:'',bodyClip,profileId,start:[round.clock,-1],age:(clock-round.clock)/rate,duration:clips?.[bodyClip]?.duration||1/rate,source:'recorder-charge-round',payload:{barrel:round.barrel},markers:[]};
+}
+export function unitActionPhase(action,rate=60,frames=0){
+ const source=typeof action?.source==='string'?action.source:'',recorder=source.startsWith('recorder'),late=recorder?0:1,shift=!recorder&&UNIT_FRAME_ZERO_SOURCES.has(source)?1:0;
+ const ticks=Math.round(action.age*rate*1e4)/1e4;
+ return {phase:ticks<late?-1:frames>=1&&(ticks-shift)*.5>frames-1?1:0,shift,late};
+}
 export function actionLayerWeight(action){return action.kind==='fire'?1:action.blendFrom&&action.age<.06?1:Math.min(smooth(action.age/.06),action.chained||action.nextId||action.cancelledBy?1:smooth((action.duration-action.age)/.08));}
 // Installed grounded goal IDs and names; selection of a goal is external.
 const groundedMotionLabels=Object.freeze({21:'move_front',22:'move_back',23:'move_left',24:'move_right'});
@@ -60,7 +116,7 @@ export class OriginalAnimations {
  constructor(data,profile){this.profile=profile;this.supplementalLocomotion=data.nativeLocomotion;data={...data,clips:{...data.clips}};for(const [canonical,source]of Object.entries(profile?.animationAliases||{})){if(!data.clips[source])throw Error("Missing profile clip "+source);data.clips[canonical]=data.clips[source];}this.source=data.source;this.metadata=data.metadata;this.clips={};for(const [name,c] of Object.entries(data.clips)){this.clips[name]={...c,duration:(c.frameCount-(name.endsWith('.JMO')?1:0))/c.fps};}
   if(data.nativeGrip){const g=data.nativeGrip;if(g.schema!=='native-weapon-grip/v1'||g.resource.animationType!=='Replacement')throw Error('Native sparse grip required');const evaluator=new NativeBodyEvaluator(g.graph,{[g.animationId]:g.resource}),values=evaluator.sample(g.animationId,0),clip=this.clips[profile?.thirdPersonAnimations?.grip||g.resource.name.replaceAll(':',' ')+'.JMR'];if(!clip||clip.nodes.length!==g.graph.SkeletonNodes.length||clip.nodes.some((n,i)=>n.name!==g.graph.SkeletonNodes[i]?.Name))throw Error('Native grip/profile skeleton mismatch');this.nativeGripComponents=values.map((v,i)=>({i,...v})).filter(v=>((g.graph.RightArmNodes[v.i>>>5]|g.graph.LeftArmNodes[v.i>>>5])>>>(v.i%32))&1).filter(v=>v.q||v.p||v.s!==null);}
   if(data.nativeAmmunition){const a=data.nativeAmmunition;if(a.schema!=='native-weapon-ammunition/v1'||a.resource.animationType!=='Replacement')throw Error('Native ammunition replacement required');this.nativeAmmunition={evaluator:new NativeBodyEvaluator(a.graph,{[a.animationId]:a.resource}),id:a.animationId,frames:a.resource.frames};}
-  if(data.nativeBodyActions){const b=data.nativeBodyActions;if(b.schema!=='native-body-actions/v1')throw Error('Native body actions bundle required');this.nativeActionEvaluator=new NativeBodyEvaluator(b.graph,b.resources);this.nativeActionRoutes=b.routes;this.nativeActionClipRoutes=Object.fromEntries(Object.values(b.routes).map(r=>[r.name.replaceAll(':',' ')+'.'+(r.animationType==='Overlay'?'JMO':'JMR'),r]));}
+  if(data.nativeBodyActions){const b=data.nativeBodyActions;if(b.schema!=='native-body-actions/v1')throw Error('Native body actions bundle required');this.nativeActionEvaluator=new NativeBodyEvaluator(b.graph,b.resources);this.nativeActionRoutes=b.routes;this.nativeActionGraph=b.graph;this.nativeWeaponClass=b.weaponClass??null;this.nativeActionClipRoutes=Object.fromEntries(Object.values(b.routes).map(r=>[r.name.replaceAll(':',' ')+'.'+(r.animationType==='Overlay'?'JMO':'JMR'),r]));}
  }
  // Playback owns each actor's current pose until its next update. Keep scratch
  // poses isolated per actor; unscoped callers still receive independent values.
@@ -118,7 +174,9 @@ export class OriginalAnimations {
   if(action.continuousFire)return ((action.age%duration)+duration)%duration;
   return this.actionSeconds(action,duration);
  }
- actionPose(action,elapsed,speed=0){
+ // idleRestart: elapsed counts from the native idle start (data.firstPersonIdleStart), so the idle the action hands back to
+ // starts at its frame 0 (halo3.dll 0x1802C2288 sets idle as a new action when one finishes).
+ actionPose(action,elapsed,speed=0,idleRestart=false){
   const library=this.libraries?.get(action.profileId)||this,c=library.clips[action.clip];
   let idle=library.sample('first_person idle.JMM',elapsed,{loop:true});
   if(speed>.02)library.overlay(idle,'first_person moving.JMO',elapsed,Math.min(.65,speed/2),true);
@@ -126,7 +184,7 @@ export class OriginalAnimations {
   const target=library.sample(action.clip,seconds,{loop:!!action.continuousFire}),previous=action.blendFrom;
   if(nativeFirstPersonBlends()){
    // Default on; HaloPrototype.firstPersonNativeBlends=false restores the earlier blends.
-   const weight=nativeFirstPersonBlendWeight(firstPersonLabel(action.clip),action.age);
+   const weight=nativeFirstPersonBlendWeight(firstPersonLabel(action.clip),action.age,!!action.engineClock);
    if(weight<1){
     let from;
     if(previous){
@@ -150,7 +208,7 @@ export class OriginalAnimations {
   if(!action.chained&&!action.nextId&&!action.cancelledBy&&action.kind!=='put_away'){
    const remaining=(action.end?.[0]-action.start?.[0])/60-action.age;
    if(Number.isFinite(remaining)&&remaining<.08)
-    library.mix(pose,library.sample('first_person idle.JMM',elapsed,{loop:true}),smooth((.08-remaining)/.08));
+    library.mix(pose,library.sample('first_person idle.JMM',idleRestart?0:elapsed,{loop:true}),smooth((.08-remaining)/.08));
   }
   return pose;
  }
@@ -217,6 +275,9 @@ export class OriginalAnimations {
  }
  firstPerson(track,clock,data,speed,motion=null,endedAction=null,snapshotAt=null){
   const result=this.firstPersonBase(track,clock,data,motion?0:speed,endedAction);
+  // The camera turn is the action clip's own camera_control, read before the movement overlay and its crossfade
+  // (halo3.dll's camera shows the clip's track unchanged on the ticks the lunge starts moving, bffc84a3 3045-3046).
+  {const cc=result.pose?.nodes?.findIndex(n=>n.name==='camera_control')??-1;result.cameraControl=cc>=0&&result.pose.poses[cc]?.q?result.pose.poses[cc].q.clone():null;}
   if(motion){const snapshot=motion.crossfade&&snapshotAt?snapshotAt(motion.crossfade.tick-1):null;result.pose=this.applyFirstPersonMotion(result.pose,motion,null,snapshot);result.motion=motion;result.movingBlend=snapshot?'outgoing-composite-pose':null;}
   if(this.nativeAmmunition){
    const state=data.actorWeapons?.[track.id];
@@ -226,9 +287,13 @@ export class OriginalAnimations {
   return result;
  }
  firstPersonBase(track,clock,data,speed,endedAction=null){
-  const elapsed=(clock-data.start)/60,recordedAction=data.actions?.[track.id];
+  // Idle phase: native idle is an action of its own, set at frame 0 when the previous first-person action finishes
+  // (halo3.dll 0x1802C2288 -> 0x1802C2474, state 0xC) and looped from there; data.firstPersonIdleStart is that tick
+  // (FirstPersonPoseEvaluator.idleStart). Without it the idle runs on the film clock.
+  const idleStart=Number.isFinite(data.firstPersonIdleStart)?data.firstPersonIdleStart:null;
+  const elapsed=(clock-(idleStart??data.start))/60,recordedAction=data.actions?.[track.id];
   if(recordedAction&&this.clips[recordedAction.clip]){
-    const pose=this.actionPose(recordedAction,elapsed,speed);
+    const pose=this.actionPose(recordedAction,elapsed,speed,idleStart!==null);
     const seconds=this.firstPersonActionSeconds(recordedAction,this.clips[recordedAction.clip].duration);
     return {pose,selected:recordedAction.clip.replace('first_person ','').replace('.JMM',''),frame:clipFrame(this.clips[recordedAction.clip],seconds,!!recordedAction.continuousFire,false),action:recordedAction};
   }
@@ -238,7 +303,7 @@ export class OriginalAnimations {
    // Back to idle: native crossfade (8/30 s, label idle) from the ended action's last pose.
    if(endedAction&&nativeFirstPersonBlends()&&this.clips[endedAction.clip]&&(this.libraries?.get(endedAction.profileId)||this)===this){
     const since=Math.max(0,(clock-endedAction.end[0])/60),weight=nativeFirstPersonBlendWeight('idle',since);
-    if(weight<1){const last=this.actionPose({...endedAction,age:Math.max(0,(endedAction.end[0]-endedAction.start[0])/60-FP_TICK)},elapsed-since,speed);this.mix(pose,last,1-weight);}
+    if(weight<1){/* The frozen pose is the one shown on the end tick, when the old clip still shows (brute shot fire cut on 7496: camera -0.41 deg = the clip 11 ticks in, not 10). */const last=this.actionPose({...endedAction,age:Math.max(0,(endedAction.end[0]-endedAction.start[0])/60)},elapsed-since,speed);this.mix(pose,last,1-weight);}
    }
    return {pose,selected:'idle',frame:pose.frame,action:null};
   }
@@ -269,6 +334,16 @@ export class OriginalAnimations {
   if(clip.frameCount!==10||!(clip.fps>0))throw Error('Expected reference plus nine first-person screen frames');
   const candidate={...pose,poses:pose.poses.map(value=>({p:value.p.clone(),q:value.q.clone(),s:value.s}))};
   return this.overlay(candidate,name,(sourceFrame-1)/clip.fps);
+ }
+ // The action as the unit plays it (unitActionPhase): the action it replaces until it shows, nothing once its unit
+ // clip has shown its last frame, and in between the unit clip at half a frame per tick (the first-person time
+ // warps, poseDuration and the grenade release remap, do not apply to the unit).
+ unitBodyAction(action,rate=60){
+  if(!action||!Number.isFinite(action.age)||globalThis.HaloPrototype?.nativeUnitArmTiming===false)return action??null;
+  const library=this.libraries?.get(action.profileId)||this,clip=library.clips?.[action.bodyClip||library.profile?.thirdPersonAnimations?.[bodyActionLabel(action)]];
+  const frames=clip?Math.round(clip.duration*clip.fps):0,{phase,shift}=unitActionPhase(action,rate,frames);
+  if(phase<0)return action.blendFrom??null;if(phase>0)return null;
+  return frames>1?{...action,age:action.age-shift/rate,duration:(2*(frames-1)+1)/rate,poseDuration:0,releaseAge:0}:shift?{...action,age:action.age-shift/rate}:action;
  }
  bodyActionPose(base,action){
   const library=this.libraries?.get(action?.profileId)||this,mapping=library.profile?.thirdPersonAnimations||{};
@@ -314,6 +389,30 @@ export class OriginalAnimations {
   this.nativeCrouch=cached;return this;
  }
  // Dual-class resources (build-dual-locomotion.cjs) share the locomotion graph's indices.
+ // Living-hit flinch overlays (native-ping-flinch.js), evaluated against the locomotion graph.
+ setNativePingOverlays(bundle){
+  if(bundle==null){this.nativePing=null;return this;}
+  if(bundle.schema!=='native-ping-overlays/v1')throw Error('Native ping overlay bundle required');
+  if(!this.nativeBodyEvaluator||bundle.graphSha256!==this.nativeGraphSha256)throw Error('Ping bundle graph differs from the locomotion graph');
+  let cached=locomotionEvaluators.get(bundle);
+  if(!cached){cached={bundle,evaluator:new NativeBodyEvaluator(this.nativeBodyEvaluator.graph,bundle.resources)};locomotionEvaluators.set(bundle,cached);}
+  this.nativePing=cached;return this;
+ }
+ // 0x18022FC10 order: the ping is task slot 1 (overlay channel 2), after the action overlays and
+ // before the blend screens. Full weight (no channel interpolator).
+ nativePingPose(pose,track,clock,data){
+  const ping=this.nativePing;if(!ping||globalThis.HaloPrototype?.nativePing===false||!data.events||track.datum==null)return pose;
+  const profile=this.nativeLocomotionProfiles?.get(this.profile?.id),set=this.nativeLocomotionClipSet?.();
+  if(!profile||!set||!data.nativeLocomotion?.facing)return pose;
+  // Body mode at the event tick: the stance in effect then (combat or crouch).
+  const stance=data.nativeBodyStance?.[track.id];
+  const routeAt=c=>({mode:stance?.fromMode&&Number.isFinite(stance.changeClock)&&c<stance.changeClock?stance.fromMode:(stance?.mode??'combat'),weaponClass:profile.weaponClass,weaponType:profile.weaponType});
+  const overlay=nativePingOverlay(ping.bundle,{events:data.events,datum:track.datum,clock,order:data.order??Infinity,rate:data.rate?.value??60,since:track.start,
+   routeAt,facingAt:c=>data.nativeLocomotion.facing(track,set,c)?.facing??null});
+  if(!overlay)return pose;
+  const layered=ping.evaluator.layer(pose,{id:overlay.animationId,frame:overlay.frame,weight:1});
+  pose.poses=layered.poses;return pose;
+ }
  setNativeDualLocomotion(bundle){
   if(bundle?.schema!=='native-dual-locomotion/v1')throw Error('Native dual locomotion bundle required');
   if(!this.nativeBodyEvaluator||bundle.graphSha256!==this.nativeGraphSha256)throw Error('Dual bundle graph differs from the locomotion graph');
@@ -384,6 +483,12 @@ export class OriginalAnimations {
   const pose=nativeLocomotionPose(timeline,state,clock,{base,idle,ground,mix:(a,b,w)=>this.mix(a,b,w),clone:p=>this.clonePose(p),blend:blendCapturedPose,seconds:NATIVE_STATE_CHANGE_SECONDS,cacheOwner:this});
   return {pose,source:'native-locomotion',direction:state.direction,frame:state.frame,weight:state.weight,since:state.since};
  }
+ // The combat or crouch locomotion pose of a past tick (the takeoff blend's held pose), or null without a leg state then.
+ groundPoseAt(track,clock,data){
+  const locomotion=this.nativeLocomotionState(track,clock,data,data.nativeBodyStance?.[track.id]?.mode==='crouch'?'crouch':'combat');if(!locomotion)return null;
+  const idle=s=>this.clonePose(s.clipSet?.idle?s.clipSet.idle(s.mode,recordedLifeAnimationSeconds(track,s.clock,data.start)):this.sample(this.profile?.thirdPersonAnimations?.idle||'combat rifle idle.JMM',recordedLifeAnimationSeconds(track,s.clock,data.start),{loop:true}));
+  return this.clonePose(this.nativeLocomotionBase(locomotion.timeline,locomotion.state,clock,{idle,ground:idle}).pose);
+ }
  nativeLocomotionState(track,clock,data,mode){return nativeLocomotionAt(data.nativeLocomotion,track,this.nativeLocomotionClipSet(),clock,mode);}
  groundedLocomotionPose(elapsed,velocity){
   const speed=Math.hypot(velocity.x,velocity.y),profile=this.nativeLocomotionProfiles?.get(this.profile?.id);
@@ -427,6 +532,9 @@ export class OriginalAnimations {
    if(airborne.provenance!=='playback-derived-airborne'||!Number.isFinite(airborne.phase))throw Error('Playback airborne state required');
    const id=this.nativeLocomotionRoute(this.profile.id,'airborne_arc');
    if(id!==null)pose=this.nativeBodyEvaluator.airborneArc(this.nativeBodyDefaults,id,airborne.phase);
+   // Takeoff (actor-pose.js withTakeoff): blend in from the ground pose held at the last grounded tick.
+   const from=id!==null&&airborne.takeoff&&airborne.takeoff.weight<1?this.groundPoseAt(track,airborne.takeoff.from,data):null;
+   if(from){for(let i=0;i<pose.nodes.length;i++)if(pose.nodes[i].parent<0){from.poses[i].p.x=pose.poses[i].p.x;from.poses[i].p.y=pose.poses[i].p.y;}pose=blendCapturedPose(from,pose,airborne.takeoff.weight);}
   }
   // Body stance (native-body-mode.js, 1803D02B0): playback supplies the mode chosen from the
   // accepted crouch flag; unit+0x190 is unresolved (stance.unitModeSource). The crouch base
@@ -464,7 +572,15 @@ export class OriginalAnimations {
    };
    const idle=s=>this.clonePose(idleAt(s)),ground=idleAt;
    const result=this.nativeLocomotionBase(locomotion.timeline,locomotion.state,clock,{idle,ground});
-   pose=result.pose;(this.locomotionPoses??=new Map()).set(track.id,{clock,source:result.source,direction:result.direction,frame:result.frame,weight:result.weight,since:result.since});
+   pose=result.pose;
+   // Landing: the first leg action after the airborne arc blends linearly from the arc pose of
+   // the tick before (preview.js bodyLandingBlend); the film keeps root translation.
+   const landing=data.nativeLanding?.[track.id],arcId=landing?this.nativeLocomotionRoute(this.profile.id,'airborne_arc'):null;
+   if(landing&&arcId!==null&&Number.isFinite(landing.from?.phase)&&landing.weight<1){
+    const arc=this.nativeBodyEvaluator.airborneArc(this.nativeBodyDefaults,arcId,landing.from.phase);
+    for(let i=0;i<arc.nodes.length;i++)if(arc.nodes[i].parent<0){arc.poses[i].p.x=pose.poses[i].p.x;arc.poses[i].p.y=pose.poses[i].p.y;}
+    pose=blendCapturedPose(arc,pose,landing.weight);
+   }(this.locomotionPoses??=new Map()).set(track.id,{clock,source:result.source,direction:result.direction,frame:result.frame,weight:result.weight,since:result.since});
   }
   else if(!native&&stance?.mode==='crouch'){pose=stanceBase('crouch',elapsed);}
   else if(!native&&!airborne&&movement>.001){const forward=localVelocity.x>=0?'front':'back',side=localVelocity.y>=0?'left':'right',sum=Math.abs(localVelocity.x)+Math.abs(localVelocity.y),sideWeight=sum?Math.abs(localVelocity.y)/sum:0;
@@ -479,10 +595,10 @@ export class OriginalAnimations {
   // down/level/up rows with left/center/right columns. The body faces its native
   // facing (native-facing.js), so the screen's yaw is aim - facing (0 where the
   // body follows the aim).
-  const applyAim=()=>this.bodyAimPose(pose,pitch,native||airborne?0:movement,data.nativeAimYaw?.[track.id]??0);
+  const applyAim=()=>{this.nativePingPose(pose,track,clock,data);return this.bodyAimPose(pose,pitch,native||airborne?0:movement,data.nativeAimYaw?.[track.id]??0);};
   const mapping=this.profile?.thirdPersonAnimations;
   if(mapping&&data.actions){
-   pose=this.bodyActionPose(pose,data.actions[track.id]);
+   pose=this.bodyActionPose(pose,this.unitBodyAction(data.actions[track.id],data.rate?.value??60));
    applyAim();return pose;
   }
   const since=data.actorWeapons?.[track.id]?.since||track.start,eligible=e=>(e.clock<clock||e.clock===clock&&(e.order??0)<=(data.order??Infinity))&&(!since||e.clock>since[0]||e.clock===since[0]&&(e.order??0)>=since[1]);

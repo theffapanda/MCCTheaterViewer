@@ -8,14 +8,21 @@
 //  pose crossfade    tag_test 0x140969FF0 (slot+0xC4 interpolator, curve 0 = linear)
 // Every input is film data: the followed player's action yaw/pitch/throttle per tick
 // (player action decoder 0x18004F1E0: yaw 13 bits over [0,2pi], pitch 12 bits over [-pi,pi],
-// throttle 5+5 bits over [-1,1] exact-midpoint; copied to unit_control +0x18 -> unit+0x1F4
-// unchanged, 0x1800E8E0B/0x180350F08).
+// throttle 5+5 bits over [-1,1] exact-midpoint, copied to unit_control +0x18, 0x1800E8E0B/0x180350F08).
+// The movement springs read the unit's stick (unit +0x1F4/+0x1F8), which is NOT the film throttle: the
+// unit stores it capped at length 1 and turned into the desired-facing frame (unit +0x194), the same
+// rule native-player-motion.js applies ("stick in the facing frame"). Checked 12-04 on recorder state
+// (rec-death/rec-long/rec-gun, 3,034 moving unit samples): every stored stick turned back by
+// desired - aim lies on the film's 1/15 grid direction. A forward run with some strafe is therefore
+// pure forward (Assembly owner 2296-2362: film (0.867, 0.267) -> unit (0.907, 0)), so the strafe
+// overlay frames 2/3 stay at rest; only a stick in the side quadrants (|cos| <= cos 40/50 deg) drives them.
 import {playerTimeline,filmFacing,filmThrottle} from './player-timeline.js';
+import {nativeDesiredFacing} from './native-facing.js';
 export {filmFacing,filmThrottle} from './player-timeline.js';
 
 const f=Math.fround,TWO_PI=f(6.2831854820251465),PI=f(3.1415927410125732);
 // Engine defaults used when the weapon tag's value is 0 (halo3.dll 0x180847394/2E8/324/254).
-export const FIRST_PERSON_MOTION_DEFAULTS=Object.freeze({movementAcceleration:72,movementVelocity:15,turningAcceleration:27,turningVelocity:6});
+const FIRST_PERSON_MOTION_DEFAULTS=Object.freeze({movementAcceleration:72,movementVelocity:15,turningAcceleration:27,turningVelocity:6});
 // Kick spring (unit slot +0x180): acceleration 9, velocity 6, range [0,1]; fire_1/fire_2 weapon
 // events (handler 0x140968EB0 cases 1,2) add 0.05 to its velocity.
 const KICK={acceleration:9,velocity:6,impulse:f(.05)};
@@ -23,7 +30,7 @@ const MOVING_THRESHOLD=f(.1);                 // |throttle| > 0.1 starts 'moving
 const MOVING_STOP_CROSSFADE=f(.26666668);     // 0x180846C08, only while the weapon state is idle
 const MOVING_START_CROSSFADE=f(.13333334);    // 0x180846B6C, divided by ticks-per-second / 30
 const FADER_UP=f(.4),FADER_DOWN=f(.2);        // 0x1413CE81C / 0x1413CE7F8
-export const FIRST_PERSON_DISABLE_AIM_FLAG=0x10;  // jmad playback flag 'disable weapon aim / 1st person'
+const FIRST_PERSON_DISABLE_AIM_FLAG=0x10;  // jmad playback flag 'disable weapon aim / 1st person'
 
 // Spring toward target (0x1402E6810): settle when the remaining error fits one step, otherwise
 // a time-optimal approach (desired speed sqrt(2A|d|) capped at Vmax, acceleration capped at A).
@@ -63,7 +70,19 @@ const wrapAngle=d=>{if(d>=PI)d=f(d-TWO_PI);if(-PI>=d)d=f(d+TWO_PI);return d;};
 //  frames            replay.playerInputFrames (key [tick, order], actions[] by player slot)
 //  tuningAt(tick)    the held weapon's {movement,turning}{Acceleration,Velocity} (0 = default)
 //  actionAt(tick)    {playbackFlags, idle, fire} of the first-person action at that tick
-export function buildFirstPersonMotion({frames,track,rate,tuningAt,actionAt}){
+//  airborneAt(tick)  optional: true while the unit's motor program is biped_airborne (called in
+//                    tick order); the previous tick's answer also picks the desired-facing quadrant
+// Unit stick (unit +0x1F4/+0x1F8) for a film throttle: capped at length 1, turned by aim - desired facing.
+// Returns the move quadrant for the next tick (native-facing.js nativeDesiredFacing).
+export function nativeUnitStick(throttle,aimYaw,previousGrounded,previousQuadrant){
+ const desired=nativeDesiredFacing(aimYaw,throttle,previousGrounded,previousQuadrant);
+ const m=Math.hypot(throttle[0],throttle[1]),u=m>1?[throttle[0]/m,throttle[1]/m]:throttle;
+ if(desired.quadrant<0)return {stick:[f(u[0]),f(u[1])],quadrant:-1};
+ const d=aimYaw-desired.yaw,c=Math.cos(d),s=Math.sin(d);
+ return {stick:[f(u[0]*c-u[1]*s),f(u[0]*s+u[1]*c)],quadrant:desired.quadrant};
+}
+export function buildFirstPersonMotion({frames,track,rate,tuningAt,actionAt,airborneAt=null}){
+ if(airborneAt!==null&&typeof airborneAt!=='function')throw Error('Airborne program lookup must be a function');
  if(!Array.isArray(frames)||!Array.isArray(track?.start)||!Number.isInteger(track.slot))throw Error('Film player input frames and track required');
  if(!(rate>0))throw Error('Film tick rate required');
  const timeline=playerTimeline(frames,track),dt=f(1/rate),start=timeline.start,last=timeline.last;
@@ -74,11 +93,14 @@ export function buildFirstPersonMotion({frames,track,rate,tuningAt,actionAt}){
  const springs={x:{x:0,v:0},y:{x:0,v:0},turn:{x:0,v:0},pitch:{x:0,v:0},kick:{x:0,v:0}};
  const fader={elapsed:0,duration:0,up:false,done:false,curve:1};
  const ticksPerSecond30=rate/30;
- let prevFacing=null,deltaYaw=0,deltaPitch=0,movingFrame=-1;
- for(const {tick,command} of timeline.ticks()){
-  const i=tick-start,action=command?.action??null;
+ let prevFacing=null,deltaYaw=0,deltaPitch=0,movingFrame=-1,quadrant=-1,previousAirborne=false;
+ // Unit control (E4D13: a context-0 command does not reach the unit).
+ for(const {tick,control} of timeline.ticks()){
+  const i=tick-start,action=control?.action??null;
   const tuning=tuningAt(tick)||{},pick=(k)=>tuning[k]>0?tuning[k]:FIRST_PERSON_MOTION_DEFAULTS[k];
-  const [tx,ty]=action?filmThrottle(action):[0,0];
+  const throttle=action?filmThrottle(action):[0,0],aim=action?filmFacing(action).yaw:0;
+  const unit=nativeUnitStick(throttle,aim,!previousAirborne,quadrant);quadrant=unit.quadrant;
+  const [tx,ty]=unit.stick;
   const fp=actionAt(tick)||{};
   for(let k=0;k<(fp.fire||0);k++)springs.kick.v=f(springs.kick.v+KICK.impulse);
   // 1. movement springs toward the current throttle.
@@ -94,9 +116,15 @@ export function buildFirstPersonMotion({frames,track,rate,tuningAt,actionAt}){
   else{deltaYaw=0;deltaPitch=0;}
   if(facing)prevFacing=facing;
   // 4. 'moving' channel: started at frame 0 when |throttle| > 0.1, advanced at rate
-  //    clamp(|throttle|, 0.5, 1), stopped when the throttle drops. The character-physics gate
-  //    (0x140A62FB0 -> mode table +0x38) is unresolved and not applied.
-  const speed=Math.hypot(tx,ty),moving=speed>MOVING_THRESHOLD;
+  //    clamp(|throttle|, 0.5, 1), stopped when the throttle drops. Motor-program gate
+  //    (halo3.dll 0x1802C3290 -> 0x18035C814 -> 0x18038322C, program table 0x180815730 slot
+  //    +0x38; tag_test 0x14096AAB5 -> 0x140A62FB0): a true result clears 'moving' whatever the
+  //    throttle. biped_ground (program 0) has no callback; biped_airborne (program 1) is
+  //    0x180016DB0 'mov al,1; ret'. So the channel stops on the airborne program exactly as on a
+  //    released stick (same stop crossfade rule) and restarts at frame 0 after the landing.
+  //    Whether the program switch is seen on its own tick or the next one is not traced.
+  const airborne=!!(airborneAt&&airborneAt(tick));previousAirborne=airborne;
+  const speed=Math.hypot(tx,ty),moving=speed>MOVING_THRESHOLD&&!airborne;
   if(movingFrame>=0){
    if(moving)movingFrame+=Math.max(Math.min(Math.max(speed,.5),1),1e-4)*dt*30;
    if(!moving){if(fp.idle)out.crossfades.push({tick,duration:MOVING_STOP_CROSSFADE,kind:'moving-stop',frame:movingFrame});movingFrame=-1;}

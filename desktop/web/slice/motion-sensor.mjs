@@ -11,7 +11,7 @@ const METERS_TO_WORLD=f(0.328084); // DLL 0x180846C38
 export function rangeMeters(range){return {1:10,2:15,3:25,4:50,5:75,6:100,7:150}[range]??0;}
 // DLL 0x1802CFB19..CFB76 (TT 1409B76F6..7752): setting word (0 -> 3) to sensor flags +0xCA8.
 // bit0 friends, bit1 enemies, bit2 friends always (no movement needed), bit3 enemies always, bit4 neutral.
-export function settingFlags(setting){
+function settingFlags(setting){
  const v=setting||3;
  if(v===2)return 0x11;if(v===3)return 0x13;if(v===4)return 0x1f;return 0;
 }
@@ -30,7 +30,7 @@ export function sensorTraits(wrapperWord){
 }
 // DLL 0x1802CFA9D..CFB11: +0xCBC = metres x 0.328084, +0xCC0 = 1/+0xCBC (0 when not positive),
 // +0xCB8 = (int)(range + 0.5 x sign) as a float (the object tracking radius).
-export function rangeState(meters){
+function rangeState(meters){
  const cbc=f(f(meters)*METERS_TO_WORLD),cc0=cbc>0?f(1/cbc):0,cb8=Math.trunc(f(cbc+f((cbc>=0?1:-1)*.5)));
  return {cbc,cc0,cb8};
 }
@@ -53,7 +53,7 @@ export function relation(o){
 // DLL 0x18032D1D0 (TT 1409B6ED0): object tracking test. Horizontal distance against +0xCB8 (the
 // ROUNDED range); multiplayer relation gate on +0xCA8: 1 self, 2 friend (flags & 5), 3 enemy
 // (flags & 0xA), 4 neutral (bit 4), 5..7 always; relation 0 -> no.
-export function displayable(s,o,origin){
+function displayable(s,o,origin){
  const dx=f(o.position[0]-origin[0]),dy=f(o.position[1]-origin[1]);
  if(!(f(s.cb8*s.cb8)>f(f(dx*dx)+f(dy*dy))))return false;
  const rel=o.relation;
@@ -64,7 +64,7 @@ export function displayable(s,o,origin){
 // DLL 0x18032DFAC (TT 1409B71F0): |v| with z x 0.33 and, for player units with unit +0x170 bit 22
 // (mirrors unit +0x188 bit 0, DLL 1803AB81E..AB85A) xy x 0.5; player units need
 // >= globals player information "sneak forward" (+0x14, 0.9) x 1.05, other objects >= 0.03.
-export function velocityMoving(o,sneakForward){
+function velocityMoving(o,sneakForward){
  if(!o.velocity)return null;
  let [x,y,z]=o.velocity.map(f);z=f(z*f(.33));
  if(o.hasPlayer&&o.crouchBit){x=f(x*.5);y=f(y*.5);}
@@ -236,8 +236,8 @@ export function chadChannel(channel,t,periodMs,fallback){
 // chud globals +0x80 blip scales [medium, small, large] indexed by blip size (enum
 // global_chud_blip_type_definition: medium 0, small 1, large 2), +0x8C max age size, +0x90 size
 // power, +0x94 alpha power; curvature info sensor origin/radius/blip radius (DLL 0x180AD3160..316C).
-export const BLIP_COLOR_SLOT={0:7,1:8,2:11,3:9,4:10,5:13,6:14,7:12}; // DLL 1802F35F4..3665
-export function rangeScale(cbc){
+const BLIP_COLOR_SLOT={0:7,1:8,2:11,3:9,4:10,5:13,6:14,7:12}; // DLL 1802F35F4..3665
+function rangeScale(cbc){
  const m=f(cbc/METERS_TO_WORLD);let s=1;
  if(Math.abs(m-10)<1)s=2;if(Math.abs(m-75)<1)s=.5;if(Math.abs(m-150)<1)s=f(.33);
  return s;

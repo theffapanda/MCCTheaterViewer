@@ -6,9 +6,9 @@ import {timedParticleLayer} from './particle-resource-identity.js';
 export class ProjectileEffects extends GrenadeEffects {
  setRegistry(tags,models){this.tags=tags;this.models=models;this.orientationKeys=new WeakMap();}
  keys(track){const rows=track.orientations||[];let entry=this.orientationKeys.get(track);if(!entry||entry.rows!==rows||entry.length!==rows.length){entry={rows,length:rows.length,keys:rows.map(o=>o.key)};this.orientationKeys.set(track,entry);}return entry.keys;}
- basis(track,clock){const rows=track.orientations||[],index=window.parent.HaloPlayback.lastIndex(this.keys(track),clock,Infinity),orientation=rows[index];return orientation?[orientation.forward,orientation.left,orientation.up]:null;}
+ basis(track,clock){const rows=track.orientations||[],index=(window.HaloHost||window.parent).HaloPlayback.lastIndex(this.keys(track),clock,Infinity),orientation=rows[index];return orientation?[orientation.forward,orientation.left,orientation.up]:null;}
  origin(track,clock,layer,order=Infinity){
-  const P=window.parent.HaloPlayback,sample=window.parent.HaloProjectiles.positionAt(track,clock,order);
+  const P=(window.HaloHost||window.parent).HaloPlayback,sample=(window.HaloHost||window.parent).HaloProjectiles.positionAt(track,clock,order);
   if(!sample)return null;let position=sample.position.slice();
   const orientation=(track.orientations||[])[P.lastIndex(this.keys(track),clock,order)];
   const marker=this.models?.[this.tags?.[track.tagIndex]]?.userData.nativeMarkers?.[layer.marker];

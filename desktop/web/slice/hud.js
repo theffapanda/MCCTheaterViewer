@@ -1,7 +1,9 @@
 import {EquipmentHud} from './equipment-hud.js';
-import {chudSimplePixels,chudDisplayColor,chudDisplayChannel,chudMeterShieldPixels} from './chud-simple.mjs';
+import {chudSimplePixels,chudDisplayColor,chudDisplayChannel,chudMeterShieldPixels,chudMeterShieldFlashPixels,chudMeterEmptyTint} from './chud-simple.mjs';
 import {ScopeHud,scopeZoomFromNativeState} from './scope-hud.js';
 import {playbackScopeZoom} from './playback-zoom.js';
+// ui\chud\animations\dimming / center_dimming alpha function (identical data in both tags).
+const VISOR_DIMMING_FUNCTION='AiQAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAAAAAAwAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAIA/AAAAAAAAgD8EAADNAAAAAAAAAAA=';
 import {NativeHudText} from './native-hud-text.js';
 import {scoreMeterPixels} from './score-meter.js';
 import {drawInteractionPrompt} from './interaction-hud.js';
@@ -47,7 +49,7 @@ function roundIntroSpecial(board,track){
 }
 // 0xd2c48: first active designator slot holding the team, else 8.
 function roundIntroDesignatorIndex(d,team){for(let i=0;i<9;i++)if(d.activeMask&(1<<i)&&d.teams[i]===team)return i;return 8;}
-export function roundIntroGameTeam(board,track){
+function roundIntroGameTeam(board,track){
  const type=board?.engineType;
  if(roundIntroNeutralEngines.has(type))return {gameTeam:4};
  if(![6,7,10].includes(type)&&!roundIntroSidedEngines.has(type))return {unsupported:'Game team state unavailable'};
@@ -75,11 +77,11 @@ export function roundIntroGameTeam(board,track){
  if(!Number.isInteger(track?.team))return {unsupported:'Viewed player team unavailable'};
  return {gameTeam:track.team===board.defendingTeam.team?2:1,defendingTeam:board.defendingTeam};
 }
-export function shieldAt(track,clock,order=Infinity){
+function shieldAt(track,clock,order=Infinity){
  const sample=(track.vitality||[]).filter(s=>(s.key[0]<clock||s.key[0]===clock&&s.key[1]<=order)&&s.shield).at(-1);
  return sample?{value:sample.shield.value,clock:sample.key[0],assumed:false}:{value:1,clock:null,assumed:true};
 }
-export function shieldFlashAt(input,track,clock,order,rate,profile){
+function shieldFlashAt(input,track,clock,order,rate,profile){
  const inactive=reason=>({active:false,reason,ageMs:null,flashAmount:null,opacityScale:null});
  if(!profile)return inactive('authored-flash-profile-unavailable');
  if(!input||input.source!=='halo3-native-player-state/v1'||input.clock!==clock||input.order!==order||input.lifetime!==track?.lifetime)return inactive('unverified-shield-frame');
@@ -90,7 +92,12 @@ export function shieldFlashAt(input,track,clock,order,rate,profile){
  const animation=profile.animation,c=animation?.coefficients,keys=animation?.keyframes;
  if(!Array.isArray(c)||c.length!==4||!c.every(Number.isFinite)||keys?.length!==2||!keys.every(k=>Number.isFinite(k.timeOffset)&&Number.isFinite(k.value))||
     !Number.isFinite(animation.durationMs)||animation.durationMs<=0||!Number.isFinite(animation.emptyAlphaScale)||!Number.isFinite(animation.filledAlphaScale))return inactive('unsupported-authored-flash-evaluator');
- const active=ageMs>=0&&ageMs<animation.durationMs,t=Math.max(0,Math.min(1,ageMs/animation.durationMs));
+ // ui\chud\animations\shields_out has flags "loop seesaw": while the widget's flash state bit holds (non weapon flash
+ // "shield empty"), the Flash channel runs 0 -> 1 -> 0 over twice its 150 ms keyframe span, again and again. Engine video
+ // (Assembly asq_descent_4127F544, shield empty from tick 1728 to the death at 1930): the red bar peaks every 18 ticks
+ // (ticks ~1827, 1845, 1863), i.e. the phase runs from the break. A one-shot animation plays once, as before.
+ const span=animation.durationMs,phase=animation.loopSeesaw&&ageMs>=0?ageMs%(2*span):ageMs;
+ const active=animation.loopSeesaw?ageMs>=0:ageMs>=0&&ageMs<span,t=Math.max(0,Math.min(1,(phase>span?2*span-phase:phase)/span));
  // The chad Flash channel runs between its two keyframes along the function's
  // cubic subcurve (Icebox chad 2460: -2t^3+3t^2). The installed chud_meter_hlsl
  // PC path blends empty alpha (output scalar D) to filled alpha (output scalar C)
@@ -101,7 +108,7 @@ export function shieldFlashAt(input,track,clock,order,rate,profile){
 // Coefficients of a tag function holding one cubic segment over the whole domain:
 // type 8, data size 28, one segment whose upper bound is FLT_MAX, then a,b,c,d of
 // a*t^3+b*t^2+c*t+d. Any other encoding is left unsupported rather than guessed.
-export function cubicFunctionCoefficients(hex){
+function cubicFunctionCoefficients(hex){
  if(typeof hex!=='string'||!/^[0-9A-F]{120}$/i.test(hex))return null;
  const bytes=new Uint8Array(hex.match(/../g).map(h=>parseInt(h,16))),view=new DataView(bytes.buffer);
  if(bytes[0]!==8||view.getInt32(28,true)!==28||view.getInt32(32,true)!==1||view.getUint32(40,true)!==0x7F7FFFFF)return null;
@@ -113,8 +120,10 @@ export function cubicFunctionCoefficients(hex){
 // shield widget -> bitmap widgets and chad animations). The HUD drawn here is the one
 // whose widgets the packaged layout places; every value is read from the map.
 // chud_meter_shield's .25 gradient edge is shader code.
-const shieldFlashWidget='flahsy_small',shieldMeterWidget='meter';
-export function shieldProfilesFromChud(chud,mapHash,widgets){
+// "flahsy" is the flash widget of every full-size window state (720p fullscreen included); "flahsy_small" is 480i
+// quarterscreen only (spartan.chud_definition state data).
+const shieldFlashWidget='flahsy',shieldMeterWidget='meter';
+function shieldProfilesFromChud(chud,mapHash,widgets){
  const profiles={flash:null,recent:null};
  if(chud?.schema!=='halo3-chud-shield/v2'||chud.sourceMapHash!==mapHash||!Array.isArray(chud.huds))return profiles;
  const keyOf=entry=>entry.hud?.name?.split('\\').at(-1)+'/'+entry.widget?.name+'/';
@@ -127,7 +136,7 @@ export function shieldProfilesFromChud(chud,mapHash,widgets){
  const channel=flashRef&&chud.animations?.[flashRef.tagIndex]?.flash;
  if(flashRender?.shaderType==='Meter'&&flashRender.outputScalars?.[1]==='FlashAnimation'&&channel?.length===1)
   profiles.flash={bitmap:flash.bitmap,widget:base+flash.name,trigger:'recorded-shield-vitality-break-only',exactParity:false,
-   animation:{tagIndex:flashRef.tagIndex,tag:flashRef.name,channel:'Flash',output:'Meter.OutputScalarB',keyframes:channel[0].keyframes,
+   animation:{tagIndex:flashRef.tagIndex,tag:flashRef.name,channel:'Flash',output:'Meter.OutputScalarB',keyframes:channel[0].keyframes,loopSeesaw:/LoopSeesaw/.test(String(chud.animations[flashRef.tagIndex].flags)),
     durationMs:channel[0].keyframes?.at(-1)?.timeOffset,coefficients:cubicFunctionCoefficients(channel[0].function),
     emptyAlphaScale:scalar(flashRender,3),filledAlphaScale:scalar(flashRender,2)}};
  const meter=bitmapWidget(shieldMeterWidget),meterRender=meter?.render[0];
@@ -137,7 +146,7 @@ export function shieldProfilesFromChud(chud,mapHash,widgets){
  return profiles;
 }
 // Range input 7 drives the meter's recent band from the shield S up to the held level R.
-export function shieldRecentDamageAt(track,clock,order=Infinity,rate=60,profile=null){
+function shieldRecentDamageAt(track,clock,order=Infinity,rate=60,profile=null){
  const inactive=reason=>({active:false,reason,current:null,previous:null,extent:0,holdStartTick:null,exactParity:false});
  if(!profile||profile.shader!=='chud_meter_shield'||profile.input!=='ShieldAmount'||profile.rangeInput!=='ShieldRecentDamage'||profile.gradientFraction!==.25||!Number.isFinite(profile.alphaScale))return inactive('authored-meter-profile-unavailable');
  const state=shieldRecentHoldAt(track,clock,order,rate);
@@ -181,7 +190,7 @@ export function shieldRecentMeterAlpha(bitmapAlpha,meterFraction,current,previou
  const ramp=Math.max(0,Math.min(1,(meterFraction-current)/(.25*(previous-current))));
  return Math.round(bitmapAlpha*alphaScale*ramp);
 }
-export function grenadeHudState(samples,clock,order=Infinity,inspection=false){
+function grenadeHudState(samples,clock,order=Infinity,inspection=false){
  const sample=(samples||[]).filter(s=>s.clock<clock||s.clock===clock&&(s.order??-Infinity)<=order).at(-1);
  const counts=inspection?null:sample?.counts??null;
  // Requested inventory dimming; unknown counts are not evidence of absence.
@@ -267,7 +276,7 @@ export function chudWeaponZoomVisible(key,zoom){
 // two viewer draws): motion, aim, fire and respawn timers are resampled at c, while liveness
 // (deaths, vitality, the frame's tracks) stays the frame's.
 // A track's player has a live unit at clock (the sensor's player unit test, DLL 0x1802D349C).
-export function motionSensorTrackAlive(data,clock){
+function motionSensorTrackAlive(data,clock){
  const order=data.order??Infinity,dead=new Set(data.deadTracks||[]);
  const before=(key,c=clock,o=order)=>key[0]<c||key[0]===c&&key[1]<=o;
  return t=>{
@@ -276,7 +285,7 @@ export function motionSensorTrackAlive(data,clock){
   return !(health?.health.value<=0);
  };
 }
-export function motionSensorInputs(data,focus,clock,sampleTrack,replay,modes){
+function motionSensorInputs(data,focus,clock,sampleTrack,replay,modes){
  const order=data.order??Infinity,options={...data.samplingOptions,order},dead=new Set(data.deadTracks||[]),unresolved=new Set();
  const before=(key,c=clock,o=order)=>key[0]<c||key[0]===c&&key[1]<=o;
  const alive=motionSensorTrackAlive(data,clock);
@@ -320,7 +329,7 @@ export function motionSensorInputs(data,focus,clock,sampleTrack,replay,modes){
 // Navpoint entries with E+0x10 & 0x40 (KotH hill 0x40/0x41, oddball 0x41, VIP player 0x41) from the
 // previous frame's published navpoint state (preview.js builds them after the HUD pass, while native
 // builds them just before the sensor sample: one-frame lag, reported).
-export function motionSensorNavpoints(state,focus){
+function motionSensorNavpoints(state,focus){
  if(!state||state.selectedPlayerId!==focus.playerId)return {entries:[],lagged:false};
  const entries=[];
  for(const e of state.objectiveEntries||[])if(Array.isArray(e.world)&&e.flags&0x40)entries.push({active:true,flags:e.flags,position:e.world,alpha:1,id:e.datum});
@@ -342,17 +351,22 @@ export class FirstPersonHud{
   this.canvas=document.createElement('canvas');this.canvas.id='first-person-hud';this.canvas.setAttribute('aria-label','First-person HUD');stage.append(this.canvas);this.projection=window.HaloHudProjection.create(this.canvas);this.ctx=this.projection.ctx;this.assets={};
   // In-pipeline CHUD (chud-pass.js): widgets record here and draw after the final composite.
   this.recorder=new ChudRecorder();this.chudLayer={name:'chud',order:10,kind:'quads',mode:'chud',recorder:this.recorder,visible:false};
-  chudCompositor().setLayer('chud',this.chudLayer);}
+  chudCompositor().setLayer('chud',this.chudLayer);
+  // Directional damage arrows (12-04): their own layer, flagged ldr, because the engine draws them in chud_draw_screen_LDR
+  // (H3EK 0x1408DB120 -> 0x14094F120 -> 0x1409A93E0: the arrow loop, then the blob pass + apply) BEFORE postprocess; the host
+  // draws ldr layers into its scene LDR target ahead of the post chain. Order 8.5: under the blobs (9), under the CHUD (10).
+  this.arrowRecorder=new ChudRecorder();this.arrowLayer={name:'damage-arrows',order:8.5,kind:'quads',mode:'chud',recorder:this.arrowRecorder,visible:false,ldr:true};
+  chudCompositor().setLayer('damage-arrows',this.arrowLayer);}
  // Post-composite hook (preview.js): CHUD, UI screen and screen flash into the frame.
  compose(renderer){const state=chudCompositor().compose(renderer);if(globalThis.window?.slicePreview)window.slicePreview.chudPass=state;return state;}
  async load(){
-  this.nativeText=new ChudHudText(window.HaloNativeHudData||window.parent.HaloNativeHudData);await this.nativeText.load();
+  this.nativeText=new ChudHudText(window.HaloNativeHudData||(window.HaloHost||window.parent).HaloNativeHudData);await this.nativeText.load();
   this.scoreLayout=await fetch('assets/native-scoreboard.json').then(r=>{if(!r.ok)throw Error('Native scoreboard definition missing');return r.json();});
   // Authored highlight is linear; the display RTV sRGB-encodes it on screen.
   this.scoreHighlight='rgb('+chudDisplayColor(this.scoreLayout.highlight.match(/^#(..)(..)(..)$/).slice(1).map(h=>parseInt(h,16))).join(',')+')';
   const response=await fetch('assets/hud-layout.json');if(!response.ok)throw Error('HUD layout missing');this.layout=await response.json();
-  const mapHash=(window.HALO_MAP?.sourceMapHash||window.parent?.HALO_MAP?.sourceMapHash||'').toLowerCase();
-  const vehiclePresentation=window.parent?.HaloVehiclePresentation??window.HaloVehiclePresentation;
+  const mapHash=(window.HALO_MAP?.sourceMapHash||(window.HaloHost||window.parent)?.HALO_MAP?.sourceMapHash||'').toLowerCase();
+  const vehiclePresentation=(window.HaloHost||window.parent)?.HaloVehiclePresentation??window.HaloVehiclePresentation;
   const vehicleWidgets=[...Object.values(vehiclePresentation?.vehicles??{}).flatMap(v=>v.hud?.widgets??[]),...Object.values(this.layout.supportReticles||{})];
   this.vehicleHudAssets=new Set();
   await Promise.all([...new Set(vehicleWidgets.map(w=>w.file))].map(async file=>{
@@ -470,7 +484,7 @@ export class FirstPersonHud{
   // Per-species unit HUD (spartan chdt + "default" skin, elite chdt + "dervish" skin). Without it
   // every player keeps the Spartan HUD above. HaloPrototype.nativeUnitHud=false opts out.
   this.speciesHud=null;this.speciesHudUnavailable=null;
-  if((window.HaloPrototype??window.parent?.HaloPrototype)?.nativeUnitHud===false)this.speciesHudUnavailable='HaloPrototype.nativeUnitHud=false';
+  if((window.HaloPrototype??(window.HaloHost||window.parent)?.HaloPrototype)?.nativeUnitHud===false)this.speciesHudUnavailable='HaloPrototype.nativeUnitHud=false';
   else try{this.speciesHud=await this.loadSpeciesHud();}catch(error){this.speciesHudUnavailable=String(error?.message||error);}
  }
  // hud-species.json (build-hud-species.cjs): the visor and shield meter widgets through their chud
@@ -522,8 +536,20 @@ export class FirstPersonHud{
    const {pixels:source,coverageOnly}=await nativePixels(placed.bitmap.split('\\').at(-1).split(',')[0]);
    if(coverageOnly&&primary.some((c,i)=>c!==secondary[i]))throw Error('Shield meter needs bitmap channels: '+key);
    const parts=chudMeterShieldPixels(source.data,{primary,secondary,empty,emptyAlphaScale});
-   hud.shield[key]={filled:store(key,':filled',source,parts.filled,placed),empty:emptyAlphaScale>0?store(key,':empty',source,parts.empty,placed):null,anchor:entry.anchorPoint??[640,0],input:r.externalInputs[0]};
+   hud.shield[key]={filled:store(key,':filled',source,parts.filled,placed),empty:emptyAlphaScale>0?store(key,':empty',source,parts.empty,placed):null,anchor:entry.anchorPoint??[640,0],input:r.externalInputs[0],
+    // Flash term of the empty region (chud-simple.mjs chudMeterShieldFlashPixels): colour output E at scalar output E.
+    flash:emptyAlphaScale>0&&r.scalarOutputs[4]==='flash animation'?{source,empty,color:color(species,r,r.colorOutputs[4]),emptyAlphaScale}:null};
   }
+  // Shield flash bleed ("flahsy", chud_meter): the Elite's bitmap is in the table; the Spartan's arrives with the map's
+  // prepared scene (syncShieldSource). mirror horizontal: spartan.chud_definition flahsy bitmap flags = 1.
+  hud.shieldBleed={};hud.bleedTint=(species,source)=>{
+   const key=species+'/shield_meter/flahsy',entry=table.widgets[key],placed=species==='spartan'?this.layout.widgets[key]:entry,r=entry?.render;
+   if(!r||!placed||r.shader!=='meter'||r.scalarOutputs[1]!=='flash animation')return null;
+   const data=chudMeterEmptyTint(source.data,color(species,r,r.colorOutputs[2]),color(species,r,r.colorOutputs[3]));if(!data)return null;
+   return hud.shieldBleed[species]={widget:store(key,'',source,data,placed),anchor:entry.anchorPoint??[640,0],mirrorX:species==='spartan'||entry.mirrorHorizontal===true,
+    emptyAlphaScale:scalar(r,r.scalarOutputs[3]),filledAlphaScale:scalar(r,r.scalarOutputs[2])};
+  };
+  try{const {pixels:source,coverageOnly}=await nativePixels('elite_shield_flash_bleed');if(!coverageOnly)hud.bleedTint('elite',source);}catch{}
   // chud_crosshair colour outputs A/B/C = crosshair normal/enemy/friendly of the skin.
   const base=this.assets.hud_reticles,flat=rgb=>{
    const canvas=document.createElement('canvas');canvas.width=base.width;canvas.height=base.height;const context=canvas.getContext('2d');
@@ -602,6 +628,7 @@ export class FirstPersonHud{
   if(!this.layout||this.shieldSource===local)return;
   this.shieldSource=local;this.shieldFlashProfile=this.shieldRecentProfile=null;this.nativeShieldMeter=null;this.recentShieldCanvas=null;
   delete this.assets.shield_flash_bleed;delete this.assets.shield_recent_damage;
+  for(const key of this.recentShieldCanvases?.keys()??[])delete this.assets['shield_recent_damage@'+key];this.recentShieldCanvases=new Map();
   const entry=local?.scene?.hudShield,generation=++this.shieldGeneration;
   this.shieldSourceStatus=entry?{state:'loading'}:{state:'unavailable',reason:local?'scene-has-no-hud-shield':'scene-unavailable'};
   if(!entry)return;
@@ -620,7 +647,9 @@ export class FirstPersonHud{
    };
    const [flashImage,meterImage]=await Promise.all([flash?image(flash.bitmap):null,recent?image(recent.bitmap):null]);
    if(generation!==this.shieldGeneration)return;
-   if(flash){this.assets.shield_flash_bleed=flashImage;this.shieldFlashProfile=flash;}
+   if(flash){this.assets.shield_flash_bleed=flashImage;this.shieldFlashProfile=flash;
+    const canvas=document.createElement('canvas');canvas.width=flashImage.width;canvas.height=flashImage.height;const context=canvas.getContext('2d');context.drawImage(flashImage,0,0);
+    this.spartanBleedPixels=context.getImageData(0,0,flashImage.width,flashImage.height);if(this.speciesHud)this.speciesHud.shieldBleed.spartan=null;}
    if(recent){
     const canvas=document.createElement('canvas');canvas.width=meterImage.width;canvas.height=meterImage.height;
     const context=canvas.getContext('2d');context.drawImage(meterImage,0,0);
@@ -633,7 +662,10 @@ export class FirstPersonHud{
  }
  drawShieldRecentDamage(cue){
   if(!cue.active||!this.nativeShieldMeter||!this.recentShieldCanvas)return;
-  const source=this.nativeShieldMeter,{width,height}=source,context=this.recentShieldCanvas.getContext('2d'),out=context.createImageData(width,height);
+  // A tile player's band (drawTileShield) has a canvas of its own: the main view's and every tile's go to the host in one presentation.
+  const key=this.recentCanvasKey,name=key==null?'shield_recent_damage':'shield_recent_damage@'+key;let canvas=this.recentShieldCanvas;
+  if(key!=null){canvas=(this.recentShieldCanvases??=new Map()).get(key);if(!canvas){canvas=document.createElement('canvas');canvas.width=this.recentShieldCanvas.width;canvas.height=this.recentShieldCanvas.height;this.recentShieldCanvases.set(key,canvas);this.assets[name]=canvas;if(this.layout.sprites.shield_recent_damage)this.layout.sprites[name]=this.layout.sprites.shield_recent_damage;}}
+  const source=this.nativeShieldMeter,{width,height}=source,context=canvas.getContext('2d'),out=context.createImageData(width,height);
   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
    const fraction=(x+.5)/width,i=(y*width+x)*4;
    // The meter's ColorC is authored white (Icebox); output scalar C (the map's
@@ -642,9 +674,9 @@ export class FirstPersonHud{
    out.data[i]=255;out.data[i+1]=255;out.data[i+2]=255;
    out.data[i+3]=shieldRecentMeterAlpha(source.data[i+3],fraction,cue.current,cue.previous,this.shieldRecentProfile.alphaScale);
   }
-  context.putImageData(out,0,0);this.recentShieldCanvas.chudVersion=(this.recentShieldCanvas.chudVersion|0)+1;
+  context.putImageData(out,0,0);canvas.chudVersion=(canvas.chudVersion|0)+1;
   const widget=this.layout.widgets[this.shieldRecentProfile.widget];
-  this.placedWidget(this.shieldRecentProfile.widget,640,0,1,1,{...widget,bitmap:'ui\\chud\\bitmaps\\shield_recent_damage,bitm'});
+  this.placedWidget(this.shieldRecentProfile.widget,640,0,1,1,{...widget,bitmap:'ui\\chud\\bitmaps\\'+name+',bitm'});
  }
  // 1409A93E0 arrow loop: per live slot, the arrow quad rotated by the slot angle about a
  // pivot 160 units out, anchored on the CHUD crosshair point (halo3.dll 1802EE234 case 16),
@@ -671,7 +703,28 @@ export class FirstPersonHud{
   const drawn=blobs.renderer.draw(sample,{width:rect.width,height:rect.height,dpr,microtexture,microScale:micro.scale,ldrAlpha:1});
   return {drawn,reason:drawn?null:sample?.live?'microtexture-unavailable':'no-live-slot',microtexture,skinIndex,skinFromRecordedModel:true};
  }
- drawHelmetVisor(unit='spartan'){
+ // CHUD widget animations of the in-helmet visor (H3EK ui\chud\spartan / elite .chud_definition,
+ // bitmap widget animation data; ui\chud\animations\*.chud_animation_definition alpha tracks):
+ //  corners / middle bar / elite pieces: initializing 'dimming' 1 -> 0.25 over 1500 ms, active
+ //   'dim_lines' holds 0.25;
+ //  spartan top centre: initializing 'center_dimming' 1 -> 0.4 over 1500 ms, active 'center_hack'
+ //   holds 0.25 (its texture window, scale 0.5,1 offset 0.25,0, is not applied here).
+ // Both initializing tracks share one transition function. The widget starts initializing when its
+ // collection state (unzoomed AND first person) turns true; after a seek that moment is unknown
+ // and the active value is used.
+ visorOpacity(visible,clock){
+  const previous=this.visorTiming,continuous=previous&&Number.isFinite(clock)&&clock>=previous.clock&&clock-previous.clock<=30;
+  let since=null;if(visible&&continuous)since=previous.visible?previous.since:clock;
+  this.visorTiming={visible,clock,since};
+  const steady={lines:.25,center:.25};if(!visible||since===null)return steady;
+  const ms=(clock-since)*1000/60;if(ms>=1500)return steady;
+  try{
+   const blend=globalThis.HaloNativeFunctions.evaluateTagProperty({Function:{Data:VISOR_DIMMING_FUNCTION},__enums:{InputVariable:0,RangeVariable:1}},[ms/1500,0]);
+   if(!Number.isFinite(blend))throw Error('nonfinite');
+   return {lines:1+(.25-1)*blend,center:1+(.4-1)*blend};
+  }catch(error){this.visorFadeUnavailable=error.message;return steady;}
+ }
+ drawHelmetVisor(unit='spartan',opacity={lines:.25,center:.25}){
   const x=this.ctx,visor=this.speciesHud?.visor;
   // Bitmap widget flags "mirror horizontal"/"mirror vertical" add copies reflected about the
   // widget's anchor point (both flags: the doubly reflected copy too).
@@ -679,7 +732,7 @@ export class FirstPersonHud{
    const definition=visor?.[key]??null,copies=[[0,0]];
    if(mirrorX)copies.push([1,0]);if(mirrorY)copies.push([0,1]);if(mirrorX&&mirrorY)copies.push([1,1]);
    for(const [mx,my] of copies){
-    x.save();x.translate(mx?2*ax:0,my?2*ay:0);x.scale(mx?-1:1,my?-1:1);this.placedWidget(key,ax,ay,1,1,definition);x.restore();
+    x.save();x.translate(mx?2*ax:0,my?2*ay:0);x.scale(mx?-1:1,my?-1:1);this.placedWidget(key,ax,ay,key==='spartan/in_helmet_top/center_720'?opacity.center:opacity.lines,1,definition);x.restore();
    }
   };
   if(unit==='elite'&&visor){
@@ -694,52 +747,37 @@ export class FirstPersonHud{
   draw('spartan/in_helmet_bottom/corners_720',640,360,1,0);
   draw('spartan/in_helmet_bottom/middle_bar_720',640,360,1,0);
  }
- draw(data,track,clock,ammo,visible,inspection,target=null,interactionVisible=()=>true){
-  // The pass records into this.recorder; otherwise widgets draw into the projected canvas.
-  const pass=chudCompositor().active();this.ctx=pass?this.recorder:this.projection.ctx;this.chudLayer.visible=false;
-  this.canvas.hidden=pass||!visible;this.blobCanvas.hidden=!visible;if(!visible||!this.layout){this.scopeHud?.hide();this.directionalBlobState={drawn:false,reason:'hud-hidden'};return null;}
-  const c=this.canvas,x=this.ctx,rect=this.stage.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);
-  // Camera and CHUD use the same source precedence and activation age:
-  // native acceptance, recorded playback reconstruction, then inspection.
-  const scopeZoom=scopeZoomFromNativeState(data.nativeZoom)??playbackScopeZoom(data.playbackZoom)??data.zoom;
-  // CHUD state data hides these while the unit is zoomed: H3EK ui\chud\spartan.chud_definition
-  // in_helmet_top/bottom ("unzoomed AND first person"), shield_meter and motion_tracker (hidden state
-  // "zoomed"), and ui\chud\scoreboard.chud_definition variant_name, friendly/enemy_area,
-  // time_remaining and posession_markers (hidden state "zoomed").
-  const zoomed=scopeZoom?.active===true;
-  const scopeWeaponId=data.vehicleHud?null:data.weaponProfile?.nativeMetadataId||data.weaponProfile?.id;
-  if(pass)this.recorder.reset();else this.projection.begin(rect.width,rect.height,dpr,this.scopeHud?.active(scopeWeaponId,scopeZoom));
-  this.drawDirectionalArrows(this.directionalDamage);
-  const helmetVisor=!zoomed&&!data.vehicleHudThirdPerson&&!data.followCamera&&!data.orbitCamera&&data.mode!=='death';
-  // The unit HUD follows the recorded biped: Elite players get the elite chdt and dervish skin.
-  const spartan=recordedAppearance(track,clock,data.order??Infinity)?.model!==1,unit=this.speciesHud&&!spartan?'elite':'spartan';
-  if(helmetVisor)this.drawHelmetVisor(unit);
-  this.scopeState=this.scopeHud?.draw(x,scopeWeaponId,scopeZoom,{width:rect.width,height:rect.height,dpr},data.laserCharge,ammo)??{visible:false};
-  const scale=2;
-  x.fillStyle='#9bdcff';x.font='italic 20px system-ui';
-  const text=(s,a,b)=>this.nativeText.draw(x,s,a,b);
-  // Safe frame is applied by CHUD projection, never added to widget anchors.
-  const safeX=0,safeY=0;
-  this.equipmentState=this.equipmentHud?.draw(x,data,track,clock,{safeX,safeY},inspection)??null;
-  const grenadeState=grenadeHudState(data.grenades,clock,data.order??Infinity,inspection),counts=grenadeState.counts;
-  for(const [i,kind]of ['frag','plasma','brute','firebomb'].entries()){
-   const definition=this.scoreLayout.grenades.widgets[kind],[dx,dy]=definition.placement['origin offset'].split(',').map(Number),a=i*this.scoreLayout.grenades.spacing+dx,opacity=grenadeState.opacity[i];
-   x.globalAlpha=opacity;this.nativeText.placed(x,Number.isFinite(counts?.[i])?String(counts[i]):'?',a,dy,definition.text);
-   const grenadeWidget=part=>unit==='elite'?this.speciesHud.widgets['elite/'+kind+'_grenade/'+part]:null;
-   this.placedWidget('spartan/'+kind+'_grenade/schematic',a,dy,opacity,1,grenadeWidget('schematic'));
-   // <unit>.chud_definition <kind>_grenade/hilight while selected: grenade_scematics sequence 4
-   // (spartan) or 5 at its own offset/scale (elite).
-   if(grenadeState.selected===i)this.placedWidget('spartan/'+kind+'_grenade/hilight',a,dy,opacity,1,grenadeWidget('hilight'));
-  }x.globalAlpha=1;
+ // The shield meter's widgets in tag order (draw() and the multi-view tile shield layer); record=false only computes the states.
+ drawShieldWidgets(data,track,clock,inspection,zoomed,spartan,unit,record=true){
   const shield=inspection?null:shieldAt(track,clock,data.order??Infinity),fill=shield?Math.max(0,Math.min(1,shield.value)):0;
-  if(!zoomed){if(this.speciesHud){
+  const flashProfile=this.shieldFlashProfile;
+  // Elites share the Spartan widget's flash animation (both chdts name ui\chud\animations\shields_out).
+  const shieldFlash=!inspection&&(spartan||!!this.speciesHud?.shieldBleed?.[unit])?shieldFlashAt(data.shieldInputs?.[track.id],track,clock,data.order??Infinity,data.rate?.value,flashProfile):{active:false,reason:inspection?'inspection':'non-spartan-model',ageMs:null};
+  let bleedDrawn=false;const flashing=shieldFlash.active?shieldFlash.flashAmount:null;
+  if(record&&!zoomed){if(this.speciesHud){
+   // Tag order: flahsy (the bleed) first, then border and meter. While the shield is empty all three are in their
+   // flashing state with the same looped Flash amount.
+   if(flashing!==null){
+    let bleed=this.speciesHud.shieldBleed[unit];
+    if(bleed==null&&unit==='spartan'&&this.spartanBleedPixels)bleed=this.speciesHud.bleedTint('spartan',this.spartanBleedPixels)??(this.speciesHud.shieldBleed.spartan=false);
+    if(bleed){const x=this.ctx,[ax,ay]=bleed.anchor,opacity=bleed.emptyAlphaScale+(bleed.filledAlphaScale-bleed.emptyAlphaScale)*flashing;
+     for(const mirrored of bleed.mirrorX?[0,1]:[0]){x.save();x.translate(mirrored?2*ax:0,0);x.scale(mirrored?-1:1,1);this.placedWidget(null,ax,ay,opacity,1,bleed.widget);x.restore();}bleedDrawn=true;}
+   }
+   const flashEmpty=(part,m)=>{
+    const f=m.flash,key=this.recentCanvasKey,name='unit-hud:'+unit+'/shield_meter/'+part+':flash'+(key==null?'':'@'+key);let canvas=this.assets[name];
+    if(!canvas){canvas=document.createElement('canvas');canvas.width=f.source.width;canvas.height=f.source.height;this.assets[name]=canvas;const base=m.empty.bitmap.split('\\').at(-1).split(',')[0];if(this.layout.sprites[base])this.layout.sprites[name]=this.layout.sprites[base];}
+    const context=canvas.getContext('2d'),image=context.createImageData(canvas.width,canvas.height);
+    chudMeterShieldFlashPixels(f.source.data,{empty:f.empty,flash:f.color,emptyAlphaScale:f.emptyAlphaScale},flashing,image.data);
+    context.putImageData(image,0,0);canvas.chudVersion=(canvas.chudVersion|0)+1;
+    return {...m.empty,bitmap:'unit-hud\\'+name+',bitm'};
+   };
    // chud_meter_shield with scalar A = clamp(input,0,1)*255 (halo3.dll 1802CEDB3..CEDC3, 255.0 at
    // 180847428): texels at u <= value are filled, the rest take the empty colour. border's input A
    // is "zero"; meter_sup2/3/4 draw while their overshield state bit is set (shield > 1/2/3).
    const meter=(part,value)=>{
     const m=this.speciesHud.shield[unit+'/shield_meter/'+part],[ax,ay]=m.anchor;
     if(value>0)this.placedWidget(null,ax,ay,1,value,m.filled);
-    if(value<1&&m.empty)this.placedWidget(null,ax,ay,1,1,m.empty,value);
+    if(value<1&&m.empty)this.placedWidget(null,ax,ay,1,1,flashing!==null&&m.flash?flashEmpty(part,m):m.empty,value);
    };
    meter('border',0);meter('meter',fill);
    if(shield)for(const n of [2,3,4])if(shield.value>n-1)meter('meter_sup'+n,Math.max(0,Math.min(1,shield.value-(n-1))));
@@ -760,16 +798,99 @@ export class FirstPersonHud{
    if(widget&&this.assets[name])this.placedWidget(null,640,0,.75,Math.max(0,Math.min(1,shield.value-threshold)),{...widget,bitmap:'ui\\chud\\bitmaps\\'+name+',bitm'});
   }
   }}
-  const flashProfile=this.shieldFlashProfile;
-  this.directionalBlobState=this.drawDirectionalBlobs(this.directionalDamageBlobs,spartan?0:1,rect,dpr);
   const shieldRecentDamage=!inspection&&spartan?shieldRecentDamageAt(track,clock,data.order??Infinity,data.rate?.value??60,this.shieldRecentProfile):{active:false,reason:inspection?'inspection':'non-spartan-model',exactParity:false};
-  if(shieldRecentDamage.active&&!zoomed)this.drawShieldRecentDamage(shieldRecentDamage);
-  const shieldFlash=!inspection&&spartan?shieldFlashAt(data.shieldInputs?.[track.id],track,clock,data.order??Infinity,data.rate?.value,flashProfile):{active:false,reason:inspection?'inspection':'non-spartan-model',ageMs:null};
+  if(record&&shieldRecentDamage.active&&!zoomed)this.drawShieldRecentDamage(shieldRecentDamage);
   // H3EK's non-weapon Flash bit 0x0002 means "shield empty" for this widget;
   // TagTool labels the same H3 bit ShieldsHeavyDamage. Recorded vitality
-  // supplies the empty transition; native flash pulse timing is unresolved.
+  // supplies the empty transition; the pulse is the looped Flash channel (shieldFlashAt).
   // Opacity follows the authored Flash channel and Meter scalar-B alpha blend.
-  if(shieldFlash.active&&!zoomed)this.placedWidget(flashProfile.widget,640,0,shieldFlash.opacityScale);
+  if(record&&shieldFlash.active&&!zoomed&&!bleedDrawn&&!this.speciesHud)this.placedWidget(flashProfile.widget,640,0,shieldFlash.opacityScale);
+  return {shield,shieldRecentDamage,shieldFlash,flashProfile};
+ }
+ // One multi-view tile player's shield widgets into `recorder` (preview.js drawTileShield): the CHUD rules of draw() for that player
+ // (species, zoom hides the meter, recorded vitality / shield inputs), with a recent-damage band canvas of the player's own (`key`),
+ // since the tile layers of one presentation go to the host together.
+ drawTileShield(recorder,data,track,clock,zoomed,key){
+  if(!this.layout||!recorder)return null;const saved=this.ctx,savedKey=this.recentCanvasKey;this.ctx=recorder;this.recentCanvasKey=key;
+  try{const spartan=recordedAppearance(track,clock,data.order??Infinity)?.model!==1,unit=this.speciesHud&&!spartan?'elite':'spartan';
+   const r=this.drawShieldWidgets(data,track,clock,false,zoomed,spartan,unit,true);return {shield:r.shield?.value??null,recent:r.shieldRecentDamage.active===true,flash:r.shieldFlash.active===true};}
+  finally{this.ctx=saved;this.recentCanvasKey=savedKey;}
+ }
+ // Widget timers and the motion sensor belong to one player's CHUD (the engine keeps them in the per-user CHUD state). This one
+ // instance also draws every multi-view tile HUD, so each player gets its own set (12-08): shared, each tile draw restarted the
+ // main view's low-ammo flash and ping sweep and cleared the sensor's tracked objects and blip trails, and the reverse.
+ useViewState(track){
+  const id=track?.playerId??track?.slot??track?.id??null;if(id===this.viewStateId)return;
+  const fields=['ammoFlashTimer','ammoFlashClock','pingTimer','pingClock','pingDebt','motionSensor','sensorCadence'],sets=this.viewStates??=new Map();
+  if(this.viewStateId!==undefined){const own={};for(const f of fields)own[f]=this[f];sets.set(this.viewStateId,own);}
+  const next=sets.get(id);
+  if(next)for(const f of fields)this[f]=next[f];
+  else if(this.viewStateId!==undefined){this.ammoFlashTimer=new ChudWidgetTimer();this.ammoFlashClock=null;if(this.pingTimer){this.pingTimer=new ChudWidgetTimer();this.pingClock=null;this.pingDebt=0;}if(this.motionSensor){this.motionSensor=new MotionSensor();this.sensorCadence=new SensorCadence();}}
+  if(sets.size>32)sets.clear();
+  this.viewStateId=id;
+ }
+ draw(data,track,clock,ammo,visible,inspection,target=null,interactionVisible=()=>true){
+  this.useViewState(track);
+  // The pass records into this.recorder; otherwise widgets draw into the projected canvas.
+  const pass=chudCompositor().active();this.ctx=pass?this.recorder:this.projection.ctx;this.chudLayer.visible=false;if(this.sideLayers!==false)this.arrowLayer.visible=false;
+  // visible==='dead': the viewed player's death camera. The unit HUD is gone, but uichudscoreboard.chud_definition
+  // (variant_name, friendly/enemy_area, time_remaining; state data = skin + game engine state, no unit condition) keeps
+  // drawing until the scoreboard screen opens (engine recording, Assembly asq_descent 1946-2115 shown, 2130-2215 not).
+  // The block fades out against the board's fade-in (ui fade_in_250: alpha 0 until 125 ms, 1 at 250 ms).
+  const deadOnly=visible==='dead',boardMs=data.nativeScoreboard?.visible===true?data.nativeScoreboard.elapsedMs??Infinity:-1,boardAlpha=boardMs>=250?1:boardMs>125?(boardMs-125)/125:0;
+  if(deadOnly&&(inspection||boardAlpha>=1))visible=false;
+  this.canvas.hidden=pass||!visible;if(this.sideLayers!==false)this.blobCanvas.hidden=!visible||deadOnly;if(!visible||!this.layout){this.scopeHud?.hide();
+   // A hidden HUD (the viewed player is dead) has no damage glow: drop the layer the host keeps drawing in the native view.
+   if(this.sideLayers!==false)chudCompositor().setLayer('damage-blobs',null);
+   this.directionalBlobState={drawn:false,reason:'hud-hidden'};return null;}
+  if(deadOnly){
+   const rect=this.stage.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);
+   this.scopeHud?.hide();if(this.sideLayers!==false)chudCompositor().setLayer('damage-blobs',null);this.directionalBlobState={drawn:false,reason:'hud-hidden'};
+   if(pass)this.recorder.reset();else this.projection.begin(rect.width,rect.height,dpr,false);
+   const x=this.ctx,alpha=x.globalAlpha;x.globalAlpha=1-boardAlpha;const scores=this.drawScores(data.scoreboard,track);x.globalAlpha=alpha;
+   if(pass)this.chudLayer.visible=true;else this.projection.end();
+   return {deadOnly:true,scores,chudPass:{active:pass,commands:pass?this.recorder.commands.length:null}};
+  }
+  const c=this.canvas,x=this.ctx,rect=this.stage.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);
+  // Camera and CHUD use the same source precedence and activation age:
+  // native acceptance, recorded playback reconstruction, then inspection.
+  const scopeZoom=scopeZoomFromNativeState(data.nativeZoom)??playbackScopeZoom(data.playbackZoom)??data.zoom;
+  // CHUD state data hides these while the unit is zoomed: H3EK ui\chud\spartan.chud_definition
+  // in_helmet_top/bottom ("unzoomed AND first person"), shield_meter and motion_tracker (hidden state
+  // "zoomed"), and ui\chud\scoreboard.chud_definition variant_name, friendly/enemy_area,
+  // time_remaining and posession_markers (hidden state "zoomed").
+  const zoomed=scopeZoom?.active===true;
+  const scopeWeaponId=data.vehicleHud?null:data.weaponProfile?.nativeMetadataId||data.weaponProfile?.id;
+  if(pass)this.recorder.reset();else this.projection.begin(rect.width,rect.height,dpr,this.scopeHud?.active(scopeWeaponId,scopeZoom));
+  // The presented view's arrows go to the ldr layer (a multi-view tile draw keeps them in its own picture, as it does the blobs).
+  if(pass&&this.sideLayers!==false){const saved=this.ctx;this.arrowRecorder.reset();this.ctx=this.arrowRecorder;try{this.drawDirectionalArrows(this.directionalDamage);}finally{this.ctx=saved;}this.arrowLayer.visible=this.arrowRecorder.commands.length>0;}
+  else this.drawDirectionalArrows(this.directionalDamage);
+  const helmetVisor=!zoomed&&!data.vehicleHudThirdPerson&&!data.followCamera&&!data.orbitCamera&&data.mode!=='death';
+  // The unit HUD follows the recorded biped: Elite players get the elite chdt and dervish skin.
+  const spartan=recordedAppearance(track,clock,data.order??Infinity)?.model!==1,unit=this.speciesHud&&!spartan?'elite':'spartan';
+  const visorOpacity=this.visorOpacity(helmetVisor,clock);if(helmetVisor)this.drawHelmetVisor(unit,visorOpacity);
+  this.scopeState=this.scopeHud?.draw(x,scopeWeaponId,scopeZoom,{width:rect.width,height:rect.height,dpr},data.laserCharge,ammo,this.speciesHud?.skins?.[unit]??null)??{visible:false};
+  const scale=2;
+  x.fillStyle='#9bdcff';x.font='italic 20px system-ui';
+  const text=(s,a,b)=>this.nativeText.draw(x,s,a,b);
+  // Safe frame is applied by CHUD projection, never added to widget anchors.
+  const safeX=0,safeY=0;
+  this.equipmentState=this.equipmentHud?.draw(x,data,track,clock,{safeX,safeY},inspection)??null;
+  const grenadeState=grenadeHudState(data.grenades,clock,data.order??Infinity,inspection),counts=grenadeState.counts;
+  for(const [i,kind]of ['frag','plasma','brute','firebomb'].entries()){
+   const definition=this.scoreLayout.grenades.widgets[kind],[dx,dy]=definition.placement['origin offset'].split(',').map(Number),a=i*this.scoreLayout.grenades.spacing+dx,opacity=grenadeState.opacity[i];
+   x.globalAlpha=opacity;this.nativeText.placed(x,Number.isFinite(counts?.[i])?String(counts[i]):'?',a,dy,definition.text);
+   const grenadeWidget=part=>unit==='elite'?this.speciesHud.widgets['elite/'+kind+'_grenade/'+part]:null;
+   this.placedWidget('spartan/'+kind+'_grenade/schematic',a,dy,opacity,1,grenadeWidget('schematic'));
+   // <unit>.chud_definition <kind>_grenade/hilight while selected: grenade_scematics sequence 4
+   // (spartan) or 5 at its own offset/scale (elite).
+   if(grenadeState.selected===i)this.placedWidget('spartan/'+kind+'_grenade/hilight',a,dy,opacity,1,grenadeWidget('hilight'));
+  }x.globalAlpha=1;
+  // The shield meter widgets (meter, overshield layers, recent-damage band, flash). A multi-view tile HUD picture leaves them out
+  // (omitShield): preview.js draws them for every tile player each presentation (drawTileShield) so they flash live in the cells.
+  const {shield,shieldRecentDamage,shieldFlash,flashProfile}=this.drawShieldWidgets(data,track,clock,inspection,zoomed,spartan,unit,this.omitShield!==true);
+  // A multi-view tile draw (preview.js drawTile) leaves the blob canvas to the presented view.
+  if(this.sideLayers!==false)this.directionalBlobState=this.drawDirectionalBlobs(this.directionalDamageBlobs,spartan?0:1,rect,dpr);
   let reticleSize={width:0},weaponMeter={source:null,borderVisible:false,fillVisible:false,valueKnown:false};this.dualHudState=null;
   let lowAmmoFlash={active:false,amount:0,timerMs:0};
   if(data.weaponSupported!==false&&!data.vehicleHud){
@@ -784,10 +905,14 @@ export class FirstPersonHud{
    // One weapon's ammo area: right hand (primary) or, when dual wielding, the left-hand collection
    // of the secondary weapon's chdt (weapon armed state "left hand", top-left anchor).
    const ammoArea=(config,ammo,fallbackText,flash=0)=>{
-   if(ammo.mode==='none'||config.textAmmo)return null;
+   // A weapon without ammunition still has its chdt ammo area when that area's meter reads "weapon battery" (golf_club.chud_definition
+   // = the hammer's layout: scematic, divider, meter on energy_meters, battery_life). Engine video (Assembly asq_descent_4127F544,
+   // ticks 1793..1819, golf club, infinite ammo variant): club icon, divider, infinity glyph and a full bar.
+   const batteryArea=ammo.mode==='battery'||ammo.mode==='none'&&/energy_meter/.test(this.layout.widgets[config.ammoWidget]?.bitmap||'');
+   if(ammo.mode==='none'&&!batteryArea||config.textAmmo)return null;
    let weaponMeter={source:null,borderVisible:false,fillVisible:false,valueKnown:false};
    const weaponKey=config.weaponWidget||'battle-rifle/ammo_area/scematic',ammoKey=config.ammoWidget||'battle-rifle/ammo_area/meter',groupKey=weaponKey.split('/').slice(0,-1).join('/');
-   const sourceMapHash=(window.HALO_MAP?.sourceMapHash||window.parent?.HALO_MAP?.sourceMapHash||'').toLowerCase();
+   const sourceMapHash=(window.HALO_MAP?.sourceMapHash||(window.HaloHost||window.parent)?.HALO_MAP?.sourceMapHash||'').toLowerCase();
    const authored=this.layout.mapSpecificHud?.[sourceMapHash]?.ammoGroups?.[groupKey]??this.layout.weaponHud?.[groupKey];
    const parent=authored?.placement,[parentDx,parentDy]=(parent?.['origin offset']||'12,-8').split(',').map(Number);
    const anchor=parent?.['anchor type']||'TopRight',ax=(anchor==='TopLeft'?0:1280)+parentDx,ay=parentDy;
@@ -800,7 +925,7 @@ export class FirstPersonHud{
    const dividerKey=groupKey+'/divider',divider=bitmap(dividerKey)||this.layout.widgets[dividerKey];
    if(divider)this.placedWidget(dividerKey,ax,ay,1,1,this.dividerWidget(divider,chudSkin));
   const loaded=inspection?null:ammo.loaded,capacity=ammo.capacity||36;
-  if(ammo.mode==='battery'){
+  if(batteryArea){
     // Icebox's Sentinel Beam chdt 5085 drives this meter from H3 MCC
     // WeaponHeatFraction (external input 10), not weapon battery. The film
     // has no heat sample, so preserve the authored border without inventing
@@ -822,8 +947,8 @@ export class FirstPersonHud{
     weaponMeter={source:'RoundsLoaded',borderVisible:borderShown,fillVisible:loaded!==null&&shown(ammoKey),valueKnown:loaded!==null};
    }else if(shown(ammoKey))this.ammoMeter(ammoKey,ax,ay,loaded??null,bitmap(ammoKey),flash,chudSkin);
    weaponMeter.zoomHidden=[ammoKey,groupKey+'/meter_border'].filter(key=>!shown(key));
-   const ammoText=config.ammoTextInput==='loaded'?(inspection?'--':loaded===null?'?':String(loaded)):ammoReserveText(ammo,inspection);
-   const textPlacement=authored?.texts?.[ammo.mode==='battery'?'battery_life':'ammo_count'];
+   const ammoText=config.ammoTextInput==='loaded'?(inspection?'--':loaded===null?'?':String(loaded)):ammoReserveText(batteryArea?{...ammo,mode:'battery'}:ammo,inspection);
+   const textPlacement=authored?.texts?.[batteryArea?'battery_life':'ammo_count'];
    if(textPlacement)this.nativeText.placed(x,ammoText,ax,ay,textPlacement);
    else if(fallbackText)text(ammoText,1137,23,22);
    return weaponMeter;
@@ -904,7 +1029,7 @@ export class FirstPersonHud{
   // The sensor updates once per CHUD update (every rendered frame, DLL 0x1802CFB7F/0x1802CFB8A)
   // whether or not the widget draws: one update per MCC frame since the previous draw
   // (motion-sensor.mjs SensorCadence). HaloPrototype.motionTrackerCadence=false samples once per draw.
-  const sensorParent=window.parent??window,sensorInputs=inspection?null:motionSensorInputs(data,track,clock,window.HaloPlayback.sampleTrack,sensorParent.HALO_REPLAY,sensorParent.HaloGameModeState);
+  const sensorParent=(window.HaloHost||window.parent)??window,sensorInputs=inspection?null:motionSensorInputs(data,track,clock,window.HaloPlayback.sampleTrack,sensorParent.HALO_REPLAY,sensorParent.HaloGameModeState);
   const sensorOn=inspection||(sensorInputs?sensorEnabled(sensorInputs.traits):motionSensorTrackAlive(data,clock)(track));
   const trackerVisible=!zoomed&&sensorOn;
   const sensorNavpoints=motionSensorNavpoints(window.slicePreview?.state?.playerNavpoints,track);
@@ -968,7 +1093,7 @@ export class FirstPersonHud{
   if(zoomed){this.whoAmIState={placement:null,reason:'zoomed'};this.possessionState={visible:false,reason:'zoomed'};}
   const scores=inspection||zoomed?[]:this.drawScores(data.scoreboard,track);
   const roundIntro=inspection?{visible:false,unsupported:'inspection'}:this.drawRoundIntro(data.scoreboard,track);
-  const gunGameTimer=inspection?{visible:false,reason:'inspection'}:this.drawGunGameTimer(data.scoreboard,track,!zoomed);
+  const gunGameTimer=inspection?{visible:false,reason:'inspection'}:this.drawGunGameTimer(data.scoreboard,track,!zoomed);const gunGameNextTier=inspection?{visible:false,reason:'inspection'}:this.drawGunGameNextTier(data.scoreboard,track,!zoomed);
   const armingMeter=inspection?{active:false,reason:'inspection'}:this.drawArmingMeter(data.scoreboard,track);
   // The frame may carry a native pickup packet for inspection. Text stays
   // hidden until the native selector and final glyph/layout are captured.
@@ -979,7 +1104,7 @@ export class FirstPersonHud{
   if(pass)this.chudLayer.visible=true;else this.projection.end();
   this.canvas.setAttribute('aria-label',interactions.visible?'First-person HUD: '+interactions.text:'First-person HUD');
   const chudPass={active:pass,commands:pass?this.recorder.commands.length:null,unsupported:pass?[...this.recorder.unsupported]:[],reason:pass?null:chudCompositor().failed??(chudCompositor().hookSeen?'HaloPrototype.chudPass=false':'post-composite-hook-not-seen')};
-  return {chudPass,unitHud:{unit,species:spartan?'spartan':'elite',native:!!this.speciesHud,reason:this.speciesHudUnavailable},dualHud:this.dualHudState??null,scope:this.scopeState,directionalBlobs:this.directionalBlobState,vehicleHud,helmetVisor,zoomed,scores,backpack,shield:shield?.value??null,shieldAssumed:shield?.assumed??false,shieldSource:shield?.source??null,shieldRecentDamage:{...shieldRecentDamage,sourceTag:this.shieldRecentProfile?.bitmap.tag??null,rangeInput:this.shieldRecentProfile?.rangeInput??null,rangeBindingVerified:this.shieldRecentProfile?.rangeBindingVerified===true,exactParity:false},shieldFlash:{...shieldFlash,sourceTag:flashProfile?.bitmap.tag??null,trigger:flashProfile?.trigger??null,authoredState:flashProfile?.authoredState??null,curveApplied:flashProfile?.animation?.curve==='Spline2-cubic-smoothstep',meterScalarMappingVerified:flashProfile?.animation?.curve==='Spline2-cubic-smoothstep',shieldEmptyFlagVerified:flashProfile?.authoredState==='H3EK Flash.NonWeapon.ShieldEmpty',nativeFlashTransitionVerified:false,exactParity:false},grenades:counts??null,contacts,motionTracker:{visible:trackerVisible,enabled:sensorOn,variant:trackerVariant,rangeMeters:rangeLabelMeters,rangeLabel,rangeLabelBits:rangeBits,ping:pingTime===null?null:{timerMs:this.pingTimer.ms,timeMs:pingTime,scale:pingScale,alpha:pingAlpha},rangeWorldUnits:this.motionSensor.cbc,trackingRadius:this.motionSensor.cb8,traitFlags:this.motionSensor.flags,newestSample:this.motionSensor.newest,custom:this.motionSensor.custom.length,cadenceHz:cadence?.hz??null,updates:sensorSteps.length,settleMs:sensorSettleMs,unresolved:sensorUnresolved,source:'halo3.dll 0x18032D374/0x18032DA98/0x1802F3904'},ammo:inspection?null:ammo,weaponMeter,lowAmmoFlash,pickupPrompt,interactions,roundIntro,armingMeter,gunGameTimer,possession:this.possessionState??null,whoAmI:inspection?null:this.whoAmIState??null,nativeArtwork:true,uniformScale:scale,reticle:{enemy:target?.state==='enemy',state:target?.state??'normal',source:target?.source??null,targetId:target?.id??null,width:reticleSize.width}};
+  return {chudPass,unitHud:{unit,species:spartan?'spartan':'elite',native:!!this.speciesHud,reason:this.speciesHudUnavailable},dualHud:this.dualHudState??null,scope:this.scopeState,directionalBlobs:this.directionalBlobState,vehicleHud,helmetVisor,zoomed,scores,backpack,shield:shield?.value??null,shieldAssumed:shield?.assumed??false,shieldSource:shield?.source??null,shieldRecentDamage:{...shieldRecentDamage,sourceTag:this.shieldRecentProfile?.bitmap.tag??null,rangeInput:this.shieldRecentProfile?.rangeInput??null,rangeBindingVerified:this.shieldRecentProfile?.rangeBindingVerified===true,exactParity:false},shieldFlash:{...shieldFlash,sourceTag:flashProfile?.bitmap.tag??null,trigger:flashProfile?.trigger??null,authoredState:flashProfile?.authoredState??null,curveApplied:flashProfile?.animation?.curve==='Spline2-cubic-smoothstep',meterScalarMappingVerified:flashProfile?.animation?.curve==='Spline2-cubic-smoothstep',shieldEmptyFlagVerified:flashProfile?.authoredState==='H3EK Flash.NonWeapon.ShieldEmpty',nativeFlashTransitionVerified:false,exactParity:false},grenades:counts??null,contacts,motionTracker:{visible:trackerVisible,enabled:sensorOn,variant:trackerVariant,rangeMeters:rangeLabelMeters,rangeLabel,rangeLabelBits:rangeBits,ping:pingTime===null?null:{timerMs:this.pingTimer.ms,timeMs:pingTime,scale:pingScale,alpha:pingAlpha},rangeWorldUnits:this.motionSensor.cbc,trackingRadius:this.motionSensor.cb8,traitFlags:this.motionSensor.flags,newestSample:this.motionSensor.newest,custom:this.motionSensor.custom.length,cadenceHz:cadence?.hz??null,updates:sensorSteps.length,settleMs:sensorSettleMs,unresolved:sensorUnresolved,source:'halo3.dll 0x18032D374/0x18032DA98/0x1802F3904'},ammo:inspection?null:ammo,weaponMeter,lowAmmoFlash,pickupPrompt,interactions,roundIntro,armingMeter,gunGameTimer,gunGameNextTier,possession:this.possessionState??null,whoAmI:inspection?null:this.whoAmIState??null,nativeArtwork:true,uniformScale:scale,reticle:{enemy:target?.state==='enemy',state:target?.state??'normal',source:target?.source??null,targetId:target?.id??null,width:reticleSize.width}};
  }
  // chud_sensor pixel: bitmap x vertex colour (skin colour through the display encode, as the other
  // CHUD colours); the vertex alpha byte is applied by the caller.
@@ -1057,7 +1182,10 @@ export class FirstPersonHud{
    }
    for(const w of collection.texts){
     if(!shown(w.state))continue;
-    const rgb=color(w.render.outputs[0],w.render);
+    // chud_simple at a white glyph texel (G = B = 1): primary (output A) + highlight (output C);
+    // secondary weighs (1 - G) = 0. Standoff bffc84a3 tick 60/180: "Capture the enemy Flag" =
+    // red friendly (0.384,0.043,0.043) + custom A 88 -> (222,167,167) on screen, engine (222,172,164).
+    const outs=w.render.outputs.map(name=>color(name,w.render)),rgb=outs[0]&&[0,1,2].map(c=>Math.min(255,outs[0][c]+(outs[2]?.[c]??0)));
     // The scoreboard draws this font type with the same installed font.
     if(w.placement.anchor!=='parent'||w.font!=='full screen hud message'||!['simple','text simple'].includes(w.render.shader)||!rgb){skip('Unsupported intro text '+w.name);continue;}
     x.save();x.fillStyle='rgb('+chudDisplayColor(rgb).join(',')+')';
@@ -1094,7 +1222,7 @@ export class FirstPersonHud{
    const marker=this.scoreLayout.widgets.posession_markers.bitmaps.find(b=>b.fields['artist name']==='who_am_i'),p=marker.placement;
    const [dx,dy]=p['origin offset'].split(',').map(Number),[ox,oy]=p['widget origin'].split(',').map(Number),scale=+p['widget scale'].split(',')[0]||1;
    const width=this.scoreArrow.width*scale,height=this.scoreArrow.height*scale;
-   const leading=(window.HaloPrototype??window.parent?.HaloPrototype)?.whoAmILeadingRow===true,row=leading?0:shown.indexOf(own);
+   const leading=(window.HaloPrototype??(window.HaloHost||window.parent)?.HaloPrototype)?.whoAmILeadingRow===true,row=leading?0:shown.indexOf(own);
    if(row>=0){
     const rowBottom=720-(shown.length-1-row)*this.scoreLayout.spacing;
     x.drawImage(this.scoreArrow,1280+dx-scoreWidth-(ox+1)*width/2,rowBottom+dy-(oy+1)*height/2,width,height);
@@ -1130,7 +1258,10 @@ export class FirstPersonHud{
  // 1.2, font "full screen hud message", text simple colour output A = highlight. Strings
  // ui\hud\hud_messages gun_game_next_tier_timer_shared "NEXT SHARED TIER IN " and
  // gun_game_next_tier_timer "NEXT PERSONAL TIER IN " (English); U+E470 -> 0x1802ea528.
- // The custom a widget next_tier (icon string gun_game_next_tier) is not drawn here.
+ // Text widget next_tier ("variant custom a AND unzoomed", origin offset (0,-80), widget scale (0,0) = unscaled, same
+ // font, no render block): string gun_game_next_tier = U+E471 alone, expanded by 0x1802ea5b4 into the next tier's item
+ // icon characters (game-mode-state.js gunGameChud nextTierText; glyphs = MCC font_package_icon_x3 icon_x3ixedsys-hud).
+ // Engine video (Assembly asq_descent_4127F544, tick 2353) draws the icons in the timer text's colour.
  drawGunGameTimer(board,track,unzoomed){
   if(board?.engineType!==12)return {visible:false,reason:'not-gun-game'};
   const state=Number.isInteger(track?.slot)?board.gameMode?.gunGame?.[track.slot]:null;
@@ -1143,6 +1274,19 @@ export class FirstPersonHud{
   const x=this.ctx;x.save();x.fillStyle=this.scoreHighlight;
   const bounds=this.nativeText.placed(x,text,640,720,{'origin offset':'0,-110','widget origin':'0,-1','widget scale':'1.2,1.2'});x.restore();
   return {visible:true,text,bounds,widget:state.customC?'next_tier_shared_timer':'next_tier_self_timer',state};
+ }
+ drawGunGameNextTier(board,track,unzoomed){
+  if(board?.engineType!==12)return {visible:false,reason:'not-gun-game'};
+  const state=Number.isInteger(track?.slot)?board.gameMode?.gunGame?.[track.slot]:null;
+  if(!state)return {visible:false,reason:'gun-game-state-unavailable'};
+  if(!unzoomed)return {visible:false,reason:'zoomed'};
+  if(!state.customA)return {visible:false,reason:'custom-a-clear'};
+  const text=state.nextTierText;if(text==null)return {visible:false,reason:'icons-unavailable'};
+  if(!text)return {visible:true,text,bounds:null,widget:'next_tier'};
+  try{this.nativeText.measure(text);}catch(error){return {visible:false,reason:error.message};}
+  const x=this.ctx;x.save();x.fillStyle=this.scoreHighlight;
+  const bounds=this.nativeText.placed(x,text,640,720,{'origin offset':'0,-80','widget origin':'0,-1','widget scale':'1,1'});x.restore();
+  return {visible:true,text,bounds,widget:'next_tier'};
  }
  // Assault arming meter (scoreboard CHUD "arming_meter", halo3.dll 0x1aaab0).
  // Drawn only when every native input resolves; the carried-bomb test (weapon

@@ -29,7 +29,7 @@ function sourceEnvelope(geometry){
  envelopes.set(geometry,source);return source;
 }
 
-export function prepareAnimatedBounds(mesh,{worldExtrusion=0}={}){
+function prepareAnimatedBounds(mesh,{worldExtrusion=0}={}){
  if(!mesh.isSkinnedMesh)return false;
  const source=sourceEnvelope(mesh.geometry);
  const supported=source.supported&&source.entries.every(e=>mesh.skeleton?.bones[e.bone]&&mesh.skeleton.boneInverses[e.bone])&&Number.isFinite(worldExtrusion);

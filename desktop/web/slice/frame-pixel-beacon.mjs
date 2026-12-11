@@ -1,10 +1,10 @@
 // Diagnostic-only identity marker. It belongs in the SAME WebGL framebuffer as
 // the game image, after the final image pass and before the draw-return event.
 // No renderer calls, texture allocation, or framebuffer writes occur when off.
-export const FRAME_BEACON_COLUMNS = 16;
-export const FRAME_BEACON_ROWS = 8;
-export const FRAME_BEACON_BYTES = 16;
-export const FRAME_BEACON_TICKS_PER_UNIT = 1024;
+const FRAME_BEACON_COLUMNS = 16;
+const FRAME_BEACON_ROWS = 8;
+const FRAME_BEACON_BYTES = 16;
+const FRAME_BEACON_TICKS_PER_UNIT = 1024;
 
 const MAGIC = [0xa5, 0x5a];
 const UINT32_MAX = 0xffffffff;
@@ -20,11 +20,6 @@ function put32(bytes, offset, value) {
   bytes[offset + 3] = value & 255;
 }
 
-function get32(bytes, offset) {
-  return ((bytes[offset] * 0x1000000) +
-    (bytes[offset + 1] << 16) + (bytes[offset + 2] << 8) + bytes[offset + 3]) >>> 0;
-}
-
 function crc16(bytes) {
   let crc = 0xffff;
   for (const byte of bytes) {
@@ -35,7 +30,7 @@ function crc16(bytes) {
   return crc;
 }
 
-export function encodeFramePixelBeacon({frameId, requestId, clock}) {
+function encodeFramePixelBeacon({frameId, requestId, clock}) {
   const fixedClock = Math.round(clock * FRAME_BEACON_TICKS_PER_UNIT);
   if (!uint32(frameId) || !uint32(requestId) || !Number.isFinite(clock) || clock < 0 || !uint32(fixedClock))
     return null;
@@ -55,28 +50,6 @@ export function encodeFramePixelBeacon({frameId, requestId, clock}) {
     rgba[pixel + 3] = 255;
   }
   return {bytes, rgba, frameId, requestId, clock: fixedClock / FRAME_BEACON_TICKS_PER_UNIT};
-}
-
-export function decodeFramePixelBeacon(rgba, width = FRAME_BEACON_COLUMNS, height = FRAME_BEACON_ROWS) {
-  if (!rgba || !Number.isInteger(width) || !Number.isInteger(height) ||
-      width < FRAME_BEACON_COLUMNS || height < FRAME_BEACON_ROWS || rgba.length < width * height * 4)
-    return null;
-  const bytes = new Uint8Array(FRAME_BEACON_BYTES);
-  for (let row = 0; row < FRAME_BEACON_ROWS; row++) for (let column = 0; column < FRAME_BEACON_COLUMNS; column++) {
-    const x = Math.floor((column + .5) * width / FRAME_BEACON_COLUMNS);
-    const y = Math.floor((row + .5) * height / FRAME_BEACON_ROWS);
-    const pixel = (y * width + x) * 4;
-    const red = rgba[pixel], green = rgba[pixel + 1], blue = rgba[pixel + 2];
-    const dark = red <= 48 && green <= 48 && blue <= 48;
-    const light = red >= 207 && green >= 207 && blue >= 207;
-    if (!dark && !light) return null;
-    const cell = row * FRAME_BEACON_COLUMNS + column;
-    if (light) bytes[cell >>> 3] |= 1 << (7 - (cell & 7));
-  }
-  if (bytes[0] !== MAGIC[0] || bytes[1] !== MAGIC[1]) return null;
-  if (((bytes[14] << 8) | bytes[15]) !== crc16(bytes.subarray(0, 14))) return null;
-  return {frameId: get32(bytes, 2), requestId: get32(bytes, 6),
-    clock: get32(bytes, 10) / FRAME_BEACON_TICKS_PER_UNIT};
 }
 
 export function createFramePixelBeacon(three, renderer, {cellPixels = 6} = {}) {

@@ -25,7 +25,7 @@ function nodePose(model,index,seen=new Set()){
   if(node.ParentNode<0)return local;
   const parent=nodePose(model,node.ParentNode,seen);return parent?compose(parent,local):null;
 }
-export function authoredMarkerWorld(vehicle,model,name){
+function authoredMarkerWorld(vehicle,model,name){
   const group=model?.render?.markers?.find(m=>m.Name?.key===name);
   if(group?.Markers?.length!==1)return null;
   const marker=group.Markers[0],node=nodePose(model,marker.NodeIndex);

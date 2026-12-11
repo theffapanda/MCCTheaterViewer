@@ -1,0 +1,84 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>MCCTheaterViewer 3D frame</title>
+<!-- The isolated 3D frame (docs/threading-plan.md, Stage 1). Served from https://mcc-theater-3d.local so
+     Chromium site isolation gives the 3D frame and its composer their own renderer process. It loads the
+     page's library scripts minus the UI-only ones, decodes the film itself, runs animated-beta.js
+     unchanged against the hidden stub controls below, and nests slice/embed.html same-origin. The page
+     (animated-beta-client.js) drives it with postMessage controls and mirrors its state. -->
+<style>html,body{margin:0;height:100%;overflow:hidden;background:transparent}#stage{position:absolute;inset:0;background:transparent}.animated-beta-frame{position:absolute;inset:0;width:100%;height:100%;border:0;z-index:3;pointer-events:auto;background:transparent}.animated-beta-frame[hidden]{display:none}.animated-beta-note,#frame-controls{display:none!important}</style>
+<script defer src="library.js"></script>
+<script defer src="state.js"></script>
+<script defer src="halo3-final-composite.js"></script>
+<script defer src="halo3-exposure.js"></script>
+<script defer src="halo3-spatial.js"></script>
+<script defer src="halo3-probes.js"></script>
+<script defer src="halo3-bsp-collision.js"></script>
+<script defer src="halo3-mopp-ray.js"></script>
+<script defer src="halo3-instance-query.js"></script>
+<script defer src="halo3-surface-query.js"></script>
+<script defer src="halo3-lightmap-sampling.js"></script>
+<script defer src="halo3-material-sampling.js"></script>
+<script defer src="halo3-surface-assets.js"></script>
+<script defer src="halo3-instance-surface.js"></script>
+<script defer src="halo3-scene-query.js"></script>
+<script defer src="halo3-object-probe-query.js"></script>
+<script defer src="halo3-shadows.js"></script>
+<script defer src="halo3-object-lighting.js"></script>
+<script defer src="halo3-playback-probes.js"></script>
+<script defer src="halo3-postprocess.js"></script>
+<script defer src="halo3-caster-vertices.js"></script>
+<script defer src="halo3-shadow-caster-pass.js"></script>
+<script defer src="halo3-shadow-casters.js"></script>
+<script defer src="halo3-actor-geometry.js"></script>
+<script defer src="halo3-actor-palette.js"></script>
+<script defer src="halo3-actor-lighting.js"></script>
+<script defer src="halo3-native-actor-inputs.js"></script>
+<script defer src="halo3-actor-programs.js"></script>
+<script defer src="vehicle-shader-source.js"></script>
+<script defer src="vehicle-submission.js"></script>
+<script defer src="vehicle-camera.js"></script>
+<script defer src="vehicle-motion.js"></script>
+<script defer src="vehicle-playback.js"></script>
+<script defer src="game-mode-state.js"></script>
+<script defer src="interactions.js"></script>
+<script defer src="halo3-shadow-volume.js"></script>
+<script defer src="halo3-shadow-volume-pass.js"></script>
+<script defer src="halo3-shadow-receiver.js"></script>
+<script defer src="halo3-shadow-receiver-pass.js"></script>
+<script defer src="halo3-projected-shadows.js"></script>
+<script defer src="halo3-shadow-jobs.js"></script>
+<script defer src="roster.js"></script>
+<script defer src="sentinel-input-state.js"></script>
+<script defer src="ground-weapons.js"></script>
+<script defer src="halo3-quantization.js"></script>
+<script defer src="map-variant.js"></script>
+<script defer src="environment.js"></script>
+<script defer src="native-hud-data.js"></script>
+<script defer src="hud-projection.js"></script>
+<script defer src="renderer.js"></script>
+<script defer src="projectiles.js"></script>
+<script defer src="combat-overlays.js"></script>
+<script defer src="tracers.js"></script>
+<script defer src="objectives.js"></script>
+<script defer src="scoreboard.js"></script>
+<script defer src="native-scoreboard.js"></script>
+<script defer src="native-scoreboard-font.js"></script>
+<script defer src="weapon-actions.js"></script>
+<script defer src="frame-windows.js"></script>
+<script defer src="spartan-laser-state.js"></script>
+<script defer src="plasma-pistol-state.js"></script>
+<script defer src="animated-beta.js"></script>
+<script defer src="vehicles.js"></script>
+<script defer src="vehicle-animations.js"></script>
+<script defer src="vehicle-render-inputs.js"></script>
+<script defer src="vehicle-instances.js"></script>
+<script defer src="halo3-decorators.js"></script>
+<script defer src="halo3-patchy-fog.js"></script>
+<script defer src="local-scene.js"></script>
+<script defer src="replay-overlay-sampling.js"></script>
+<script defer src="frame-services.js"></script>
+<script defer src="frame-composer-host.js"></script>
+<script defer src="frame-boot.js"></script>
+</head><body>
+<div id="stage"></div>
+<div id="frame-controls" hidden><button id="animatedBeta" type="button" aria-pressed="false">First Person</button><select id="scopeReview" disabled><option value="recorded" selected>Recorded zoom</option><option value="unzoomed">Inspect unzoomed</option><option value="level1">Inspect level 1</option><option value="level2">Inspect level 2</option></select><span id="preparePlaybackStatus"></span></div>
+</body></html>

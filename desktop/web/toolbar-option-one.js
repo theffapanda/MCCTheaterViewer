@@ -46,13 +46,13 @@
   });
 
   const updateCount = () => {
-    const pressed = ['viewProjectiles', 'viewBlasts', 'viewVitals', 'followCamera']
+    const pressed = ['viewProjectiles', 'viewBlasts', 'viewRanges', 'viewVitals', 'followCamera']
       .filter(id => byId(id).getAttribute('aria-pressed') === 'true').length;
     const checked = ['xray', 'follow', 'playerLabels'].filter(id => byId(id).checked).length;
     count.textContent = String(pressed + checked);
   };
   const observer = new MutationObserver(updateCount);
-  ['viewProjectiles', 'viewBlasts', 'viewVitals', 'followCamera', 'animatedBeta', 'view2d', 'view3d'].forEach(id =>
+  ['viewProjectiles', 'viewBlasts', 'viewRanges', 'viewVitals', 'followCamera', 'animatedBeta', 'view2d', 'view3d'].forEach(id =>
     observer.observe(byId(id), {attributes: true, attributeFilter: ['aria-pressed', 'disabled']})
   );
   ['xray', 'follow', 'playerLabels'].forEach(id => byId(id).addEventListener('input', updateCount));

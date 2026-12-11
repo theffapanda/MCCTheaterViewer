@@ -28,7 +28,7 @@ export function weaponSlotForShot(shot,track){
 // These feed the energy sword blade (turned_on -> blade_activate/blade_effects, turning_on
 // -> turning_on_effects, stowed -> color_*, weapon_battery_empty -> detail_map).
 // 1800F3A88: float32 seconds * 60, rounded half away from zero.
-export function nativeSecondsToTicks(seconds){const v=Math.fround(Math.fround(seconds)*60);return Math.trunc(v+(v>=0?.5:-.5));}
+function nativeSecondsToTicks(seconds){const v=Math.fround(Math.fround(seconds)*60);return Math.trunc(v+(v>=0?.5:-.5));}
 export function weaponTurnOnTicks(definition){const s=definition?.TurnOnTime;return Number.isFinite(s)?Math.max(0,Math.min(255,nativeSecondsToTicks(s))):null;}
 // input {itemState:'held'|'stowed'|'ground', equipTick, instantEquip, age}. Unknown pieces
 // are left out (listed in unresolved) so callers can tell them apart from a real zero.
@@ -61,5 +61,10 @@ export function weaponLightingImports(input,context={}){
  if(item)for(const name of ['age','weapon_battery_empty','ready','stowed','turned_on','turning_on'])if(Number.isFinite(item[name]))imports.set(name,item[name]);
  for(const name of ['heat','age','turned_on','turning_on','electrical_power','active_camouflage','flashlight_intensity'])if(Number.isFinite(input?.[name]))imports.set(name,input[name]);
  for(const [index,name]of ['primary_charged','secondary_charged'].entries())if(Number.isFinite(input?.triggers?.[index]?.fraction))imports.set(name,input.triggers[index].fraction);
+ // primary_ammunition: the primary magazine's rounds loaded over its RoundsLoadedMaximum (weapon tag Magazines[0]). The Covenant
+ // carbine's 'ammo' function imports it and drives carbine_display / carbine_switch meter_value; with it absent the meter read 0
+ // (an always-empty display). Battery weapons (RoundsLoadedMaximum 0) have no magazine fraction and stay absent.
+ const capacity=context.definition?.Magazines?.[0]?.RoundsLoadedMaximum;
+ if(Number.isFinite(input?.loaded)&&Number.isFinite(capacity)&&capacity>0)imports.set('primary_ammunition',Math.max(0,Math.min(1,input.loaded/capacity)));
  return imports;
 }

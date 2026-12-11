@@ -2,7 +2,7 @@
 // records. Collision callbacks supply identities and geometry; this module
 // preserves native capacity, replacement ordering, and iterator filtering.
 export const nativeContactRecordSize=0x44;
-export const nativeContactCapacity=60;
+const nativeContactCapacity=60;
 export class NativeContactRecords {
  constructor(buffer=new ArrayBuffer(nativeContactRecordSize*nativeContactCapacity),count=0){
   if(buffer.byteLength!==nativeContactRecordSize*nativeContactCapacity||!Number.isInteger(count)||count<0||count>nativeContactCapacity)throw Error('Native contact storage required');

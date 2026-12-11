@@ -1,6 +1,6 @@
 // Shared authored-input diagnostics. Complete dependencies do not certify native point membership.
 import './native-particle-functions.js';
-export function propertyInputDependencies(gpu,index){
+function propertyInputDependencies(gpu,index){
  const p=gpu?.properties?.[index];if(!Array.isArray(p)||p.length!==4)throw Error('Missing authored compiled property');
  if(p[1]&2097152)return [];
  const ids=new Set([(p[3]>>>17)&31]);
@@ -17,10 +17,6 @@ export function contrailPropertyEligibility(gpu,indices,inputs){
  if(!same){entry={required:[...new Set(indices.flatMap(i=>propertyInputDependencies(gpu,i)))].sort((a,b)=>a-b),signature:indices.map(i=>gpu.properties[i].slice(1))};cache.set(key,entry);}
  const required=entry.required.slice(),missing=required.filter(i=>!Number.isFinite(inputs?.[i]));
  return {status:missing.length?'unknown':'complete',required,missing};
-}
-export function evaluateJoinedContrailProperty(gpu,index,inputs){
- const status=contrailPropertyEligibility(gpu,[index],inputs);if(status.status!=='complete')return {...status,value:null};
- return {...status,value:globalThis.HaloNativeFunctions.evaluateProperty(gpu,index,inputs)};
 }
 export function nativeTracerEligibility(roundsBetweenTracers,{acceptedDecision,acceptedDecisionEvidence}={}){
  if(!Number.isSafeInteger(roundsBetweenTracers)||roundsBetweenTracers<0)throw Error('Missing authored tracer interval');

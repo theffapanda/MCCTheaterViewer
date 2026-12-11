@@ -2,6 +2,10 @@
  * Parameters are frame/map inputs, not image-matching adjustments. */
 (function(root){
  'use strict';
+ // The 16 bits of the FP16 meter texel, one ANY_SAMPLES_PASSED query each (enqueueExposureReadback, query mode).
+ const exposureQueryFragment=`#version 300 es
+precision highp float;precision highp int;uniform sampler2D meter;uniform int bit;out vec4 color;
+void main(){float v=texelFetch(meter,ivec2(0),0).r;uint h=packHalf2x16(vec2(v,0.))&0xFFFFu;if(((h>>uint(bit))&1u)==0u)discard;color=vec4(1.);}`;
  const vertex=`#version 300 es
  out vec2 uv;void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));uv=p;gl_Position=vec4(p*2.-1.,0.,1.);}`;
  // MCC Halo 3 rasterizer\shaders\fxaa (pixl tag, ps_5_0; .local-smoke/fxaa-trace/fxaa-ps0.asm):
@@ -153,34 +157,45 @@
    if(gl.isContextLost()){this.contextInvalidated=true;throw Error(label+': WebGL context lost');}
    if(this.contextInvalidated)throw Error(label+': rebuild resources after WebGL context loss');
    if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1)throw Error(label+': positive integer dimensions required');
-   this.targetLimits??={texture:gl.getParameter(gl.MAX_TEXTURE_SIZE),viewport:gl.getParameter(gl.MAX_VIEWPORT_DIMS)};
+   this.targetLimits??={texture:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.MAX_TEXTURE_SIZE),viewport:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.MAX_VIEWPORT_DIMS)};
    const limit=this.targetLimits;if(width>limit.texture||height>limit.texture||width>limit.viewport[0]||height>limit.viewport[1])throw Error(label+': exceeds WebGL limits (texture '+limit.texture+', viewport '+limit.viewport[0]+'x'+limit.viewport[1]+')');
   }
-  allocationBindings(){const gl=this.gl,active=gl.getParameter(gl.ACTIVE_TEXTURE),read=gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),draw=gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING),unpack=gl.getParameter(gl.PIXEL_UNPACK_BUFFER_BINDING);gl.activeTexture(gl.TEXTURE0);const texture=gl.getParameter(gl.TEXTURE_BINDING_2D);gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER,null);return {active,read,draw,texture,unpack};}
+  allocationBindings(){const gl=this.gl,active=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.ACTIVE_TEXTURE),read=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.READ_FRAMEBUFFER_BINDING),draw=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DRAW_FRAMEBUFFER_BINDING),unpack=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.PIXEL_UNPACK_BUFFER_BINDING);gl.activeTexture(gl.TEXTURE0);const texture=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.TEXTURE_BINDING_2D);gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER,null);return {active,read,draw,texture,unpack};}
   restoreAllocation(bindings,old,next){const gl=this.gl,replace=(value,key)=>old&&next&&value===old[key]?next[key]:value;gl.bindFramebuffer(gl.READ_FRAMEBUFFER,replace(bindings.read,'framebuffer'));gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,replace(bindings.draw,'framebuffer'));gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,replace(bindings.texture,'texture'));gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER,bindings.unpack);gl.activeTexture(bindings.active);}
   unavailableTarget(name,width,height,internal,status){const gl=this.gl,error=gl.getError();return Error('Native postprocess target '+name+' ('+width+'x'+height+', format 0x'+internal.toString(16)+') unavailable: framebuffer 0x'+status.toString(16)+', GL error 0x'+error.toString(16));}
   target(name,width,height,internal){
    const gl=this.gl;internal??=gl.RGBA16F;this.validateTarget(name,width,height);const old=this.targets.get(name);if(old&&old.width===width&&old.height===height&&old.internal===internal)return old;
+   // Size-keyed cache (11-20): multi-view tiles render at their cell size between full-size presentations, so a
+   // target of the other size is kept (two sizes per name, least recently used dropped) instead of reallocated.
+   const cached=this.cachedTarget('targets',name,width,height,internal);if(cached){this.targets.set(name,cached);this.targetRevision=(this.targetRevision||0)+1;return cached;}
    const bindings=this.allocationBindings();let texture,framebuffer,result;
    try{
     texture=gl.createTexture();framebuffer=gl.createFramebuffer();if(!texture||!framebuffer)throw Error('Native postprocess target '+name+' ('+width+'x'+height+'): allocation failed');
     gl.bindTexture(gl.TEXTURE_2D,texture);gl.texImage2D(gl.TEXTURE_2D,0,internal,width,height,0,gl.RGBA,internal===gl.RGBA16F?gl.HALF_FLOAT:internal===gl.RGB10_A2?gl.UNSIGNED_INT_2_10_10_10_REV:internal===gl.RGBA32F?gl.FLOAT:gl.UNSIGNED_BYTE,null);for(const k of[gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,k,gl.LINEAR);for(const k of[gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,k,gl.CLAMP_TO_EDGE);
     gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture,0);const status=gl.checkFramebufferStatus(gl.FRAMEBUFFER);if(status!==gl.FRAMEBUFFER_COMPLETE)throw this.unavailableTarget(name,width,height,internal,status);
-    result={texture,framebuffer,width,height,internal};this.targets.set(name,result);this.targetRevision=(this.targetRevision||0)+1;if(old){gl.deleteFramebuffer(old.framebuffer);gl.deleteTexture(old.texture);}return result;
+    result={texture,framebuffer,width,height,internal};this.targets.set(name,result);this.targetRevision=(this.targetRevision||0)+1;
+    for(const evicted of this.cacheTarget('targets',name,result)){gl.deleteFramebuffer(evicted.framebuffer);gl.deleteTexture(evicted.texture);}return result;
    }finally{if(!result){if(framebuffer)gl.deleteFramebuffer(framebuffer);if(texture)gl.deleteTexture(texture);}this.restoreAllocation(bindings,result?old:null,result);}
   }
   uniform(program,name){this.programUniforms??=new Map();let locations=this.programUniforms.get(program);if(!locations){locations=new Map();this.programUniforms.set(program,locations);}if(!locations.has(name))locations.set(name,this.gl.getUniformLocation(program,name));return locations.get(name);}
   flattenUniform(name,values){this.flatUniforms??=new Map();const length=values.reduce((n,row)=>n+row.length,0);let flat=this.flatUniforms.get(name);if(!flat||flat.length!==length){flat=new Float32Array(length);this.flatUniforms.set(name,flat);}let offset=0;for(const row of values){flat.set(row,offset);offset+=row.length;}return flat;}
+  // Per-name, per-size target cache: the current target of a name stays in this.targets / this.depthTargets; a target
+  // of another size waits here. Two sizes per name; a third evicts the least recently used (returned for deletion).
+  cachedTarget(kind,name,width,height,internal=null){const byName=(this.sizeCaches??={})[kind]??=new Map(),list=byName.get(name);if(!list)return null;
+   const hit=list.find(t=>t.width===width&&t.height===height&&(internal==null||t.internal===internal));if(hit){hit.lastUse=++this.cacheTick;}return hit??null;}
+  cacheTarget(kind,name,target){const byName=(this.sizeCaches??={})[kind]??=new Map();let list=byName.get(name);if(!list)byName.set(name,list=[]);target.lastUse=++this.cacheTick;if(!list.includes(target))list.push(target);
+   const evicted=[];while(list.length>2){list.sort((a,b)=>a.lastUse-b.lastUse);evicted.push(list.shift());}return evicted;}
   sceneDepthTarget(name,width,height){
    const gl=this.gl;this.validateTarget('depth:'+name,width,height);this.depthTargets??=new Map();const old=this.depthTargets.get(name);if(old&&old.width===width&&old.height===height)return old;
+   const cached=this.cachedTarget('depth',name,width,height);if(cached){this.depthTargets.set(name,cached);return cached;}
    const bindings=this.allocationBindings();let texture,framebuffer,result,attached=false;
    try{
-    texture=gl.createTexture();framebuffer=old?.framebuffer||gl.createFramebuffer();if(!texture||!framebuffer)throw Error('Native postprocess target depth:'+name+' ('+width+'x'+height+'): allocation failed');
+    texture=gl.createTexture();framebuffer=gl.createFramebuffer();if(!texture||!framebuffer)throw Error('Native postprocess target depth:'+name+' ('+width+'x'+height+'): allocation failed');
     gl.bindTexture(gl.TEXTURE_2D,texture);gl.texImage2D(gl.TEXTURE_2D,0,gl.DEPTH32F_STENCIL8,width,height,0,gl.DEPTH_STENCIL,gl.FLOAT_32_UNSIGNED_INT_24_8_REV,null);for(const p of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,p,gl.NEAREST);for(const p of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,p,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_MODE,gl.NONE);
     // Keep the depth framebuffer handle stable for snapshotSceneDepth's saved
     // read/draw bindings. Its old texture remains valid until commit succeeds.
     gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_STENCIL_ATTACHMENT,gl.TEXTURE_2D,texture,0);attached=true;gl.drawBuffers([gl.NONE]);gl.readBuffer(gl.NONE);const status=gl.checkFramebufferStatus(gl.FRAMEBUFFER);if(status!==gl.FRAMEBUFFER_COMPLETE)throw this.unavailableTarget('depth:'+name,width,height,gl.DEPTH32F_STENCIL8,status);
-    result={texture,framebuffer,width,height,internal:gl.DEPTH32F_STENCIL8,validatedWidth:width,validatedHeight:height};this.depthTargets.set(name,result);if(old){const index=this.resources.findIndex(r=>r[0]==='Texture'&&r[1]===old.texture);if(index>=0)this.resources.splice(index,1);gl.deleteTexture(old.texture);}else this.resources.push(['Framebuffer',framebuffer]);this.resources.push(['Texture',texture]);if(name==='scene')this.sceneAttachments=null;return result;
+    result={texture,framebuffer,width,height,internal:gl.DEPTH32F_STENCIL8,validatedWidth:width,validatedHeight:height};this.depthTargets.set(name,result);for(const evicted of this.cacheTarget('depth',name,result)){for(const [kind,handle] of [['Texture',evicted.texture],['Framebuffer',evicted.framebuffer]]){const index=this.resources.findIndex(r=>r[0]===kind&&r[1]===handle);if(index>=0)this.resources.splice(index,1);}gl.deleteTexture(evicted.texture);gl.deleteFramebuffer(evicted.framebuffer);}this.resources.push(['Framebuffer',framebuffer]);this.resources.push(['Texture',texture]);if(name==='scene')this.sceneAttachments=null;return result;
    }finally{if(!result){if(old&&attached){gl.bindFramebuffer(gl.FRAMEBUFFER,old.framebuffer);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_STENCIL_ATTACHMENT,gl.TEXTURE_2D,old.texture,0);}if(!old&&framebuffer)gl.deleteFramebuffer(framebuffer);if(texture)gl.deleteTexture(texture);}this.restoreAllocation(bindings,result?old:null,result);}
   }
   beginScene(width,height){
@@ -199,7 +214,7 @@
    const matches=([name,w,h,internal])=>{const t=this.targets.get(name);return !!t&&t.width===w&&t.height===h&&t.internal===internal;},depth=this.depthTargets?.get('scene');
    if(this.firstFrameTargets&&targets.every(matches)&&this.targets.get('sceneLdr')===this.firstFrameTargets.ldr&&this.targets.get('sceneHdr')===this.firstFrameTargets.hdr&&depth===this.firstFrameTargets.depth&&depth.width===width&&depth.height===height&&this.sceneAttachments?.ldr===this.firstFrameTargets.ldr&&this.sceneAttachments?.hdr===this.firstFrameTargets.hdr)return this.firstFrameTargets;
    const oldTargets=new Map(this.targets),oldDepthTargets=new Map(this.depthTargets??[]);
-   const state={viewport:Array.from(gl.getParameter(gl.VIEWPORT)),scissor:Array.from(gl.getParameter(gl.SCISSOR_BOX)),clearColor:Array.from(gl.getParameter(gl.COLOR_CLEAR_VALUE)),colorMask:Array.from(gl.getParameter(gl.COLOR_WRITEMASK)),clearDepth:gl.getParameter(gl.DEPTH_CLEAR_VALUE),depthMask:gl.getParameter(gl.DEPTH_WRITEMASK),depthFunc:gl.getParameter(gl.DEPTH_FUNC),depthRange:Array.from(gl.getParameter(gl.DEPTH_RANGE)),clearStencil:gl.getParameter(gl.STENCIL_CLEAR_VALUE),stencilFront:gl.getParameter(gl.STENCIL_WRITEMASK),stencilBack:gl.getParameter(gl.STENCIL_BACK_WRITEMASK),enabled:[gl.DEPTH_TEST,gl.STENCIL_TEST,gl.SCISSOR_TEST,gl.BLEND,gl.CULL_FACE].map(cap=>[cap,gl.isEnabled(cap)])};
+   const state={viewport:Array.from((globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.VIEWPORT)),scissor:Array.from((globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.SCISSOR_BOX)),clearColor:Array.from((globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.COLOR_CLEAR_VALUE)),colorMask:Array.from((globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.COLOR_WRITEMASK)),clearDepth:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_CLEAR_VALUE),depthMask:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_WRITEMASK),depthFunc:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_FUNC),depthRange:Array.from((globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_RANGE)),clearStencil:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.STENCIL_CLEAR_VALUE),stencilFront:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.STENCIL_WRITEMASK),stencilBack:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.STENCIL_BACK_WRITEMASK),enabled:[gl.DEPTH_TEST,gl.STENCIL_TEST,gl.SCISSOR_TEST,gl.BLEND,gl.CULL_FACE].map(cap=>[cap,(globalThis.HaloLocalScene?.glIsEnabled??((g,c)=>g.isEnabled(c)))(gl,cap)])};
    const bindings=this.allocationBindings();
    const relocated=(handle,kind)=>{for(const [before,after]of [[oldTargets,this.targets],[oldDepthTargets,this.depthTargets]])for(const [name,old]of before)if(old[kind]===handle)return after?.get(name)?.[kind]??null;return handle;};
    try{
@@ -226,7 +241,7 @@
    // D3D permits a read-only depth SRV/DSV combination. WebGL prohibits this
    // feedback, so copy without format conversion before the receiver pass.
    const gl=this.gl,source=this.depthTargets?.get('scene');if(!source)throw Error('Native scene depth has not been allocated');
-   const read=gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),draw=gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING),scissor=gl.isEnabled(gl.SCISSOR_TEST);
+   const read=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.READ_FRAMEBUFFER_BINDING),draw=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DRAW_FRAMEBUFFER_BINDING),scissor=(globalThis.HaloLocalScene?.glIsEnabled??((g,c)=>g.isEnabled(c)))(gl,gl.SCISSOR_TEST);
    try{const copy=this.sceneDepthTarget('sample',source.width,source.height);gl.disable(gl.SCISSOR_TEST);gl.bindFramebuffer(gl.READ_FRAMEBUFFER,source.framebuffer);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,copy.framebuffer);gl.blitFramebuffer(0,0,source.width,source.height,0,0,source.width,source.height,gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT,gl.NEAREST);return copy;}
    finally{gl.bindFramebuffer(gl.READ_FRAMEBUFFER,read);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,draw);if(scissor)gl.enable(gl.SCISSOR_TEST);}
   }
@@ -238,6 +253,9 @@
   // previous rendered frame (0 while paused). damage*: player_effects motion_blur_adjustment
   // outputs (tag_test 1405B7F70; 1 when no damage response is active). crosshair: normalized
   // screen position of the user's crosshair (tag_test 1409A7600, halo3.dll 1802F5138).
+  // IEEE binary16 bit pattern to the float it denotes (what readPixels(FLOAT) of an RGBA16F texel returns).
+  static halfToFloat(h){const sign=(h&0x8000)?-1:1,exponent=(h>>10)&0x1f,mantissa=h&0x3ff;if(exponent===0)return sign*mantissa*Math.pow(2,-24);if(exponent===31)return mantissa?NaN:sign*Infinity;return sign*(1+mantissa/1024)*Math.pow(2,exponent-15);}
+  static isGlSync(value){return typeof WebGLSync!=='undefined'&&value instanceof WebGLSync;}
   static motionBlurConstants(tag,{dt,damageCap,damageEffect,damageFalloff,crosshair}){
    const finite=(v,name)=>{if(!Number.isFinite(v))throw Error('Missing native motion blur '+name);return f32(v);};
    if(tag?.schema!=='halo3-motion-blur-parameters/v1')throw Error('Native rasg motion blur parameters required');
@@ -273,7 +291,7 @@
   // static lighting passes (1408DB8F6, 1408DC62D; 180284B21, 180284DD5). Every static-pass
   // pixel therefore stores LDR alpha 0. Viewer: zero LDR alpha once those passes are done.
   motionBlurStaticAlpha(ldr){
-   const gl=this.gl,draw=gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING),scissor=gl.isEnabled(gl.SCISSOR_TEST);
+   const gl=this.gl,draw=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DRAW_FRAMEBUFFER_BINDING),scissor=(globalThis.HaloLocalScene?.glIsEnabled??((g,c)=>g.isEnabled(c)))(gl,gl.SCISSOR_TEST);
    try{gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,ldr.framebuffer);gl.disable(gl.SCISSOR_TEST);gl.colorMask(false,false,false,true);gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);}
    finally{gl.colorMask(true,true,true,true);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,draw);if(scissor)gl.enable(gl.SCISSOR_TEST);}
   }
@@ -282,7 +300,7 @@
   motionBlur(ldr,depth,{numTaps,misc,blurMaxAndScale,crosshairCenter,screenToWorld,previousViewProjection}){
    if(!ldr?.texture||!depth||!Number.isInteger(numTaps)||numTaps<2||numTaps>20||[misc,blurMaxAndScale,crosshairCenter].some(v=>v?.length!==4||!Array.from(v).every(Number.isFinite))||[screenToWorld,previousViewProjection].some(v=>v?.length!==16||!Array.from(v).every(Number.isFinite)))throw Error('Native motion blur inputs required');
    const gl=this.gl;this.motionBlurProgram??=this.compile(motionBlurFragment);const p=this.motionBlurProgram,u=n=>this.uniform(p,n),output=this.target('sceneLdrMotionBlur',ldr.width,ldr.height,ldr.internal);
-   const samplers=[0,1].map(unit=>{gl.activeTexture(gl.TEXTURE0+unit);return gl.getParameter(gl.SAMPLER_BINDING);});
+   const samplers=[0,1].map(unit=>{gl.activeTexture(gl.TEXTURE0+unit);return (globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.SAMPLER_BINDING);});
    try{
     gl.bindFramebuffer(gl.FRAMEBUFFER,output.framebuffer);gl.viewport(0,0,output.width,output.height);gl.disable(gl.DEPTH_TEST);gl.disable(gl.STENCIL_TEST);gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);gl.disable(gl.SCISSOR_TEST);gl.colorMask(true,true,true,true);gl.useProgram(p);gl.bindVertexArray(this.vao);
     for(const[unit,name,texture]of[[0,'ldrBuffer',ldr.texture],[1,'depthBuffer',depth]]){gl.activeTexture(gl.TEXTURE0+unit);gl.bindSampler(unit,null);gl.bindTexture(gl.TEXTURE_2D,texture);gl.uniform1i(u(name),unit);}
@@ -296,7 +314,7 @@
   // attachment (attachment 1, the HDR range, is untouched: native blur writes LDR only).
   copyIntoSceneLdr(source,ldr){
    if(!source?.framebuffer||!ldr?.framebuffer||source.width!==ldr.width||source.height!==ldr.height||source.internal!==ldr.internal)throw Error('Matching motion blur and scene LDR targets required');
-   const gl=this.gl,read=gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),draw=gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING),scissor=gl.isEnabled(gl.SCISSOR_TEST);
+   const gl=this.gl,read=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.READ_FRAMEBUFFER_BINDING),draw=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DRAW_FRAMEBUFFER_BINDING),scissor=(globalThis.HaloLocalScene?.glIsEnabled??((g,c)=>g.isEnabled(c)))(gl,gl.SCISSOR_TEST);
    try{gl.disable(gl.SCISSOR_TEST);gl.bindFramebuffer(gl.READ_FRAMEBUFFER,source.framebuffer);gl.readBuffer(gl.COLOR_ATTACHMENT0);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,ldr.framebuffer);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.NONE]);gl.blitFramebuffer(0,0,source.width,source.height,0,0,ldr.width,ldr.height,gl.COLOR_BUFFER_BIT,gl.NEAREST);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);}
    finally{gl.bindFramebuffer(gl.READ_FRAMEBUFFER,read);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,draw);if(scissor)gl.enable(gl.SCISSOR_TEST);}
    return ldr;
@@ -349,12 +367,56 @@
    // queue. A PBO snapshots the current FP16 result without a synchronous read.
    if(!Number.isInteger(resourceId)||resourceId<31||resourceId>46||meter?.width!==1||meter?.height!==1)throw Error('Native meter resource31..46 and 1x1 measurement required');
    const gl=this.gl;this.meterReadbacks??=new Map();let slot=this.meterReadbacks.get(resourceId);
-   if(!slot){slot={buffer:gl.createBuffer()};this.resources.push(['Buffer',slot.buffer]);this.meterReadbacks.set(resourceId,slot);}
-   if(slot.sync)gl.deleteSync(slot.sync);slot.sync=null;slot.completedSync=null;slot.value=undefined;slot.generation=(slot.generation||0)+1;
-   const framebuffer=gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),pack=gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+   // Query mode (2026-11-20, default; HaloPrototype.exposureQueryReadback=false keeps the PBO + getBufferSubData):
+   // the FP16 measurement's 16 bits become 16 ANY_SAMPLES_PASSED occlusion queries, each drawing the 1x1 scratch
+   // target with a fragment that discards unless its bit is set. Query results travel back through the command
+   // buffer's shared memory and are polled without a GPU-process round trip, where getBufferSubData waits for the
+   // GPU process to reach it: 0.1 ms on an idle machine and 2.5 ms a frame while games share the GPU (11-20 profile).
+   // The value is the same half bit pattern readPixels(FLOAT) of the RGBA16F texel returned; the three-slot ring,
+   // the deferral while a result is pending and the seed waits are unchanged.
+   const queryMode=globalThis.window?.HaloPrototype?.exposureQueryReadback!==false;
+   if(!slot){slot={buffer:null,queries:null};this.meterReadbacks.set(resourceId,slot);}
+   if(slot.sync&&Postprocess.isGlSync(slot.sync))gl.deleteSync(slot.sync);slot.sync=null;slot.completedSync=null;slot.value=undefined;slot.generation=(slot.generation||0)+1;
+   if(queryMode){
+    if(!slot.queries){slot.queries=[];for(let k=0;k<16;k++){const q=gl.createQuery();if(!q)throw Error('Native meter query allocation failed');this.resources.push(['Query',q]);slot.queries.push(q);}}
+    const program=this.exposureQueryProgram??=this.compile(exposureQueryFragment),scratch=this.target('exposureQueryScratch',1,1,gl.RGBA8);
+    const read=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.READ_FRAMEBUFFER_BINDING),draw=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DRAW_FRAMEBUFFER_BINDING),viewport=Array.from((globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.VIEWPORT));
+    try{
+     gl.bindFramebuffer(gl.FRAMEBUFFER,scratch.framebuffer);gl.viewport(0,0,1,1);gl.disable(gl.DEPTH_TEST);gl.disable(gl.STENCIL_TEST);gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);gl.disable(gl.SCISSOR_TEST);gl.colorMask(false,false,false,false);
+     gl.useProgram(program);gl.bindVertexArray(this.vao);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,meter.texture);gl.uniform1i(this.uniform(program,'meter'),0);
+     const bit=this.uniform(program,'bit');
+     for(let k=0;k<16;k++){gl.beginQuery(gl.ANY_SAMPLES_PASSED,slot.queries[k]);gl.uniform1i(bit,k);gl.drawArrays(gl.TRIANGLES,0,3);gl.endQuery(gl.ANY_SAMPLES_PASSED);}
+     slot.sync={queries:slot.generation};gl.flush();
+    }finally{gl.colorMask(true,true,true,true);gl.bindFramebuffer(gl.READ_FRAMEBUFFER,read);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,draw);gl.viewport(...viewport);}
+    // Audit (HaloPrototype.exposureReadbackAudit=true): the same measurement also through the PBO, compared on collection.
+    if(globalThis.window?.HaloPrototype?.exposureReadbackAudit===true){
+     if(!slot.buffer){slot.buffer=gl.createBuffer();this.resources.push(['Buffer',slot.buffer]);}
+     const pack=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.PIXEL_PACK_BUFFER_BINDING);
+     try{gl.bindFramebuffer(gl.READ_FRAMEBUFFER,meter.framebuffer);gl.readBuffer(gl.COLOR_ATTACHMENT0);gl.bindBuffer(gl.PIXEL_PACK_BUFFER,slot.buffer);gl.bufferData(gl.PIXEL_PACK_BUFFER,16,gl.STREAM_READ);gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,0);slot.auditPending=true;}
+     finally{gl.bindBuffer(gl.PIXEL_PACK_BUFFER,pack);gl.bindFramebuffer(gl.READ_FRAMEBUFFER,read);}
+    }else slot.auditPending=false;
+    return resourceId;
+   }
+   if(!slot.buffer){slot.buffer=gl.createBuffer();this.resources.push(['Buffer',slot.buffer]);}
+   const framebuffer=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.READ_FRAMEBUFFER_BINDING),pack=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.PIXEL_PACK_BUFFER_BINDING);
    try{gl.bindFramebuffer(gl.READ_FRAMEBUFFER,meter.framebuffer);gl.readBuffer(gl.COLOR_ATTACHMENT0);gl.bindBuffer(gl.PIXEL_PACK_BUFFER,slot.buffer);gl.bufferData(gl.PIXEL_PACK_BUFFER,16,gl.STREAM_READ);gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,0);slot.sync=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);if(!slot.sync)throw Error('Native meter fence unavailable');gl.flush();}
    finally{gl.bindBuffer(gl.PIXEL_PACK_BUFFER,pack);gl.bindFramebuffer(gl.READ_FRAMEBUFFER,framebuffer);}
    return resourceId;
+  }
+  // Native-only mode (local-scene.js requestHostMeter): the host renderer makes the measurement; the slot waits for
+  // this.hostMeter(sequence) (preview.js relays the host's frame replies) and issues no GL call at all.
+  enqueueHostExposureReadback(resourceId,sequence){
+   if(!Number.isInteger(resourceId)||resourceId<31||resourceId>46||!Number.isInteger(sequence))throw Error('Native meter resource31..46 and a host sequence required');
+   const gl=this.gl;this.meterReadbacks??=new Map();let slot=this.meterReadbacks.get(resourceId);
+   if(!slot){slot={buffer:null,queries:null};this.meterReadbacks.set(resourceId,slot);}
+   if(slot.sync&&Postprocess.isGlSync(slot.sync))gl.deleteSync(slot.sync);
+   slot.sync={host:sequence};slot.completedSync=null;slot.value=undefined;slot.generation=(slot.generation||0)+1;slot.auditPending=false;
+   return resourceId;
+  }
+  hostExposureValue(slot){
+   const sequence=slot.sync?.host;if(sequence===undefined)return undefined;
+   const value=typeof this.hostMeter==='function'?this.hostMeter(sequence):undefined;if(value===undefined||!Number.isFinite(value))return undefined;
+   slot.value=value;slot.completedSync=slot.sync;slot.sync=null;return value;
   }
   exposureReadbackToken(resourceId){
    const slot=this.meterReadbacks?.get(resourceId);if(!slot?.sync)throw Error('Active native meter readback required');
@@ -363,7 +425,7 @@
   matchesExposureReadback(token){const slot=this.meterReadbacks?.get(token?.resourceId);return !!slot&&slot===token.slot&&slot.generation===token.generation&&slot.buffer===token.buffer&&(slot.value===undefined?slot.sync:slot.completedSync)===token.sync;}
   cancelExposureReadback(token){
    if(!this.matchesExposureReadback(token))return false;const slot=token.slot;
-   if(slot.sync&&!this.disposed&&!this.contextInvalidated&&!this.gl.isContextLost())this.gl.deleteSync(slot.sync);
+   if(slot.sync&&Postprocess.isGlSync(slot.sync)&&!this.disposed&&!this.contextInvalidated&&!this.gl.isContextLost())this.gl.deleteSync(slot.sync);
    slot.sync=null;slot.completedSync=null;slot.value=undefined;slot.generation++;return true;
   }
   async waitExposureReadback(token,{signal,onProgress}={}){
@@ -375,19 +437,32 @@
    if(token&&(token.resourceId!==resourceId||!this.matchesExposureReadback(token)))throw Error('Native meter readback source superseded');
    const slot=this.meterReadbacks?.get(resourceId);if(!slot)return {resourceId,ready:false};
    if(slot.value!==undefined)return {resourceId,ready:true,value:slot.value};
+   if(slot.sync?.host!==undefined){const value=this.hostExposureValue(slot);return value===undefined?{resourceId,ready:false}:{resourceId,ready:true,value};}
    // Presentation may only consume a result collected before this frame's GL
    // submissions. Even a signalled fence can leave getBufferSubData waiting
    // behind newer browser/driver work; a cache-only check must issue no GL calls.
    if(!collect)return {resourceId,ready:false};
    if(!slot.sync)return {resourceId,ready:false};
    const gl=this.gl;
+   if(slot.sync.queries!==undefined){
+    // Results are read only once every bit's query reports available (a QUERY_RESULT read of an unavailable query
+    // would wait for the GPU process); wait:true (the native blocking map) reads them regardless.
+    const queries=slot.queries;
+    if(!wait)for(let k=0;k<16;k++)if(!gl.getQueryParameter(queries[k],gl.QUERY_RESULT_AVAILABLE))return {resourceId,ready:false};
+    let bits=0;for(let k=0;k<16;k++)if(gl.getQueryParameter(queries[k],gl.QUERY_RESULT))bits|=1<<k;
+    const value=Postprocess.halfToFloat(bits);if(!Number.isFinite(value))throw Error('Nonfinite native exposure measurement');
+    if(slot.auditPending&&slot.buffer){const pack=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.PIXEL_PACK_BUFFER_BINDING),values=slot.values??=new Float32Array(4);
+     try{gl.bindBuffer(gl.PIXEL_PACK_BUFFER,slot.buffer);gl.getBufferSubData(gl.PIXEL_PACK_BUFFER,0,values);}finally{gl.bindBuffer(gl.PIXEL_PACK_BUFFER,pack);}
+     const audit=this.meterAudit??(this.meterAudit={checked:0,mismatches:0,last:null});audit.checked++;if(values[0]!==value){audit.mismatches++;audit.last={queries:value,pbo:values[0],bits};}slot.auditPending=false;}
+    slot.value=value;slot.completedSync=slot.sync;slot.sync=null;return {resourceId,ready:true,value};
+   }
    // Native 2a0d00 maps READ with flags0, not DO_NOT_WAIT. The native
    // consumer must synchronize its old PBO rather than replace a busy result
    // with zero. Diagnostic polling remains available without blocking.
    if(!wait){const status=gl.clientWaitSync(slot.sync,0,0);
     if(status===gl.TIMEOUT_EXPIRED)return {resourceId,ready:false};
     if(status===gl.WAIT_FAILED)throw Error('Native meter readback fence failed');}
-   const pack=gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING),values=slot.values??=new Float32Array(4);
+   const pack=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.PIXEL_PACK_BUFFER_BINDING),values=slot.values??=new Float32Array(4);
    try{gl.bindBuffer(gl.PIXEL_PACK_BUFFER,slot.buffer);gl.getBufferSubData(gl.PIXEL_PACK_BUFFER,0,values);}
    finally{gl.bindBuffer(gl.PIXEL_PACK_BUFFER,pack);}
    if(!Number.isFinite(values[0]))throw Error('Nonfinite native exposure measurement');
@@ -396,9 +471,9 @@
   uploadGrading(texture,rgba,allocate){
    // A deleted 3D texture can remain in Chromium's cached unit state (L-5);
    // GL already unbound it, so restoring it must bind null.
-   const gl=this.gl,active=gl.getParameter(gl.ACTIVE_TEXTURE),bound=gl.getParameter(gl.TEXTURE_BINDING_3D),binding=bound&&!gl.isTexture(bound)?null:bound,read=gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),unpack=gl.getParameter(gl.PIXEL_UNPACK_BUFFER_BINDING);
+   const gl=this.gl,active=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.ACTIVE_TEXTURE),bound=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.TEXTURE_BINDING_3D),binding=bound&&!gl.isTexture(bound)?null:bound,read=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.READ_FRAMEBUFFER_BINDING),unpack=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.PIXEL_UNPACK_BUFFER_BINDING);
    const unpackDefaults=[[gl.UNPACK_ALIGNMENT,4],[gl.UNPACK_ROW_LENGTH,0],[gl.UNPACK_IMAGE_HEIGHT,0],[gl.UNPACK_SKIP_PIXELS,0],[gl.UNPACK_SKIP_ROWS,0],[gl.UNPACK_SKIP_IMAGES,0],[gl.UNPACK_FLIP_Y_WEBGL,false],[gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false]];
-   const unpackPrevious=unpackDefaults.map(([key])=>gl.getParameter(key));let framebuffer;
+   const unpackPrevious=unpackDefaults.map(([key])=>(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,key));let framebuffer;
    const priorError=gl.getError();if(priorError!==gl.NO_ERROR)throw Error('Native grading volume upload blocked by existing GL error 0x'+priorError.toString(16));
    let unpackError=gl.NO_ERROR,uploadError=gl.NO_ERROR;
    try{
@@ -429,7 +504,7 @@
    this.gradingSlots??=[null,null];const key=JSON.stringify([payload,enabled]),old=this.gradingSlots[slot];if(old?.key===key)return old.texture;
    const rgba=api.gradingVolume(payload,enabled);let texture=old?.texture;
    if(texture)this.uploadGrading(texture,rgba,false);else texture=this.grading('native-slot-'+slot,rgba);
-   this.gradingSlots[slot]={key,texture};return texture;
+   this.gradingSlots[slot]={key,texture,rgba};return texture;
   }
   compose(scene,bloom,grading,parameters,output){
    // Native FXAA (parameters.fxaa, the user's MCC AntiAliasing) runs on the presented frame: the
@@ -439,7 +514,7 @@
    if(!root.Halo3FinalComposite)throw Error('Native final composite module missing');const gl=this.gl;this.compositeProgram??=this.compile(root.Halo3FinalComposite.fragment);const p=this.compositeProgram,u=n=>this.uniform(p,n);gl.bindFramebuffer(gl.FRAMEBUFFER,output.framebuffer);gl.viewport(0,0,output.width,output.height);gl.disable(gl.DEPTH_TEST);gl.disable(gl.STENCIL_TEST);gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);gl.useProgram(p);gl.bindVertexArray(this.vao);
    for(const[i,name,t,target]of[[0,'sceneTexture',scene.texture,gl.TEXTURE_2D],[1,'bloomTexture',bloom.texture,gl.TEXTURE_2D],[2,'grading0',grading[0],gl.TEXTURE_3D],[3,'grading1',grading[1],gl.TEXTURE_3D]]){gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(target,t);gl.uniform1i(u(name),i);}
    // Native final composite uses POINT for scene, LINEAR for bloom and LUTs.
-   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,scene.texture);const previousSampler=gl.getParameter(gl.SAMPLER_BINDING);if(!this.pointSceneSampler){this.pointSceneSampler=gl.createSampler();this.resources.push(['Sampler',this.pointSceneSampler]);for(const k of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.samplerParameteri(this.pointSceneSampler,k,gl.NEAREST);for(const k of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.samplerParameteri(this.pointSceneSampler,k,gl.CLAMP_TO_EDGE);}gl.bindSampler(0,this.pointSceneSampler);
+   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,scene.texture);const previousSampler=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.SAMPLER_BINDING);if(!this.pointSceneSampler){this.pointSceneSampler=gl.createSampler();this.resources.push(['Sampler',this.pointSceneSampler]);for(const k of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.samplerParameteri(this.pointSceneSampler,k,gl.NEAREST);for(const k of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.samplerParameteri(this.pointSceneSampler,k,gl.CLAMP_TO_EDGE);}gl.bindSampler(0,this.pointSceneSampler);
    gl.uniform4fv(u('hueColumns[0]'),this.flattenUniform('hue',parameters.hueColumns));gl.uniform1f(u('contrast'),parameters.contrast);gl.uniform4fv(u('toneCurve'),parameters.toneCurve);gl.uniform4fv(u('bloomTransform'),parameters.bloomTransform||[1,1,0,0]);gl.uniform1f(u('gradingBlend'),parameters.gradingBlend);gl.uniform1i(u('encodeSrgb'),output.internal===gl.SRGB8_ALPHA8?0:1);gl.uniform1i(u('presentationOpaque'),output.framebuffer===null?1:0);gl.drawArrays(gl.TRIANGLES,0,3);gl.bindSampler(0,previousSampler);
    if(fxaa){
     this.fxaaProgram??=this.compile(fxaaFragment);const f=this.fxaaProgram,v=n=>this.uniform(f,n);
@@ -452,7 +527,7 @@
   }
   // A restored context rejects obsolete handles; loss already released their
   // GPU storage. Release references without submitting stale delete calls.
-  dispose(){this.disposed=true;this.contextCanvas?.removeEventListener('webglcontextlost',this.invalidateContext);this.contextCanvas?.removeEventListener('webglcontextrestored',this.invalidateContext);if(!this.contextInvalidated&&!this.gl.isContextLost()){for(const slot of this.meterReadbacks?.values()??[])if(slot.sync)this.gl.deleteSync(slot.sync);for(const t of this.targets.values()){this.gl.deleteTexture(t.texture);this.gl.deleteFramebuffer(t.framebuffer);}for(const[type,value]of this.resources)this.gl['delete'+type](value);}this.meterReadbacks?.clear();this.targets.clear();this.depthTargets?.clear();this.sceneAttachments=null;this.sceneDepth=null;this.firstFrameTargets=null;this.resources=[];this.programUniforms?.clear();this.flatUniforms?.clear();}
+  dispose(){this.disposed=true;this.contextCanvas?.removeEventListener('webglcontextlost',this.invalidateContext);this.contextCanvas?.removeEventListener('webglcontextrestored',this.invalidateContext);if(!this.contextInvalidated&&!this.gl.isContextLost()){for(const slot of this.meterReadbacks?.values()??[])if(slot.sync&&Postprocess.isGlSync(slot.sync))this.gl.deleteSync(slot.sync);for(const t of this.targets.values()){this.gl.deleteTexture(t.texture);this.gl.deleteFramebuffer(t.framebuffer);}for(const[type,value]of this.resources)this.gl['delete'+type](value);}this.meterReadbacks?.clear();this.targets.clear();this.depthTargets?.clear();this.sceneAttachments=null;this.sceneDepth=null;this.firstFrameTargets=null;this.resources=[];this.programUniforms?.clear();this.flatUniforms?.clear();}
  }
  root.Halo3Postprocess=Postprocess;
 })(typeof globalThis!=='undefined'?globalThis:this);

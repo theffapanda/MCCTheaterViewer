@@ -42,8 +42,47 @@
   for(const t of data?.objects||[]){if(t.scenarioPlacement)replaced.push(t.scenarioPlacement.kind+':'+t.scenarioPlacement.index);if(!before(t.start,key)||t.end&&before(t.end,key)||t.destroyed&&before(t.destroyed,key))continue;const pose=latest(t.poses,key),attachment=latest(t.attachments,key);if(attachment?.parent||!pose?.position||pose.saturated||!pose.position.every(Number.isFinite))continue;objects.push({id:t.id,datum:t.datum,tagIndex:t.tagIndex,tagPath:t.tagPath,mapHash:data.mapHash,scenarioPlacement:t.scenarioPlacement,bodyVitality:bodyVitality(t,key),...pose});}
   const state={objects,replaced:[...new Set(replaced)],responses:(data?.responses||[]).filter(e=>before(e.key,key)),clock,order,showSpawnPoints,spawnPointsFallback:showSpawnPoints&&variant?.scene?.status==='no-overrides'};
   const variants=root.HaloMapVariant||(typeof module!=='undefined'&&module.exports?require('./map-variant.js'):null),result=variant&&variants?variants.merge(state,variant,clock,order):state;
+  const support=retainedCrates(variant,key,result.replaced);if(support.length)result.support=support;
   if(showSpawnPoints&&variants)result.objects.push(...variants.spawnPoints(variant));return result;
  }
+ // Unchanged authored crates of the film's map variant (map-variant.js keeps them out of state.objects: the map pass
+ // draws them). The authored collision world (BSP and instances) does not hold them either, and MCC's players are
+ // stopped by them (Citadel 2E98E608, ticks 7651 and 9680), so they are listed as collision-only states for the
+ // player support world of the pose worker (actor-pose-host.js); the page reads the same crates from the map mesh
+ // (actor-pose.js authoredCrateTriangles). Crates only: scenery includes shapes with no collision (light shafts).
+ const variantSlots=new WeakMap();
+ function retainedCrates(variant,key,replaced){
+  const scene=variant?.scene,out=[];if(variant?.status!=='decoded'||!scene?.mapHash)return out;
+  let slots=variantSlots.get(variant);if(!slots){slots=new Map([...(scene.objects||[]),...(scene.retainedDefaults||[])].map(p=>[p.variantIndex,p]));variantSlots.set(variant,slots);}
+  const gone=new Set(replaced),moved=rows=>(rows||[]).some(r=>before(r.key||r,key));
+  for(const t of variant.runtime?.objects||[]){
+   const p=slots.get(t.variantIndex),o=p?.authoredPlacement;
+   if(!p||p.editorOnly||!o||(p.kind||o.kind)!=='crates'||!o.position?.every(Number.isFinite)||!before(t.start,key)||t.end&&before(t.end,key))continue;
+   if(moved(t.positions)||moved(t.orientations)||moved(t.scales)||moved(t.attachments))continue;
+   const identity=p.scenarioPlacement||{kind:o.kind,index:o.index},k=identity.kind+':'+identity.index;if(gone.has(k))continue;
+   out.push({id:'retained:'+k,tagIndex:t.tagIndex,tagPath:p.tagPath||o.tagPath||'',mapHash:scene.mapHash,scenarioPlacement:identity,position:o.position,rotation:o.rotation,scale:o.scale>0?o.scale:undefined,source:'retained-default'});
+  }
+  return out;
+ }
  function ranges(map,excluded=[]){const parts=map.scenarioObjectGeometry?.parts;if(!parts?.length)return [{start:0,count:map.triangleCount*3}];const skip=new Set(excluded),out=[],add=(start,count)=>{if(!count)return;const last=out.at(-1);if(last&&last.start+last.count===start)last.count+=count;else out.push({start,count});};add(0,map.scenarioObjectGeometry.baseTriangles*3);for(const p of parts)if(!skip.has(p.scenarioPlacement.kind+':'+p.scenarioPlacement.index))add(p.start,p.count);return out;}
- const api={create,sample,latest,ranges};root.HaloEnvironment=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
+ // Whether halo3.dll creates a scenario placement in this game (scenario object creation 0x18037867C, multiplayer):
+ // placement {kind, index, tagIndex} as the scene parts carry it (scenery/crates/machines/controls). Null when the map
+ // reader gave no definition flags. The placement's own block (replay.map.placementMultiplayer, MapMetadata.cs) first:
+ // symmetry 1 needs a symmetric variant and 2 an asymmetric one (0x1800BF484 = gameVariant.noSidedRoles; not in Forge,
+ // 0x180111DF8), then its engine flags; then the definition's (replay.map.multiplayerEngineFlags). Engine flags pass when
+ // (flags & 0x3FF) is 0 or holds the variant's engine bit (0x1803789B7); 0x1800DE108 gives the bit, and Forge (5) has
+ // none (10), so there every placement passes the flag tests.
+ const ENGINE_BIT={1:0,2:1,3:2,4:3,6:7,7:4,8:5,9:6,10:8,12:1};
+ function placementInEngine(replay,placement){
+  const map=replay?.map,flags=map?.multiplayerEngineFlags,tag=placement?.tagIndex;if(!flags||!Number.isInteger(tag))return null;
+  const type=replay.gameVariant?.engineType,bit=ENGINE_BIT[type]??10,passes=f=>!Number.isInteger(f)||bit>9||!(f&0x3ff)||!!(f&(1<<bit));
+  const own=map.placementMultiplayer?.[placement.kind]?.[placement.index];
+  if(Array.isArray(own)){
+   const [symmetry,engine]=own,symmetric=replay.gameVariant?.noSidedRoles;
+   if(type!==5&&typeof symmetric==='boolean'&&(symmetry===1&&!symmetric||symmetry===2&&symmetric))return false;
+   if(!passes(engine))return false;
+  }
+  return passes(flags[tag]);
+ }
+ const api={create,sample,latest,ranges,placementInEngine};root.HaloEnvironment=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(globalThis);

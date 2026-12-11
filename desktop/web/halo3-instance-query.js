@@ -4,13 +4,14 @@
 (function(root,factory){const api=factory(typeof module==='object'&&module.exports?require('./halo3-mopp-ray.js'):root.Halo3MoppRay,typeof module==='object'&&module.exports?require('./halo3-bsp-collision.js'):root.Halo3BspCollision);if(typeof module==='object'&&module.exports)module.exports=api;else root.Halo3InstanceQuery=api;})(typeof globalThis!=='undefined'?globalThis:this,function(mopp,collision){
  'use strict';const f=Math.fround;
  function create(definition,resources){
-  const decoded=new Map();
+  const decoded=new Map(),decodedRender=new Map();
   function instance(index){
    const p=definition.InstancedGeometryInstances[index];if(!p)throw new RangeError('Native MOPP instance key has no authored placement');
    const geometry=resources.InstancedGeometry[p.DefinitionIndex];if(!geometry)throw new RangeError('Native instance collision definition missing');
    if(!decoded.has(p.DefinitionIndex))decoded.set(p.DefinitionIndex,collision.decode(geometry.CollisionInfo));
+   if(geometry.RenderBsp?.length&&!decodedRender.has(p.DefinitionIndex))decodedRender.set(p.DefinitionIndex,collision.decode(geometry.RenderBsp[0]));
    const t=[p.Scale];for(let r=1;r<=4;r++)for(let c=1;c<=3;c++)t.push(p.Matrix[`m${r}${c}`]);
-   return {bsp:decoded.get(p.DefinitionIndex),descriptor:{index,flags:p.Flags.value,transform:t,center:['X','Y','Z'].map(k=>p.WorldBoundingSphereCenter[k]),radius:p.BoundingSphereRadiusBounds.Lower,hasRenderBsp:!!geometry.RenderBsp?.length}};
+   return {bsp:decoded.get(p.DefinitionIndex),descriptor:{index,flags:p.Flags.value,transform:t,center:['X','Y','Z'].map(k=>p.WorldBoundingSphereCenter[k]),radius:p.BoundingSphereRadiusBounds.Lower,renderBsp:decodedRender.get(p.DefinitionIndex)??null}};
   }
   function castCluster(clusterIndex,ray,{queryFlags,acceptCandidate,lightmapRecords=null}){
    if(typeof acceptCandidate!=='function')throw new Error('Native scene candidate acceptance state required');

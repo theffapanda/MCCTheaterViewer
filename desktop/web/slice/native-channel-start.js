@@ -3,7 +3,7 @@ import {nativeFrameEventMasks} from './native-frame-events.js';
 const f=Math.fround,s16=n=>(n<<16)>>16;
 const valid=c=>!!c.initialized&&c.graphHandle!==-1&&c.graphHandle!==0xffffffff&&c.animationId>=0;
 // 15D388 copies binding fields but does not initialize the channel allocation.
-export function bindNativeChannel(channel,selection,resolveAsset){
+function bindNativeChannel(channel,selection,resolveAsset){
  Object.assign(channel,{graphHandle:0xffffffff,stringId:-1,animationGraphId:-1,animationId:-1,flags:0,selection:0});
  if(selection&&((selection.graphHandle+1)>>>0)>1&&selection.animationId>=0){
   for(const key of ['graphHandle','stringId','animationGraphId','animationId','flags','selection'])channel[key]=selection[key];

@@ -10,7 +10,7 @@
 // predictedHoldTicks: slot release is not traced. Recorded spin lasts a median
 // 188 ticks (Construct, 94 corpses; never more than 4 at once), so a predicted
 // ragdoll holds its slot for the viewer's 300-tick simulation window.
-export const RAGDOLL_GATE=Object.freeze({noKeyframeSeconds:.3,animationFps:30,maximumRagdolls:5,naturalRagdollLimit:4,predictedHoldTicks:300});
+const RAGDOLL_GATE=Object.freeze({noKeyframeSeconds:.3,animationFps:30,maximumRagdolls:5,naturalRagdollLimit:4,predictedHoldTicks:300});
 // Death ping types picked by a5b440 when a hit kills (b20dd0 tables 12E0348/
 // 12E0368): 3 soft kill (landing_dead with the s_kill label), 5 airborne_dead,
 // 6 plain landing_dead, 7 hard kill (h_kill). Type 7 needs the unit's hard death
@@ -19,7 +19,7 @@ export const RAGDOLL_GATE=Object.freeze({noKeyframeSeconds:.3,animationFps:30,ma
 // the chosen ping type: do not reconstruct the living motor merely to choose
 // between a recorded soft kill and airborne death. Subsequent support-driven
 // airborne/landing transitions still need the unrecorded contact state.
-export const DEATH_PING=Object.freeze({soft:3,airborne:5,plain:6,hard:7,plainAccelerationThreshold:10});
+const DEATH_PING=Object.freeze({soft:3,airborne:5,plain:6,hard:7,plainAccelerationThreshold:10});
 // Forced ragdoll reason (biped +0x20E). A set reason skips the support test and
 // the keyframe/0.3 s/airborne wait (gate b2632b) and uses the full budget of 5.
 // The melee kill path sets 2 (a59cf5); the damage-aftermath event carries it at
@@ -27,7 +27,7 @@ export const DEATH_PING=Object.freeze({soft:3,airborne:5,plain:6,hard:7,plainAcc
 // (field48 2) ragdoll on the death tick. Collision kills set 4 (6758bf) but no
 // film here shows one. Weapon kills carry field48 1 and still wait for their
 // keyframes in recorded films (87 of 87), so 1 is not treated as forced.
-export const FORCED_RAGDOLL=Object.freeze({melee:2});
+const FORCED_RAGDOLL=Object.freeze({melee:2});
 // The ragdoll switch MCC playback draws is the playback machine's own gate
 // (dead update B24180 -> B26100, retail 3D1D28); it never reads replicated
 // angular velocity. The film's spin rows are the host's switch. Event +0x48 is
@@ -59,15 +59,16 @@ const AIRBORNE_DEATH_CLIP='combat:any:airborne_dead';
 const DAMAGE_PART_REGION=Object.freeze(['gut','chest','head']);
 const DAMAGE_PART_FALLBACK=Object.freeze([2,0,1,1,3,0,5,1,7,0,9]);
 const compare=(a,b)=>a[0]-b[0]||a[1]-b[1];
+const LAUNCHED_AIRBORNE_PUSH=.5,byNameClip=(clips,name)=>clips.find(c=>c.name===name)??null;
 
 // Engine 3d1d28 waits until the current clip has reached its first primary
 // (type 0) and first secondary (type 1) keyframe; a clip with neither waits 0.3 s.
-export function keyframeGateFrame(clip){
+function keyframeGateFrame(clip){
  const first=type=>clip.frameEvents.find(e=>e.type===type)?.frame;
  const frames=[first(0),first(1)].filter(Number.isInteger);
  return frames.length?Math.max(...frames):null;
 }
-export function clipGateTicks(clip,rate){
+function clipGateTicks(clip,rate){
  const frame=keyframeGateFrame(clip);
  return frame===null?Math.round(RAGDOLL_GATE.noKeyframeSeconds*rate):Math.ceil(frame*rate/RAGDOLL_GATE.animationFps);
 }
@@ -85,7 +86,7 @@ export function deathClipFrame(clip,ageTicks,rate){
 // i.e. the last living pose. The manager interpolator (+0x68) is linear (type 0
 // from 690110, 8240a0) and its start (824320) already advances one game tick.
 // b20dd0's own 0.1333 s request is refused by 697320 while more time remains.
-export const DEATH_ENTRY_BLEND_SECONDS=4/15;
+const DEATH_ENTRY_BLEND_SECONDS=4/15;
 export function deathEntryBlendWeight(ageTicks,rate){return Math.min(1,Math.max(0,(ageTicks+1)/rate/DEATH_ENTRY_BLEND_SECONDS));}
 // 2eb130: per node, translation and scale lerp from the captured pose toward the
 // animated one; rotation is a normalized lerp on the nearer hemisphere (2f1040,
@@ -111,7 +112,7 @@ function parseClip(clip){const m=/^(h_kill|s_kill):(front|back|left|right):(gut|
 // within 45 deg of the facing, front beyond 123.75 deg, else left (positive) or
 // right. The graph orders directions front, left, right, back.
 const BACK_LIMIT=0.785398,FRONT_LIMIT=2.15984;
-export function hitSide(shotDirection,facing){
+function hitSide(shotDirection,facing){
  const length=Math.hypot(facing[0],facing[1])||1,fx=facing[0]/length,fy=facing[1]/length;
  const d=shotDirection,dot=Math.max(-1,Math.min(1,d[0]*fx+d[1]*fy));
  const angle=Math.acos(dot)*(d[0]*fy-d[1]*fx<0?-1:1);
@@ -121,12 +122,12 @@ export function hitSide(shotDirection,facing){
 }
 // a5b440 ping 6: the fatal damage effect's instantaneous acceleration (jpt! +0x40)
 // is at least 10. `table` is the packaged death-ping-damage-effects.json.
-export function plainDeathDamage(table,mapSha256,damageTagIndex){
+function plainDeathDamage(table,mapSha256,damageTagIndex){
  const tags=table?.maps?.[mapSha256]?.plainDeathDamageTags;
  return !!tags&&Number.isInteger(damageTagIndex)&&tags.some(t=>t.index===damageTagIndex);
 }
 
-export function fatalDamage(replay,datum,key){
+function fatalDamage(replay,datum,key){
  let fatal=null;
  for(const e of replay.events||[]){
   if(e.name!=='damage_aftermath'||e.participants?.find(p=>p.index===0)?.datum!==datum)continue;
@@ -141,7 +142,15 @@ export function fatalDamage(replay,datum,key){
  // This is the chosen ping, not a damage threshold or an airborne guess.
  const pingType=Number.isInteger(p?.field44)&&p.field44>=0&&p.field44<=7?p.field44:null;
  return {key:[fatal.clock,fatal.order],direction:Array.isArray(direction)?direction:null,hitHeight,damageTagIndex:p?.damage?.damageTagIndex??p?.damageDefinition?.tagIndex??null,ragdollReason:Number.isInteger(p?.field48)?p.field48:null,pingType,
-  damagePart:Number.isInteger(p?.field40)?p.field40-1:null};
+  damagePart:Number.isInteger(p?.field40)?p.field40-1:null,
+  // Hit node (retail aftermath +0x3C word, the node unit death stores at biped +0x518): taken to be
+  // the 8-bit field42 minus one, 0 = none, like field40. Evidence: field42 is 16 on every head kill
+  // of Guardian FDB647AF and the head is node 15 (the engine stores node 15 for a head hit on a
+  // corpse), and the engine's per-body motion on four of those kills fits a head hit (correlation
+  // 0.66-0.81) better than node 16, the right upper arm (0.35-0.67).
+  hitNode:Number.isInteger(p?.field42)&&p.field42>0?p.field42-1:null,
+  // Aftermath flag bits the damage acceleration 0x180373BEC tests: bit 7 enables it, bit 8 zeroes it.
+  accelerationFlagged:p?.['field34.bit7']===1&&p?.['field34.bit8']!==1};
 }
 
 // 691F40: the clip for the damage part, else the part's fallback chain until it
@@ -165,7 +174,7 @@ function damagePartClip(candidates,part){
 // recorded ragdoll start.
 // `names` (an Elite bundle's clipNames) replaces the masterchief landing_dead name; a bundle
 // with names has no masterchief side-default table, and NONE resolves as part 0 (b0db80).
-export function chooseDeathClip(clips,{side=null,damagePart=null,recordedGate=null,plain=false,rate=60,names=null,pingType=null}={}){
+function chooseDeathClip(clips,{side=null,damagePart=null,recordedGate=null,plain=false,rate=60,names=null,pingType=null}={}){
  const byName=new Map(clips.map(c=>[c.name,c]));
  // H3EK b20dd0: state table 12E0368[5] = airborne_dead (4F), damage
  // label table 12E0348[5] = NONE. It starts at the death ping, regardless of
@@ -189,10 +198,10 @@ export function chooseDeathClip(clips,{side=null,damagePart=null,recordedGate=nu
  return {clip:best,source:'engine-death-ping-3/'+(Math.abs(gate-recordedGate)<=1?'recorded-ragdoll-start/keyframe-matched-region':gate>recordedGate?'recorded-ragdoll-start/early-airborne-or-forced':'recorded-ragdoll-start/later-than-keyframes')};
 }
 
-export function hasRecordedCorpseSpin(replay){return (replay.tracks||[]).some(t=>Array.isArray(t.spin));}
+function hasRecordedCorpseSpin(replay){return (replay.tracks||[]).some(t=>Array.isArray(t.spin));}
 // First replicated angular velocity of this object after its death boundary,
 // before its corpse track ends.
-export function recordedRagdollStart(replay,datum,key){
+function recordedRagdollStart(replay,datum,key){
  let first=null;
  for(const t of replay.tracks||[]){
   if(t.datum!==datum||!Array.isArray(t.spin))continue;
@@ -234,6 +243,19 @@ export function planCorpseRagdolls(replay,defaultBundle,damageEffects=null,{bund
   // A species bundle can lack a requested route. Do not dereference a missing
   // clip or silently substitute a masterchief clip into a different skeleton.
   if(!clip)continue;
+  // A soft-kill death whose own push lifts the biped off its support shows airborne_dead from the death tick, not the
+  // s_kill clip. MEASURED 2026-12-07 against the MCC state recordings (baseline/mcc assembly + citadel): all 12 animated
+  // ping-3 deaths with an upward push (first corpse velocity z minus last living z from +0.9 to +6.9 wu/s) keep the pelvis
+  // on the object origin with the legs tucked, settled after ~16 ticks (the 0.2667 s state change); grounded ping-3
+  // deaths (push z <= 0) stagger. The threshold between 0 and 0.9 is not covered by a recorded death. The engine's
+  // support test itself (6C7620 / B23DA0) is not hosted; the film's velocity rows are the evidence. The ragdoll
+  // correction predicate keeps the recorded ping (unchanged). Opt out: HaloPrototype.launchedAirborneDeath=false.
+  let launchedAirborne=false;
+  if(pingType===DEATH_PING.soft&&!forced&&globalThis.HaloPrototype?.launchedAirborneDeath!==false){
+   const last=(death.living.motion||[]).filter(m=>!m.inherited&&compare(m.key,death.key)<=0).at(-1)?.velocity,first=(death.corpse?.motion||[]).find(m=>!m.inherited&&compare(m.key,death.key)>=0)?.velocity;
+   const airborne=byNameClip(bundle.clips,names?.airborne??AIRBORNE_DEATH_CLIP);
+   if(airborne&&first&&first[2]-(last?.[2]??0)>LAUNCHED_AIRBORNE_PUSH){clip=airborne;source='measured-launched-airborne-dead/'+source;launchedAirborne=true;}
+  }
   if(recordedPing&&pingType===DEATH_PING.soft)source='recorded-death-ping-3/'+source;
   if(pingType!==null&&!recordedPing)source=`unresolved-recorded-ping-${pingType}/fallback/`+source;
   let gateTicks,ragdoll;
@@ -260,8 +282,8 @@ export function planCorpseRagdolls(replay,defaultBundle,damageEffects=null,{bund
    ragdollSwitch:switchSource??(evidence?'host-recorded-start':'authored-keyframes'),hostRagdollStartTicks:start?start[0]-death.key[0]:null,
    clip:{index:clip.index,name:clip.name,frames:clip.frames},species:bundle.species??'spartan',side,high,
    deathPing:recordedPing?pingType:plain?DEATH_PING.plain:side?DEATH_PING.soft:null,recordedPingType:pingType,deathPingSource:recordedPing?'film-replicated':'reconstructed-fallback',
-   continuation:pingType===DEATH_PING.airborne?'unresolved-native-airborne-landing-channel':'reconstructed-death-channel',
-   damageTagIndex:damage?.damageTagIndex??null,ragdollReason:damage?.ragdollReason??null,damagePart:damage?.damagePart??null,source,evidence:evidence?'recorded-corpse-spin':'authored-keyframes'}));
+   launchedAirborne,continuation:pingType===DEATH_PING.airborne?'unresolved-native-airborne-landing-channel':'reconstructed-death-channel',
+   damageTagIndex:damage?.damageTagIndex??null,ragdollReason:damage?.ragdollReason??null,damagePart:damage?.damagePart??null,damageDirection:damage?.direction??null,damageHitNode:damage?.hitNode??null,damageAccelerationFlagged:damage?.accelerationFlagged??null,source,evidence:evidence?'recorded-corpse-spin':'authored-keyframes'}));
  }
  return plans;
 }
@@ -327,15 +349,24 @@ export function corpseTeleporters(replay){
   return {position:[...o.position],type:o.properties.type,channel:o.properties.sharedStorage,variantIndex:o.variantIndex??null};
  });
 }
-export function replicatedCorrectionPlan(inputs,{startClock,samples=301,authority,objectType=0,parented=false}={}){
+// corpse: the object is a dead unit. MEASURED on the MCC recording of Assembly 4127F544 (baseline, 12-06): from the first
+// dead tick unit +0x178 (player) and +0x2A0 are NONE, so 1E3B4 finds no player and authority 1E364 is 0 even for the
+// recording machine's own corpse (its ragdoll was hard-set at 0.47 wu error, impossible under authority 1's 3.0).
+// airborneDead: the unit's animation state is airborne_dead / landing_dead (string ids 0x4F / 0x50, 38CBF4), which
+// makes predicate 58804 true without a retained reason; the ragdoll keeps that state (measured: airborne death 5173
+// stays 0.46-0.5 wu from the film rows without a hard set, above the 0.2 threshold of a false predicate). With a
+// false predicate the soft threshold is 0.2 and mode 3 runs soft correction 58B50 (hosted in the helper).
+// 58804 also tests object +0x110 bit 2 with the type callback (815730[type] +0x38); bit 2 is set on the dead unit
+// (0xC) and the callback is not resolved statically: its result is taken from the same measurement (not true).
+export function replicatedCorrectionPlan(inputs,{startClock,samples=301,authority,objectType=0,parented=false,corpse=false,airborneDead=null}={}){
  // Authority comes from the film's machine table or an explicit caller proof;
  // an unresolved identity is never assumed to be 0.
  const derived=correctionAuthority(inputs?.gameOptions,inputs?.name);
- if(authority===undefined||authority===null)authority=derived;
+ if(corpse)authority=0;else if(authority===undefined||authority===null)authority=derived;
  if(authority===null)throw Error('Correction authority unresolved: film header machine identities unavailable for '+(inputs?.name??'corpse'));
  const options=inputs?.gameOptions;
- if(derived!==null&&derived!==authority)throw Error('Correction authority '+authority+' contradicts the film machine table ('+derived+')');
- const authoritySource=derived===null?'explicit caller proof (no film machine table)':'film header local machine '+options.localMachineIdentifier+' vs player machine (1403685B0 -> 14034ADA0; ED1CC)';
+ if(!corpse&&derived!==null&&derived!==authority)throw Error('Correction authority '+authority+' contradicts the film machine table ('+derived+')');
+ const authoritySource=corpse?'dead unit has no player (unit +0x178 / +0x2A0 NONE, measured on MCC): 1E3B4 false, authority 0':derived===null?'explicit caller proof (no film machine table)':'film header local machine '+options.localMachineIdentifier+' vs player machine (1403685B0 -> 14034ADA0; ED1CC)';
  if(!options||options.gameSimulation!==4)throw Error('Replicated corrections hosted only for playback simulation type 4 (type 5 needs capsule overlap 1457B8)');
  if(options.gameEngine===5)throw Error('Forge special-player test 1116B0 is not hosted');
  if(![0,1,2].includes(authority))throw Error('Explicit correction authority required');
@@ -351,19 +382,20 @@ export function replicatedCorrectionPlan(inputs,{startClock,samples=301,authorit
  for(const u of inputs.updates||[]){
   const clock=u.key[0];if(clock<=startClock||clock>startClock+samples-1)continue;
   const reason=reasonAt(u.key);
-  if(!reason){skipped.push({key:u.key,reason:'retained ragdoll reason zero: predicate needs dead-motor history and soft mode 58B50'});continue;}
+  if(!reason&&typeof airborneDead!=='boolean'){skipped.push({key:u.key,reason:'retained ragdoll reason zero: predicate 58804 needs the unit animation state (airborne_dead / landing_dead)'});continue;}
+  const predicate=!!reason||airborneDead;
   const orientation=Array.isArray(u.forward)&&Array.isArray(u.up);
   const update={position:u.position??null,forward:orientation?u.forward:null,up:orientation?u.up:null,velocity:u.velocity??null,angularVelocity:u.angularVelocity??null};
   if(!update.position&&!orientation&&!update.velocity&&!update.angularVelocity)continue; // 55B7F: flags & 0x36
-  const selector={simulationType:4,authority,parented,objectType,predicate:true,reasonNonzero:true,specialPlayer:false,specialPlayerLocal:false,multiplayerFlag11:false,timestampElapsedSeconds:null,
+  const selector={simulationType:4,authority,parented,objectType,predicate,reasonNonzero:!!reason,specialPlayer:false,specialPlayerLocal:false,multiplayerFlag11:!!corpse,timestampElapsedSeconds:null,
    // Unit +408 writer untraced: the helper refuses when the 2.5x scale would change an authority 1/2 mode.
    timestampKnown:authority===0,...(authority===1?{teleporters}:{})};
   if(!byClock.has(clock))byClock.set(clock,[]);byClock.get(clock).push({key:u.key,reason,selector,update});
  }
  for(const list of byClock.values())list.sort((a,b)=>compare(a.key,b.key));
  return {updatesAt:clock=>byClock.get(clock)??[],count:[...byClock.values()].reduce((n,l)=>n+l.length,0),skipped,lastClock:byClock.size?Math.max(...byClock.keys()):null,
-  provenance:{rule:'57A24/57EA0 retail selector and dispatcher; mode 1/2 hard setter 58890 hosted natively',simulationType:4,authority,authoritySource,
-   specialPlayer:'false: game engine '+options.gameEngine+' is not Forge (101144 == 5)',multiplayerFlag11:'false: biped definition has no multiplayer object block',predicate:'true: retained nonzero +20E',
+  provenance:{rule:'57A24/57EA0 retail selector and dispatcher; mode 1/2 hard setter 58890 and mode 3 soft correction 58B50 hosted natively',simulationType:4,authority,authoritySource,
+   specialPlayer:'false: game engine '+options.gameEngine+' is not Forge (101144 == 5)',multiplayerFlag11:corpse?'true for a corpse, MEASURED not traced: MCC let the 4104 Assembly corpse drift to 0.495 wu from its film row and snapped on the next update (57B89 branch: hard 1.0, soft 0.5; without it the soft threshold would be 0.2)':'false: biped definition has no multiplayer object block',predicate:'per update: true with a retained nonzero +20E'+(typeof airborneDead==='boolean'?', otherwise '+airborneDead+' (animation state airborne_dead / landing_dead: '+airborneDead+')':''),
    timestamp:authority===0?'irrelevant for authority 0 (scales only the 57B65 threshold)':'unknown: unit +408 writer untraced; the helper refuses when the 2.5x scale would change the mode',
    teleporters:authority===1?'proven empty: decoded map variant has no type 9/10/11 objects (13FBB4 never keeps a below-threshold update)':'not consulted for authority '+authority}};
 }

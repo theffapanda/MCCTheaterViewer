@@ -25,7 +25,15 @@
 import {materialEffects} from './native-impact-effects.js';
 
 const RESPONSE_TYPE=[15,16,17,18,19,20,20],CLEARS_OWN_EFFECT=new Set([2,4,5,6]);
+// Projectile definition +0xF8 bit 19: overpenetrates bipeds in multiplayer (see objectHitCreations).
+const OVERPENETRATE_BIPEDS=flags=>(flags&(1<<19))!==0;
 const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+// The value 0x18038908A compares with 0.25 is -(normal . v) (3884AE..388506), where v is the 4th argument of 0x180387EA8: the
+// projectile's VELOCITY (caller 386291..38632F builds it from object +0x74.. plus acceleration x dt), not a unit direction. So the
+// test is the speed into the surface, not an angle: a round at 100+ wu/s passes at any cosine above ~0.0025. Measured in MCC
+// (Heretic 5236-5268): battle rifle rounds with a face cosine of 0.09-0.25 on MCC's own node matrices all create their effects.
+// speed: the barrel's initial velocity (wu/s); without it the old unit-direction reading is kept.
+const approachSpeed=(hit,speed)=>-dot(hit.normal,hit.direction)*(speed>0&&Number.isFinite(speed)?speed:1);
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],norm=a=>{const l=Math.hypot(...a);return l>0?a.map(v=>v/l):null;};
 // Column-major 4x4 (Three.js elements).
 const point=(m,p)=>[m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12],m[1]*p[0]+m[5]*p[1]+m[9]*p[2]+m[13],m[2]*p[0]+m[6]*p[1]+m[10]*p[2]+m[14]];
@@ -60,8 +68,43 @@ export function raycastCharacter(character,nodeWorld,origin,direction,maximum){
  }
  return {hit:best,missingNodes:[...missing]};
 }
+// The surface a recorded shot target lies on. The film's node-relative point (weapon_fire
+// record +8, node +0x14) is the collision point itself: measured in app on Guardian FDB647AF
+// (8 hits, 5 nodes) it sits within 0.0011 wu of a plane of that node's own collision bsp.
+// So the impact is taken where the film puts it, in the recorded node's space, and no ray is
+// cast at the viewer's pose of the other nodes (a cast there missed the body, struck another
+// part first or met a different face: 10 of 23 resolved hits of that film refused that way).
+// A one-sided surface keeps its front normal; a two-sided one (flag bit 0) faces the origin.
+// local: the recorded point; origin: world shot origin. Returns raycastCharacter's shape.
+const RECORDED_POINT_PLANE_TOLERANCE=.005,RECORDED_POINT_EDGE_TOLERANCE=1e-4;
+export function recordedCharacterSurface(character,nodeWorld,nodeName,local,origin){
+ const m=nodeName&&nodeWorld(nodeName);if(!m)return {hit:null,missingNodes:nodeName?[nodeName]:[]};
+ const inv=invert(m);if(!inv)return {hit:null,missingNodes:[]};
+ // A point on an edge or corner lies on several faces within the tolerance: the round came in
+ // through the one turned most toward it (the first sweep took the nearest plane and refused 23
+ // of 108 recorded hits of the film as grazing, four times what a convex body gives).
+ const o=point(inv,origin),toward=norm(sub(local,o));let best=null;
+ for(const region of character.regions)for(const permutation of region.permutations.slice(0,1))for(const bsp of permutation.bsps){
+  if(bsp.nodeName!==nodeName)continue;
+  for(const s of bsp.surfaces){
+   const raw=s.plane,flip=raw<0,plane=bsp.planes[raw&0x7fff];if(!plane)continue;
+   const n=flip?plane.slice(0,3).map(v=>-v):plane.slice(0,3),w=flip?-plane[3]:plane[3],distance=Math.abs(dot(n,local)-w);
+   if(distance>RECORDED_POINT_PLANE_TOLERANCE)continue;
+   const v=s.polygon.map(k=>bsp.vertices[k]);let inside=true;
+   for(let i=0;i<v.length&&inside;i++){const a=v[i],b=v[(i+1)%v.length];if(dot(cross(sub(b,a),sub(local,a)),n)<-RECORDED_POINT_EDGE_TOLERANCE)inside=false;}
+   if(!inside)continue;
+   const normal=s.flags&1&&dot(n,o)-w<0?n.map(x=>-x):n,incidence=toward?-dot(normal,toward):0;
+   if(best&&(incidence<best.incidence||incidence===best.incidence&&distance>=best.distance))continue;
+   best={distance,incidence,normal,surfaceMaterial:s.material,region:region.name};
+  }
+ }
+ if(!best)return {hit:null,missingNodes:[]};
+ const position=point(m,local),h=best.normal;
+ const normal=norm([inv[0]*h[0]+inv[1]*h[1]+inv[2]*h[2],inv[4]*h[0]+inv[5]*h[1]+inv[6]*h[2],inv[8]*h[0]+inv[9]*h[1]+inv[10]*h[2]]);
+ return {hit:{t:Math.hypot(...sub(position,origin)),position,normal,node:nodeName,surfaceMaterial:best.surfaceMaterial,region:best.region,source:'recorded-point',planeDistance:best.distance},missingNodes:[]};
+}
 // 0x18038B6B8: walk the global material parent chain for a matching row.
-export function materialResponse(dispatch,responses,materialIndex){
+function materialResponse(dispatch,responses,materialIndex){
  const byIndex=new Map();for(const r of responses||[]){const i=dispatch.materials.findIndex(m=>m.name===r.material);if(i>=0&&!byIndex.has(i))byIndex.set(i,r);}
  const seen=new Set();
  for(let m=materialIndex;Number.isInteger(m)&&m>=0&&!seen.has(m);m=dispatch.materials[m]?.parent){seen.add(m);if(byIndex.has(m))return byIndex.get(m);}
@@ -80,38 +123,43 @@ function objectHitTags(dispatch,projectile,material,response,flags,map=false){
  return tags;
 }
 export function objectHitResourceVariants({dispatch,character,projectile,projectileAssets}){
- const flags=projectileAssets?.flags;if(!Number.isInteger(flags)||flags&(1<<19))return [];
- const variants=[];
+ const flags=projectileAssets?.flags;if(!Number.isInteger(flags))return [];
+ const variants=[],forced=OVERPENETRATE_BIPEDS(flags);
  for(const name of new Set([character.shieldMaterial,...character.globalMaterials])){
   const material=dispatch.materials.findIndex(m=>m.name===name);if(material<0)continue;
-  const row=materialResponse(dispatch,projectileAssets.materialResponses,material);
-  if(row.chance>0||row.angularNoise>0||row.velocityNoise>0||RESPONSE_TYPE[row.defaultResponse]===undefined)continue;
-  variants.push(objectHitTags(dispatch,projectile,material,row.defaultResponse,flags));
+  const row=materialResponse(dispatch,projectileAssets.materialResponses,material),response=forced?2:row.defaultResponse;
+  if(!forced&&row.chance>0||row.angularNoise>0||row.velocityNoise>0||RESPONSE_TYPE[response]===undefined)continue;
+  variants.push(objectHitTags(dispatch,projectile,material,response,flags));
  }
  return variants;
 }
 // Returns {status, records, reason} for one resolved hit.
 // hit: {position, normal, direction}; shield: replicated vitality or null.
-export function objectHitCreations({dispatch,character,projectile,projectileAssets,hit,shield,key,id}){
- const unresolved=['material-effect-relevance-origins','projectile-origin-estimated'];
+export function objectHitCreations({dispatch,character,projectile,projectileAssets,hit,shield,key,id,speed=null,spreadNotApplied=false}){
+ const unresolved=['material-effect-relevance-origins','projectile-origin-estimated',...(spreadNotApplied?['shot-spread-not-applied']:[])];
  if(!Number.isFinite(shield))return {status:'rejected',reason:'shield-vitality-unknown',records:[]};
  const name=shield>0?character.shieldMaterial:character.globalMaterials[hit.surfaceMaterial];
  const material=dispatch.materials.findIndex(m=>m.name===name);
  if(material<0)return {status:'rejected',reason:'global-material-not-in-map',records:[]};
  const flags=projectileAssets?.flags;if(!Number.isInteger(flags))return {status:'rejected',reason:'projectile-flags-unavailable',records:[]};
- // 0x1803887C1..388816: bit 19 turns unparented biped hits into overpenetrate in
- // multiplayer; the target's parent is not resolved here.
- if(flags&(1<<19))return {status:'rejected',reason:'overpenetrate-biped-rule-unresolved',records:[]};
  const row=materialResponse(dispatch,projectileAssets.materialResponses,material);
- if(row.chance>0)return {status:'rejected',reason:'response-chance-uses-unrecorded-seed',records:[]};
+ // 0x1803887BC..388816: an object hit (collision kind 4) in multiplayer (game globals
+ // TLS+0x48 +0x10 == 2) by a projectile with definition +0xF8 bit 19 takes response 2
+ // (overpenetrate) when the struck object or its parent (object +0x10) is a biped (header
+ // type byte 0). It overwrites the row's default/potential choice, so the chance draw
+ // cannot change it. Film playback is multiplayer and every target here is a biped.
+ const forced=OVERPENETRATE_BIPEDS(flags);
+ if(!forced&&row.chance>0)return {status:'rejected',reason:'response-chance-uses-unrecorded-seed',records:[]};
  if(row.angularNoise>0||row.velocityNoise>0)return {status:'rejected',reason:'response-noise-uses-unrecorded-seed',records:[]};
- const response=row.defaultResponse,type=RESPONSE_TYPE[response];
+ const response=forced?2:row.defaultResponse,type=RESPONSE_TYPE[response];
  if(type===undefined)return {status:'rejected',reason:'response-out-of-range',records:[]};
- const incidence=-dot(hit.normal,hit.direction);
+ const incidence=approachSpeed(hit,speed);
  if(!(incidence>.25))return {status:'native',reason:'grazing-incidence',records:[],material,response};
- // Scale A by damage needs the projectile's damage scale at fire (+0x1D4); by
- // angle needs 0x9F73C. Neither is reproduced, so dependent layers are skipped.
- const scaleA=null,scaleB=shield>0?Math.min(1,Math.max(0,shield)):0;unresolved.push(row.scaleEffectsBy===1?'scale-a-by-angle':'scale-a-by-damage');
+ // 388ECE..388FD1: scale A = the round's damage scale (row +0x24 == 0) or its angle x 2/pi (== 1), clamped to 0..1.
+ // By damage: MCC effect records (+0x4C) read 1.000 for every battle rifle round on a player (Heretic 5236-5268), the
+ // value 387F8C starts from; a round that has lost damage over range would read lower and is not reproduced.
+ // By angle needs 0x9F73C and stays unknown, so layers that read it are skipped.
+ const byAngle=row.scaleEffectsBy===1,scaleA=byAngle?null:1,scaleB=shield>0?Math.min(1,Math.max(0,shield)):0;unresolved.push(byAngle?'scale-a-by-angle':'scale-a-damage-falloff-not-applied');
  const records=[],base={key,eventType:'weapon-fire-object-hit',projectileTagIndex:projectile.tagIndex,position:hit.position.slice(),positionSpace:'map',
   direction:hit.direction.slice(),normal:hit.normal.slice(),scaleA,scaleB,materialType:material,response,node:hit.node};
  const push=(slot,tag)=>records.push({...base,id:`${id}:${records.length}`,slot,effectTag:tag,rngKey:`${id}:${records.length}`});
@@ -124,7 +172,7 @@ export function objectHitCreations({dispatch,character,projectile,projectileAsse
 // response is used and reported, never rejected. Only the first surface is resolved; what an
 // overpenetrating, bouncing or ricocheting projectile hits next is not reproduced.
 // hit: {position, normal, direction, material (global material index)}.
-export function mapHitCreations({dispatch,projectile,projectileAssets,hit,key,id}){
+export function mapHitCreations({dispatch,projectile,projectileAssets,hit,key,id,speed=null}){
  const unresolved=['material-effect-relevance-origins','projectile-origin-estimated','shot-spread-not-applied'];
  const material=hit.material;
  if(!Number.isInteger(material)||!dispatch.materials[material])return {status:'rejected',reason:'global-material-not-in-map',records:[]};
@@ -135,7 +183,7 @@ export function mapHitCreations({dispatch,projectile,projectileAssets,hit,key,id
  const response=row.defaultResponse,type=RESPONSE_TYPE[response];
  if(type===undefined)return {status:'rejected',reason:'response-out-of-range',records:[]};
  if(response!==0&&response!==1&&response!==3)unresolved.push('projectile-after-response-not-followed');
- const incidence=-dot(hit.normal,hit.direction);
+ const incidence=approachSpeed(hit,speed);
  if(!(incidence>.25))return {status:'native',reason:'grazing-incidence',records:[],material,response};
  unresolved.push(row.scaleEffectsBy===1?'scale-a-by-angle':'scale-a-by-damage');
  const records=[],base={key,eventType:'weapon-fire-map-hit',projectileTagIndex:projectile.tagIndex,position:hit.position.slice(),positionSpace:'map',

@@ -25,6 +25,19 @@ export function playbackSupport(position,velocity,collision,{radius=.175,minimum
  const descending=velocity[2]<-1.5&&(airborne||normalSpeeds.every(s=>s< -1.5));
  return {supported:supported&&!launching&&!descending,contact:supported,launching,descending};
 }
+// Foot contact: a walkable surface within `clearance` of the foot sphere (centre = position +
+// radius up). 0.033 is fitted to the native motor's unsupported counter (MOTR raw byte 29) on the
+// Edge 445D / Guardian / Cyberdyne native-state recordings: tested at the previous tick's native
+// position it reproduces native support on all but 3 of ~11,000 grounded-program ticks (Edge 3,
+// Guardian 0, Cyberdyne 0). Native rests at ~0.015 (foot skin); the old 0.06 margin accepted
+// ledge crests native already treats as unsupported.
+export const PLAYER_SUPPORT_CLEARANCE=.033;
+export function playbackFootContact(position,collision,{radius=.175,minimumNormalZ=.5,clearance=PLAYER_SUPPORT_CLEARANCE}={}){
+ if(!position?.every(Number.isFinite))return false;
+ // MapCollision reports a contact for distance < radius - skin (skin 0.0005).
+ const foot=new T.Vector3(position[0],position[1],position[2]+radius);
+ return collision.contacts(foot,radius+clearance+.0005).some(c=>c.normal.z>minimumNormalZ);
+}
 export function playbackAirborne(position,velocity,collision,options={}){
  const support=playbackSupport(position,velocity,collision,options);
  if(!support||support.supported)return null;

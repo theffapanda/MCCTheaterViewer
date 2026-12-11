@@ -98,7 +98,14 @@ internal sealed class LocalScenes : IDisposable
     public void SetCacheBudget(long bytes) => Interlocked.Exchange(ref cacheBudget, Math.Max(0, bytes));
     private long CacheBudget => Interlocked.Read(ref cacheBudget);
     public object Status(string name) { lock (gate) return new { map = name, state = current == name ? state : "idle", message = current == name ? message : "", url = current == name ? sceneUrl : "", upgrading = current == name && upgrading }; }
-    public void Start(string name, string mapFile)
+    // A campaign map is prepared one section (scenario structure BSP) at a time: the same installed
+    // files give a different scene per section. The section joins the shared-cache identity, the one
+    // value every cache key, completion marker and reuse lookup already compares, so each section
+    // has its own scenes and never matches another section's or the whole map's.
+    private static string SourcesIdentity(string sharedHash, int? section) => section == null ? sharedHash : DigestText(sharedHash + "/section/" + section);
+    // File digest of an installed map (cached by size and time), for pages that validate a scene against it.
+    public string SourceHash(string mapFile) => SourceDigest(mapFile);
+    public void Start(string name, string mapFile, int? section = null)
     {
         lock (gate)
         {
@@ -124,17 +131,17 @@ internal sealed class LocalScenes : IDisposable
                         var requestMapHash = SourceDigest(mapFile);
                         var requestSharedHash = requestSharedLock == null ? "none" : SourceDigest(requestShared);
                         // A completed scene from this converter opens directly.
-                        if (!await Prepare(name, mapFile, token, onlyExisting: true, knownMapHash: requestMapHash, knownSharedHash: requestSharedHash))
+                        if (!await Prepare(name, mapFile, token, onlyExisting: true, knownMapHash: requestMapHash, knownSharedHash: requestSharedHash, section: section))
                         {
                             // Every converter build has its own cache key, yet a rebuild
                             // changes only a few of a scene's files. Show the newest
                             // complete scene an earlier converter made from these same
                             // installed files, and replace it once this one finishes.
-                            bool earlierReady = reuseEarlierScenes && ActivateEarlierScene(name, token, requestMapHash, requestSharedHash);
+                            bool earlierReady = reuseEarlierScenes && ActivateEarlierScene(name, token, requestMapHash, SourcesIdentity(requestSharedHash, section));
                             // Every map prepares its complete scene the same way; no map is
                             // shown from a reduced first-frame scene.
                             bool previewReady = earlierReady;
-                            try { await Prepare(name, mapFile, token, quiet: previewReady, knownMapHash: requestMapHash, knownSharedHash: requestSharedHash); }
+                            try { await Prepare(name, mapFile, token, quiet: previewReady, knownMapHash: requestMapHash, knownSharedHash: requestSharedHash, section: section); }
                             catch (Exception) when (previewReady && !token.IsCancellationRequested)
                             {
                                 string previewUrl;
@@ -560,7 +567,7 @@ internal sealed class LocalScenes : IDisposable
         try { if (process != null && !process.HasExited) process.PriorityClass = priority; }
         catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
     }
-    private async Task<bool> Prepare(string name, string mapFile, CancellationToken token, bool foreground = true, Action<string>? progress = null, bool onlyExisting = false, bool firstFrame = false, bool quiet = false, string? knownMapHash = null, string? knownSharedHash = null)
+    private async Task<bool> Prepare(string name, string mapFile, CancellationToken token, bool foreground = true, Action<string>? progress = null, bool onlyExisting = false, bool firstFrame = false, bool quiet = false, string? knownMapHash = null, string? knownSharedHash = null, int? section = null)
     {
         var clock = diagnostics == null ? null : Stopwatch.StartNew();
         double previousSeconds = 0;
@@ -588,6 +595,8 @@ internal sealed class LocalScenes : IDisposable
         var sharedHash = knownSharedHash ?? (File.Exists(shared) ? SourceDigest(shared) : "none"); Trace("shared-hash-ready", new { present = sharedLock != null, reused = knownSharedHash != null });
         RememberDigest(mapFile, mapHash);
         if (sharedLock != null) RememberDigest(shared, sharedHash);
+        if (section != null && firstFrame) throw new InvalidOperationException("Sections have no first-frame scene.");
+        sharedHash = SourcesIdentity(sharedHash, section);
         var converterHash = ConverterHash(firstFrame);
         Trace("converter-hash-ready");
         var key = CacheKey(mapHash, sharedHash, converterHash, firstFrame);
@@ -678,6 +687,7 @@ internal sealed class LocalScenes : IDisposable
                 start.EnvironmentVariables["MCC_FIRST_FRAME_TEXTURE_CAP"] = firstFrame ? "512" : "2048";
                 if (firstFrame) start.Arguments += " --first-frame";
                 else if (File.Exists(materialCatalog)) start.Arguments += " --object-material-catalog " + Quote(materialCatalog);
+                if (section != null) start.Arguments += " --section " + section.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 if (reuseFrom != null) start.Arguments += " --reuse-from " + Quote(reuseFrom);
                 start.EnvironmentVariables["DOTNET_ROLL_FORWARD"] = "LatestPatch";
                 using var process = new Process { StartInfo = start };
@@ -968,6 +978,20 @@ internal sealed class LocalScenes : IDisposable
         return Visit(root);
     }
     private static bool SafeAsset(string name) => Regex.IsMatch(name, "^(query-[a-zA-Z0-9-]+\\.(json|bin|dds|png)|(scene|acoustics|devices|weapon-state|vehicle-animations|hud-shield|hud-equipment|viewfinders|mp-palette|impact-dispatch)\\.json|hud-bitmap-[0-9]+\\.png|vertices\\.bin|indices\\.bin|tangents\\.bin|exposure-weight\\.bin|cook-(cc0236|c78d78|dd0236)\\.bin|reflection-cube-([0-9]+|default)\\.bin|texture-[0-9]+\\.png|mips-[0-9]+\\.bin|effect-[0-9]+-[0-9]+\\.png|lighting\\.bin|lighting-[0-9]+-(coeff|intensity)-[0-9]+\\.png|decorators\\.json|decorator-(vertices|instances|wind)\\.bin|collision-surfaces\\.bin)$");
+    // The prepared scene directory for a map file hash (scene.json sourceMapHash); the directory key is a different hash.
+    private readonly ConcurrentDictionary<string, string> sourceMapDirectories = new(StringComparer.OrdinalIgnoreCase);
+    public string? DirectoryForSourceMap(string hash)
+    {
+        if (!Regex.IsMatch(hash, "^[a-f0-9]{64}$")) return null;
+        if (sourceMapDirectories.TryGetValue(hash, out var known) && Directory.Exists(known)) return known;
+        foreach (var directory in available.Values.ToArray())
+        {
+            var manifest = Path.Combine(directory, "scene.json"); if (!File.Exists(manifest)) continue;
+            try { var head = new string(File.ReadAllText(manifest).Take(4096).ToArray()); var match = Regex.Match(head, "\"sourceMapHash\":\"([a-f0-9]{64})\""); if (match.Success && string.Equals(match.Groups[1].Value, hash, StringComparison.OrdinalIgnoreCase)) { sourceMapDirectories[hash] = directory; return directory; } }
+            catch (IOException) { }
+        }
+        return null;
+    }
     public string Resolve(string key, string name)
     {
         if (!Regex.IsMatch(key, "^[a-f0-9]{64}$") || !SafeAsset(name) || !available.TryGetValue(key, out var directory)) throw new FileNotFoundException("Local scene is not ready.");

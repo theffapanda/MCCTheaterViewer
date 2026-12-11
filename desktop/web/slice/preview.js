@@ -1,9 +1,20 @@
 import {ModelGeometryPool} from './prototype-character-resources.js';
+import {NativeViewObjects,rigTransforms,poseTrsRecord,TRS_STRIDE} from './native-view-objects.js';
+import {setRenderModelSortingSource} from './render-model-sorting.js';
+import {liveParticleRowSystems,liveMeshRowSystems} from './particle-rows.js';
+import {liveEffectMeshes,registerEffectOwner,viewEffects} from './native-effect-meshes.js';
+const nativeViewEffectScratch=[];
+import {NativeViewHud,HUD_REGION_OFFSET,HUD_REGION_BYTES} from './native-view-hud.js';
+import {NativeTileExposure} from './native-tile-exposure.js';
+import {cameraEyeForward} from './area-screen-effects.js';
+import {chudCompositor,ChudRecorder,presentationLayerVisible} from './chud-pass.js';
+import {registerLightingSubject,orderedLightingRoots} from './lighting-subject-registry.js';
 import {supportWeaponCamera} from './support-weapon-camera.js';
 import {playerNameSphere,preparePlayerNameBounds} from './player-name-targeting.mjs';
 import '../halo3-player-navpoints.js';
 import '../halo3-objective-navpoints.js';
-import {DrawPhaseTimings} from './draw-phase-timings.js';
+import {DrawPhaseTimings,GpuTimer} from './draw-phase-timings.js';
+import {TraversalBone,pruneBoneTraversal} from './bone-traversal.js';
 import {createFramePixelBeacon} from './frame-pixel-beacon.mjs';
 ﻿import {updateModelWorld} from './model-world-matrices.js';
 import * as T from './three.module.js';
@@ -15,9 +26,13 @@ import { applyOrbitCamera } from './orbit-camera.js';
 import { renderedCamera, frameIdentityCamera, presentedFrameIdentity } from './rendered-camera.mjs';
 import { FirstPersonForegroundPass } from './first-person-foreground-pass.js';
 import { H3EK_FIRST_PERSON_BODY_GATES } from './native-first-person-partition.mjs';
-import { NativeFirstPersonBody } from './native-first-person-body.js';
-import { NativeMachineScene } from './native-machine-scene.js';
-import { OriginalAnimations, animationReuseStats, nativeFirstPersonBlendWeight } from './animations.js';
+import { NativeFirstPersonBody, firstPersonBodyRebase } from './native-first-person-body.js';
+import { NativeMachineScene, exportMachineCollision } from './native-machine-scene.js';
+import { MachineCollision, machineStateSource, machineBakedMask, machineBodyTimeline } from './machine-collision.js';
+import { fetchPlacedPhysicsModels, machinePhysicsRows } from './machine-physics-shapes.js';
+import { createNativeFilmAccessors } from './native-film-accessors.js';
+import { updateScenarioObjectProbes } from './scenario-object-probes.js';
+import { OriginalAnimations, animationReuseStats, bodyActionLabel, nativeFirstPersonBlendWeight, unitActionPhase, unitHeatAction, unitRoundAction } from './animations.js';
 import { dualHands, mergeFirstPersonHands, mirroredLeftGun } from './native-dual-wield.js';
 import {weaponLightingImports} from './shared-firing-inputs.js';
 import { sampleDualHand } from './native-dual-hand-actions.js';
@@ -32,11 +47,11 @@ import { AssaultRifleCompass } from './assault-rifle-compass.js';
 import { FirstPersonHud } from './hud.js';
 import { NativeScoreboardScreen } from './native-scoreboard-screen.js';
 import { ObserverNameplate } from './observer-nameplate.js';
-import { damageResponseStarts,DamageResponsePlayback,applyCameraEffect,screenFlashLayers,decodePlayerEffectTables } from './damage-response.js';
-import { directionalDamageStarts,sampleDirectionalArrows } from './directional-damage-arrows.js';
+import { damageResponseStarts,firingResponseStarts,animationDamageStarts,landingResponseStarts,areaDamageObstructed,mergeResponseStarts,DamageResponsePlayback,applyCameraEffect,screenFlashLayers,screenFlashPass,decodePlayerEffectTables } from './damage-response.js';
+import { directionalDamageStarts,sampleDirectionalArrows,applyAttackerMuzzleDirections } from './directional-damage-arrows.js';
 import { sampleDirectionalBlobs } from './directional-damage-blobs.js';
 import { resolveSpartanArmorMapSource } from './armor-spartan-map-source.js';
-import { enemyUnderAim } from './targeting.js';
+import { enemyUnderAim, fullAutoaimLimits } from './targeting.js';
 import { nativeCrosshairState, needsCrosshairReconstruction } from './native-crosshair-state.js';
 import { accelerateMapRaycast } from './map-raycast.js';
 import { LocalWorld } from './local-world.js';
@@ -48,10 +63,15 @@ import { NativeImpactScene } from './native-impact-scene.js';
 import { NativeDecals } from './native-decals.js';
 import { NativeFiringScene } from './native-firing-scene.js';
 import { NativeAttachmentEffectScene } from './native-attachment-effects.js';
+import { UnitAttachmentEffectScene,modelMarkerInstances } from './unit-attachment-effects.js';
+import { effectLensSubmissions, impactLensPlace, firingLensPlace, lensDefinitionTable } from './dynamic-lens-flares.js';
 import { NativeObjectHitScene } from './native-object-hit-scene.js';
 import { NativeFootstepScene } from './native-footstep-scene.js';
-import { NativeCamoPass } from './native-camo.js';
+import { NativeCamoPass, nativeCamoFactors } from './native-camo.js';
+import { recordedCamoAt as tileRecordedCamoAt, equipmentAt, equipmentLineWorlds } from './equipment-state.js';
 import { tintArmor,recordedAppearance,resolveRecordedAppearance,installEliteAlbedo } from './armor.js';
+import { createShieldTimeline } from './shield-state.js';
+import { shieldBreakBlasts, shieldDepletedEffects } from './shield-break-effects.js';
 import {installPlayerEmblem,updatePlayerEmblem,emblemVisible} from './player-emblems.js';
 import {loadMccEmblems} from './mcc-emblems.js';
 import { prepareEliteBodyPose,prepareEliteTurretPose,applyEliteAnimatedPose,prepareEliteCrouchPose,attachEliteGait } from './elite-body-pose.js';
@@ -64,9 +84,10 @@ import { resolveEliteVariantMapSource } from './elite-variant-map-source.js';
 import { selectArmorMeshes,baseArmorMeshes,baseEliteArmorMeshes,prepareEliteArmorBase,buildArmorModelData,buildArmorGearData } from './armor-mesh-selection.js';
 import { createPlayerCapsule } from './player-capsule.js';
 import { alignHelmet } from './helmet.js';
-import { ReplayOverlays } from './replay-overlays.js';
+import { ReplayOverlays } from './replay-overlays.js';import {WorldTickState} from './world-tick.js';
+import { HELD_OBJECTIVE_KINDS } from './objective-assets.js';
 import { LocalProjectiles } from './local-projectiles.js';
-import { NativeParticleDepth, renderVisibleWorld, withWorldTransformTransaction, transformTransactionStats } from './native-particle-depth.js';
+import { NativeParticleDepth, renderVisibleWorld, updateVisibleWorldMatrices, withWorldTransformTransaction, transformTransactionStats } from './native-particle-depth.js';
 import {prepareParticleBatches} from './particle-batches.js';
 import {EffectPreparation} from './effect-preparation.js';
 import { applyEnvironmentGeometry,nativeEnvironmentState } from './environment.js';
@@ -83,30 +104,46 @@ import { attachStowedWeapon } from './stowed-weapons.js';
 import { RagdollBakePool } from './ragdoll-bake-client.js';
 import { serializeBakeRig } from './ragdoll-bake-core.js';
 import {NativeCorpseBakeCache,NativeCorpsePose,NATIVE_CORPSE_VERSION,relaxationTables} from './native-corpse-replay.js';
+import {NativeCorpseBakeWorker} from './native-corpse-bake-client.js';
 import {NativeBodyEvaluator} from './native-body-evaluator.js';
 import {planCorpseRagdolls,fallbackCorpsePlan,deathClipFrame,deathEntryBlendWeight,blendDeathEntry,corpseCorrectionInputs,correctionAuthority,corpseTeleporters} from './corpse-ragdoll-gate.js';
 import { nativeEffectTagJoins,nativeEffectTextureBindings } from './native-effect-tag-joins.js';
 import { resolveNativeZoom, nativeZoomSuppressesFirstPersonPass } from './native-weapon-zoom.js';
 import { resolvePlaybackZoom } from './playback-zoom.js';
-import { buildFirstPersonMotion, sampleFirstPersonMotion } from './native-first-person-motion.js';
-import { playerTimeline } from './player-timeline.js';
-import { NativeLocomotionTimeline, nativeActionDirection } from './native-locomotion.js';
+import { sampleFirstPersonMotion } from './native-first-person-motion.js';
+import { FirstPersonPoseEvaluator, deserializePose } from './first-person-pose-eval.js';
+import { loadSpeciesFirstPerson, speciesAnimationData } from './first-person-species.js';
+import { playerTimeline, filmThrottle, filmFacing } from './player-timeline.js';
+import { NativePlayerMotion } from './native-player-motion.js';
+import { NativeLocomotionTimeline, nativeActionDirection, nativeLandingState, nativeLandingDip } from './native-locomotion.js';
+import { NativeGroundFitTimeline, nativeLegSolve, nativeFootGroundTurn } from './native-ground-fitting.js';
+import { weaponIkPoints, weaponIkAllowed, WeaponIkFader, applyWeaponIk, PLAYBACK_DISABLE_INTERPOLATION_IN } from './native-weapon-ik.js';
+import { PLAYER_SUPPORT_CLEARANCE } from './playback-airborne.js';
 import { NativeFacingTimeline, wrapAngle } from './native-facing.js';
-import { DEFAULT_HORIZONTAL_FOV_DEGREES, NATIVE_CAMERA, nativeProfileHorizontalFov, nativeWorldProjection, nativeForegroundProjection, radiansToDegrees } from './first-person-fov.mjs';
+import { DEFAULT_HORIZONTAL_FOV_DEGREES, NATIVE_CAMERA, nativeProfileHorizontalFov, nativeWorldProjection, nativeForegroundProjection, projectionMatrix, radiansToDegrees } from './first-person-fov.mjs';
 import { resolveBipedCamera, crouchTimeline, crouchAt, eyeHeight, crouchFlagState } from './first-person-eye.mjs';
 import { nativeLookDownEye, LOOK_DOWN_MARKERS } from './native-look-down-shift.mjs';
-import { barrelDepth } from './native-projectile-origin.js';
+import { barrelDepth, contrailOrigin } from './native-projectile-origin.js';
 import { shotHitRecords, shotHitWorldPoint } from './native-shot-hits.js';
 import { nativeBodyStance } from './native-body-mode.js';
+import { createActorPoseSystem } from './actor-pose.js';
+import { applyBoneTransforms, boneTransforms, transformDifference, TRANSFORM_STRIDE, exportEnvironmentModels, environmentModelsSignature } from './actor-pose-host.js';
 import { WeaponViewfinder, MapViewfinders } from './weapon-viewfinder.js';
-import { DeathCamera, resolveDeathCameraSettings } from './death-camera.js';
+import { DeathCamera, resolveDeathCameraSettings, corpseOrbitStartTick } from './death-camera.js';
 import {SupportAnimations} from './support-animations.js';
-import { createObserverCollisionWorld, nativeObserverCollision, observerLineTest, observerPointInSolid } from './native-observer-collision.js';
+import { createLayeredObserverWorld, createObserverCollisionWorld, nativeObserverCollision, observerLineTest, observerPointInSolid } from './native-observer-collision.js';
 import { nativeDeathFall } from './death-camera-target.js';
 const $=id=>document.getElementById(id),stage=$('stage'),v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z),q=()=>new T.Quaternion();
+// Per-frame UI text: an identical write still replaces the text node and dirties style/layout.
+const setText=(element,value)=>{if(element.textContent!==value)element.textContent=value;};
 // Navpoint edge projection inputs (halo3.dll 2F2804/2F2424). The fold keeps a persistent yaw sign
 // per entry (2F2424 passes entry +0x64 to 2F2804); a new entry starts at 0 (no hysteresis), the
 // native stale value is unknown. V8 Math replaces the CRT float routines (last-ulp differences).
+// tileNavpointBuilder: the presented draw's label builder (draw(): buildNavpointFrame), run by nativeTileViewList for each tile player with
+// that tile's camera; tileNavpointYawSigns: each tile view's edge-fold yaw memory (player id -> Map).
+// nativeTileAnchorPoints: this presentation's head points of the tiles' labelled players (renderer-present anchorPoints, flat
+// [slot + 1, x, y, z, ...]); the host moves each tile label anchored with that follow key to its player's point of the picture it draws.
+let tileNavpointBuilder=null,nativeTileAnchorPoints=null;const tileNavpointYawSigns=new Map();
 const navpointYawSigns=new Map(),NAVPOINT_JS_MATH={atan2f:Math.atan2,sqrtf:Math.sqrt,sinf:Math.sin,cosf:Math.cos};
 const embedded=window.HaloEmbedded;
 let vehicleSeats=null;
@@ -159,45 +196,1062 @@ async function syncNativeCapturedPoses(identity){
     window.slicePreview.nativeStreamStatus={status:'ready',filmSha256:film,mapSha256:map,halo3Sha256:streamEntry.halo3Sha256,source:'observed-engine-poll-final-bones',captureIsAtomicUpdate:false,captureIsPresentedFrame:false,records:nativeAnimationFrameStream.manifest.records.length};
    }catch(e){nativeAnimationFrameStream=null;window.slicePreview.nativeStreamStatus={status:'unavailable',reason:e.message};}
   }else window.slicePreview.nativeStreamStatus={status:'unavailable',reason:'No exact film/map/engine frame stream'};
-  if(embedded)window.parent.dispatchEvent(new window.parent.Event('halo-animated-ready'));
+  if(embedded)(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).Event('halo-animated-ready'));
  }catch(e){if(key!==nativeCaptureIdentityKey)return;nativeCapturedPoses=null;nativeAnimationFrameStream=null;window.slicePreview.nativeCaptureStatus={status:'unavailable',reason:e.message};window.slicePreview.nativeStreamStatus={status:'unavailable',reason:e.message};}
 }
 let hasReplayFrame=!embedded;
+// Multi-view tile (slicePreview.drawTile): another player's view of the presented frame's tick.
+let tileDraw=false,tileFpCapture=false,tileHudOnly=false,tileDrawPhases=null,presentedReplayTick=false,tileRenderWidth=0,gpuTimer=null,presentedTileTick=null;
+// Native 3D view (host NativeRenderer.cs; HaloPrototype.nativeView=true): the presented camera (three matrices,
+// column-major) and the prepared map's hash go to the host after every presented draw; the host draws the world
+// itself in a Direct3D child window over the stage (app.js reports the stage rectangle).
+// Presentations in flight (count). Combined presentation messages: up to NATIVE_VIEW_SLOTS at once, each with its own slot
+// of the object and HUD regions (slot k: objects at k x OBJECT_SLOT_BYTES, HUD at HUD_REGION_OFFSET + k x HUD_SLOT_BYTES), so
+// a tick's packet is written while the host still reads the previous one (11-22: with one in flight and a ~10 ms round trip,
+// only a quarter of the presentations carried an object packet; the host moved objects at 28-37 Hz under a 113-126 Hz camera).
+let nativeViewScene=null,nativeViewStatus=null,nativeViewInFlight=0,nativeViewPending=null;
+// Whole pictures (11-30): the clock of the last object packet that went to the host, and whether a presentation was held back
+// because its packet could not travel with it (nativeViewFrame).
+let nativeViewObjectsClock=null,nativeViewOwed=false;const nativeViewGradingKeys=[null,null];
+// The FP region (multi-view tile arms, renderer-fp) is carved from the end of the object region: object slots 22 MiB each.
+const FP_REGION_BYTES=4<<20,FP_REGION_OFFSET=HUD_REGION_OFFSET-FP_REGION_BYTES;
+// The tile HUD region (multi-view tile HUD, renderer-hud {player}) sits below the FP region: object slots 21 MiB each.
+const TILE_HUD_REGION_BYTES=2<<20,TILE_HUD_REGION_OFFSET=FP_REGION_OFFSET-TILE_HUD_REGION_BYTES;
+const NATIVE_VIEW_SLOTS=2,OBJECT_SLOT_BYTES=TILE_HUD_REGION_OFFSET/NATIVE_VIEW_SLOTS,HUD_SLOT_BYTES=HUD_REGION_BYTES/NATIVE_VIEW_SLOTS;
+// The tail of each present slot's HUD region: the tiles' live shield meter packet (nativeTileShieldPacket); the main HUD packet takes the rest.
+const TILE_SHIELD_BYTES=512<<10;
+let nativeViewPresentSlot=-1;const nativeViewSlotBusy=[false,false];
+const nativeViewSlotLimit=()=>nativeViewPresentCombined()?NATIVE_VIEW_SLOTS:1;
+// The slot of the presentation being built: claimed by its first packet (HUD or objects) when a send is possible, released when sent.
+function nativeViewClaimSlot(){if(!nativeViewPresentCombined())return 0;if(nativeViewPresentSlot>=0)return nativeViewPresentSlot;if(nativeViewInFlight>=NATIVE_VIEW_SLOTS)return -1;for(let k=0;k<NATIVE_VIEW_SLOTS;k++)if(!nativeViewSlotBusy[k]){nativeViewPresentSlot=k;return k;}return -1;}
+// Phase 3 (objects): the presented tick's object draws (slice/native-view-objects.js) go to the host through its shared
+// buffer (library.js sharedBuffer('native-view')) as one packet per tick, one in flight at a time (a tick that arrives
+// while a packet is in flight is skipped; the next records the current draws again).
+let nativeViewObjects=null,nativeViewObjectsInFlight=false,nativeViewTextureFiles=null,nativeViewObjectsStatus=null;
+let nativeViewFp=null,nativeViewFpInFlight=false,nativeViewFpStatus=null,nativeViewFpLast=null;
+// Native-only mode (nativeView without HaloPrototype.nativeViewMirror=true): the browser keeps simulation, posing, the
+// scene traversal and the capture, but issues no GL draws for the presented view; the host is the picture. The HUD goes
+// to the host as quads (slice/native-view-hud.js) and the exposure meter runs on the host (local-scene.js requestHostMeter).
+let nativeViewDynamicInputs=null;
+let nativeViewHud=null,nativeViewHudInFlight=false,nativeViewHudStatus=null,nativeViewMeterPending=[],nativeViewOnly=false;
+// One host message per presentation (renderer-present: the object packet, the HUD packet, then the camera and frame state, one
+// reply): default since 11-21; HaloPrototype.nativeViewPresent=false sends the three messages of before. The HUD descriptor is
+// kept from the HUD step of the draw until the presentation's message is built.
+// The HUD stage rect for the blob pass, read from layout at most every 250 ms and after a resize (getBoundingClientRect per draw
+// forced a synchronous layout, 11-21 native-only profile).
+let hudStageRectCache=null,hudStageRectAt=-Infinity;try{addEventListener('resize',()=>{hudStageRectCache=null;stageSize.fresh=false;});}catch{}
+// The stage's client size for syncPreviewViewport: clientWidth / clientHeight forced a layout on every tick (the HUD's DOM changes
+// each tick; 0.30 ms a tick in the 11-22 run 35 profile). Read from layout only after the stage's ResizeObserver or a resize event
+// invalidated the cache (a stale size lasts one tick at most: the observer fires after the layout that changed it).
+const stageSize={width:0,height:0,fresh:false};
+try{new ResizeObserver(()=>{stageSize.fresh=false;}).observe(stage);}catch{}
+// A zero size (the frame drawn before its iframe is shown) is never trusted: read again until the stage has a size.
+function stageClientSize(){if(!stageSize.fresh||stageSize.width<=0||stageSize.height<=0){stageSize.width=stage.clientWidth;stageSize.height=stage.clientHeight;stageSize.fresh=true;}return stageSize;}
+function hudStageRect(){const now=performance.now();if(!hudStageRectCache||now-hudStageRectAt>250){hudStageRectCache=hud.stage.getBoundingClientRect();hudStageRectAt=now;}return hudStageRectCache;}
+let nativeViewHudDescriptor=null;const nativeViewPresentCombined=()=>window.HaloPrototype?.nativeViewPresent!==false;
+// The host's HUD reply: `missing` (runs whose source it lacks), `evicted` (sources its 600-frame rule dropped since the last reply:
+// forgotten at once so the next packet naming one carries it, not the one after a `missing`), `reset` (a new store).
+function nativeViewHudForget(r){if(Array.isArray(r?.missing)&&r.missing.length)nativeViewHud?.forget(r.missing);if(Array.isArray(r?.evicted)&&r.evicted.length)nativeViewHud?.forget(r.evicted);if(r?.reset===true)nativeViewHud?.forget(null);}
+function nativeViewHudReply(r){nativeViewHudStatus=r;nativeViewHudForget(r);window.slicePreview.nativeViewHudHost=r;}
+// A rejected objects message loses the geometry / material / rig records it carried (each is sent once), so those objects
+// stay invisible. Recovery: a new capture instance, which sends everything again with a store reset. At most one rebuild
+// in 5 s and 3 per page, so an error that repeats cannot make the view blink without end.
+let nativeViewObjectsRebuild=false,nativeViewObjectsRebuildAt=-Infinity,nativeViewObjectsRebuilds=0;
+function nativeViewObjectsRejected(r){if(!r?.error)return;const now=performance.now();window.slicePreview.nativeViewObjectsRejected={count:(window.slicePreview.nativeViewObjectsRejected?.count||0)+1,error:String(r.error).slice(0,200),rebuilds:nativeViewObjectsRebuilds};if(nativeViewObjectsRebuilds>=3||now-nativeViewObjectsRebuildAt<5000)return;nativeViewObjectsRebuild=true;nativeViewObjectsRebuildAt=now;nativeViewObjectsRebuilds++;}
+function nativeViewObjectsReply(r){nativeViewObjectsStatus=r;window.slicePreview.nativeViewObjectsHost=r;nativeViewObjectsRejected(r);if(Array.isArray(r?.effectsMissing)&&r.effectsMissing.length)nativeViewObjects?.forgetEffects(r.effectsMissing);}
+// Phase 5 step 2: the sim worker's bone transform arrays applied this draw, by the rig's first bone (the capture ships them as
+// TRS pose records, so the host poses those rigs from the worker's numbers, not from three's matrices).
+const nativeViewWorkerPoses=new Map();const nativeViewMeterResults=new Map();
+function nativeOnlyMode(){return window.HaloPrototype?.nativeView===true&&window.HaloPrototype?.nativeViewMirror!==true;}
+// Host-owned object lighting (docs/native-renderer.md): requested in native-only mode unless HaloPrototype.hostLighting=false;
+// active once the host reports its lighting resources ready (the objects reply's lighting.state), when the JS update stops.
+function hostLightingRequested(){return nativeOnlyMode()&&window.HaloPrototype?.hostLighting!==false;}
+function hostLightingActive(){return hostLightingRequested()&&nativeViewObjectsStatus?.lighting?.state==='ready';}
+let nativeViewSeekEpoch=null,nativeViewOrderedRoots=null,nativeViewPacketClock=null;const nativeViewPresentStats={last:0,max:0,sum:0,count:0};
+// Delta ticks (Phase 4b): the retained picture is refreshed in place (NativeViewObjects.delta) instead of being re-derived
+// by the world pass (three's render lists, the pass build, the capture record: half the native-only frame). A full build
+// runs every nativeFullEvery presentations (default 4) and whenever the scene's shape changes: actors appearing, dying,
+// hiding or changing weapon, the first-person rig, ground weapons, equipment, the view, zoom, or shots / throws / events
+// this tick (new effect meshes). OPT-IN (HaloPrototype.nativeViewDelta=true): run 17 (dist 73f1c458) showed the delta picture
+// identical to run 8's even with material records refreshed and host-posed rigs: the drift is object identity (the ammo display
+// is rebuilt per value, rigs and parts get replaced between ticks, so retained draws point at detached objects), and the
+// per-draw CPU time was unchanged (14 ms either way). Exact deltas need scene-graph add/remove hooks forcing a full build on
+// the tick of the change, and per-draw re-reads of object.material / object.geometry; not built.
+let nativeViewTicks=0,nativeViewShape=null,nativeViewDeltaWhy=null,fpVisibilityWhy=null;
+function nativeSceneShape(fpLeftGun,fpBody){
+ let s=String(view||'')+'|'+(data.nativeViewZoom?.level??'')+'|'+(data.weaponProfile?.id??'')+'|'+(fp.root.visible?1:0)+(fpGun.root.visible?1:0)+(fpLeftGun?.root.visible?1:0)+(fpBody.root?.visible?1:0)+'|'+(data.orbitCamera?1:0)+(data.followCamera?1:0)+(data.multiView?1:0)+(data.playerModels===false?0:1)+'|';
+ for(const a of actors)if(a.track)s+=a.track.id+(actorRoot(a).visible?'v':'h')+(a.dead?'d':'')+(a.gun?.root.visible?'g':'')+',';
+ const gw=replayOverlays?.groundWeapons?.group;return s+'|'+(gw?gw.children.length:0)+'|'+(equipmentScene?.children?.length??0);
+}
+// drawNative asks for a host exposure measurement: a presentation's request rides on its frame message; a provisional
+// (seed) draw sends one at once with the current camera and the seed's resolved profile.
+function nativeViewMeterRequest(request){
+ nativeViewMeterPending.push({resourceId:request.resourceId,sequence:request.sequence,sensitivity:request.sensitivity});
+ if(request.provisional)nativeViewFrame(request.clock??0,{provisional:true});
+}
+// A result not seen yet is asked for with a status request (one in flight): the exposure seed waits on this poll before
+// any frame is presented, so frame replies alone would never bring it.
+let nativeViewMeterPollInFlight=false;
+function nativeViewMeterPoll(sequence){
+ const known=nativeViewMeterResults.get(sequence);if(known!==undefined)return known;
+ // No poll while a frame message is in flight: its reply carries the results.
+ if(!nativeViewMeterPollInFlight&&!nativeViewInFlight){const bridge=(window.MCCDesktop??window.HaloHost?.MCCDesktop)?.native;if(typeof bridge==='function'){nativeViewMeterPollInFlight=true;bridge('renderer-status',{}).then(r=>{nativeViewTakeMeterResults(r);},()=>{}).finally(()=>{nativeViewMeterPollInFlight=false;});}}
+ return undefined;
+}
+// A host lens flare occlusion result that changes what draws (lens-flares.js hostOcclusion) while the transport is stopped: one more
+// application of the newest controls (frame-boot.js HaloFrameBoot.represent), so the flare the result unlocks reaches the host.
+// While playing the next tick draws it anyway.
+function nativeViewRepresentForFlares(){
+ try{const boot=window.parent?.HaloFrameBoot;if(!boot?.represent||window.parent?.HaloTransport?.running)return;boot.represent();}catch{}
+}
+function nativeViewTakeMeterResults(reply){
+ const results=reply?.meter;if(!Array.isArray(results))return;
+ for(const r of results)if(Number.isInteger(r?.sequence)&&Number.isFinite(r?.value))nativeViewMeterResults.set(r.sequence,r.value);
+ if(nativeViewMeterResults.size>64)for(const key of [...nativeViewMeterResults.keys()].slice(0,nativeViewMeterResults.size-64))nativeViewMeterResults.delete(key);
+}
+// The CHUD layers of this presentation as the host's HUD packet (one in flight at a time).
+// drawPhaseTimings: the HUD packet split into globalThis.__h3HudParts {part: [n, ms, max]} (prefix 'tile-' for tile HUD turns):
+// layers, record, write (without readbacks), read = pixel readbacks of (source, version) pairs the host lacks; read-kB sums
+// their size in kB and read-n the textures wanted per packet (both counts, not ms).
+let nativeViewHudReadMs=0;
+function nativeViewHudParts(prefix=''){
+ if(window.HaloPrototype?.drawPhaseTimings!==true)return null;
+ const p=globalThis.__h3HudParts??(globalThis.__h3HudParts={}),add=(k,v)=>{const e=p[prefix+k]??(p[prefix+k]=[0,0,0]);e[0]++;e[1]+=v;if(v>e[2])e[2]=v;};
+ if(nativeViewHud&&!nativeViewHud.readTimed){const read=nativeViewHud.readPixels;nativeViewHud.readTimed=true;nativeViewHud.readPixels=(source,w,h,hud)=>{const t=performance.now();try{return read(source,w,h,hud);}finally{const ms=performance.now()-t;nativeViewHudReadMs+=ms;nativeViewHudReadKB+=w*h*4/1024;
+  // Readbacks over 4 ms: size, source type, own 2D context (getImageData on it) or scratch draw, CHUD version.
+  if(ms>4){let own=false;try{own=typeof source.getContext==='function'&&!!source.getContext('2d');}catch{own=false;}const l=globalThis.__h3HudSlowReads??(globalThis.__h3HudSlowReads=[]);l.push([Math.round(performance.now()),+ms.toFixed(1),w,h,source?.constructor?.name??'?',own?'ctx':'scratch',source?.chudVersion??0]);if(l.length>200)l.shift();}}};}
+ nativeViewHudReadMs=0;nativeViewHudReadKB=0;
+ let t=performance.now();return {add,lap(k){const n=performance.now();add(k,n-t);t=n;},
+  write(){const n=performance.now();add('write',n-t-nativeViewHudReadMs);if(nativeViewHudReadKB>0){add('read',nativeViewHudReadMs);add('read-kB',nativeViewHudReadKB);}t=n;}};
+}
+let nativeViewHudReadKB=0;
+function nativeViewHudFrame(bridge){
+ const compositor=chudCompositor();compositor.hookSeen=true;
+ if(!nativeViewHud)nativeViewHud=new NativeViewHud();window.slicePreview.nativeViewHudInstance=nativeViewHud;
+ const hp=nativeViewHudParts();
+ let presentation=null;try{presentation=(window.HaloHost||window.parent)?.HaloPresentation??null;}catch{presentation=null;}
+ const layers=NativeViewHud.orderedLayers(compositor,presentation);hp?.lap('layers');
+ const frame=nativeViewHud.record(layers,renderer.domElement.width,renderer.domElement.height);hp?.lap('record');hp?.add('read-n',frame.textures.length);
+ window.slicePreview.chudPass={drawn:false,reason:'native-only',layers:frame.layers.length,host:nativeViewHudStatus};
+ window.slicePreview.nativeViewHud={...nativeViewHud.snapshot(),inFlight:nativeViewHudInFlight};
+ nativeViewHudDescriptor=null;const combined=nativeViewPresentCombined();
+ const slot=combined?nativeViewClaimSlot():0;if((combined?slot<0:nativeViewHudInFlight)||typeof bridge!=='function')return;
+ const buffer=(window.MCCDesktop??window.HaloHost?.MCCDesktop)?.sharedBuffer?.('native-view');if(!buffer||buffer.byteLength<=HUD_REGION_OFFSET)return;
+ const hudOffset=HUD_REGION_OFFSET+slot*(combined?HUD_SLOT_BYTES:0),hudBytes=combined?HUD_SLOT_BYTES-TILE_SHIELD_BYTES:HUD_REGION_BYTES;
+ hp?.lap('pre-write');const descriptor=nativeViewHud.write(frame,buffer,hudOffset,Math.min(hudBytes,buffer.byteLength-hudOffset));hp?.write();if(!descriptor)return;
+ if(combined){nativeViewHudDescriptor=descriptor;return;}
+ nativeViewHudInFlight=true;
+ bridge('renderer-hud',descriptor).then(r=>{nativeViewHudStatus=r;nativeViewHudForget(r);},e=>{nativeViewHudStatus={error:String(e?.message||e)};}).finally(()=>{nativeViewHudInFlight=false;window.slicePreview.nativeViewHudHost=nativeViewHudStatus;});
+}
+function nativeViewTextureSource(texture){
+ if(!texture)return null;const srgb=texture.colorSpace==='srgb';
+ // Object-lighting resources (native-material-resources.js): keyed by file under the scene's source URL.
+ const resources=localWorld?.authoredPlayback?.objects?.resources,textures=resources?.textures;
+ // Colour textures and their raw data views (the dataTextures clones bump/specular/material slots read) share a file.
+ const dataTextures=resources?.dataTextures,expected=(textures?.size||0)+(dataTextures?.size||0);
+ // The texture -> file map is rebuilt when the resource maps change (identity, sizes, scene URL), not per call: a colour texture
+ // that is also its own data view (native-material-resources.js, NoColorSpace) sits in both maps, so the map never reached
+ // `expected` entries and was rebuilt on every call (11-28 Sandtrap: 31 ms/s first person, 51 ms/s multi-view, record() line 245).
+ // Found files are memoised per texture until the next rebuild (same inputs, same answer); a miss is not (a loader texture's image
+ // and its src can arrive later).
+ const sourceUrl=localWorld?.scene?.sourceUrl??null,c=nativeViewTextureFiles;
+ if(!c||c.textures!==textures||c.dataTextures!==dataTextures||c.expected!==expected||c.sourceUrl!==sourceUrl){
+  const files=new Map();if(textures){for(const [file,tex] of textures)files.set(tex,file);if(dataTextures)for(const [file,tex] of dataTextures)files.set(tex,file);}
+  nativeViewTextureFiles={textures,dataTextures,expected,sourceUrl,files,results:new WeakMap()};
+ }
+ const memo=nativeViewTextureFiles.results,m=memo.get(texture);if(m)return {file:m.file,srgb};
+ const result=nativeViewTextureSourceOf(texture,srgb,textures,nativeViewTextureFiles.files,sourceUrl);if(result)memo.set(texture,{file:result.file,srgb:result.srgb});return result;
+}
+function nativeViewTextureSourceOf(texture,srgb,textures,files,sourceUrl){
+ if(textures){const file=files.get(texture);if(file&&sourceUrl){try{const url=new URL(file,sourceUrl);if(url.origin===location.origin)return {file:decodeURIComponent(url.pathname).replace(/^\//,''),srgb};}catch{/* not a URL */}}}
+ // Loader images (preview.js texture(): assets/<file>) by their URL on this origin.
+ const src=texture.image?.src??texture.source?.data?.src;
+ if(typeof src==='string'){try{const url=new URL(src,location.href);if(url.origin===location.origin)return {file:decodeURIComponent(url.pathname).replace(/^\//,''),srgb};}catch{/* not a URL */}}
+ return null;
+}
+// The scene reflection cube index of a three cube texture (native-material-resources.js cubes: index -> texture), -1 otherwise.
+let nativeViewCubeIndices=null;
+function nativeViewCubeIndex(texture){
+ if(!texture)return -1;const cubes=localWorld?.authoredPlayback?.objects?.resources?.cubes;if(!cubes)return -1;
+ if(!nativeViewCubeIndices||nativeViewCubeIndices.size!==cubes.size){nativeViewCubeIndices=new Map();for(const [index,tex] of cubes)nativeViewCubeIndices.set(tex,index);}
+ const index=nativeViewCubeIndices.get(texture);return Number.isInteger(index)?index:-1;
+}
+// Multi-view tile arms: the tile player's posed first-person rigs (this draw ran as a tile FP capture) recorded by the FP recorder
+// into the FP region and sent as renderer-fp {player, trackId, ...descriptor}; one in flight at a time.
+let nativeViewBodyDiag=null;
+// Multi-view tiles (11-22): per-tile exposure states, the tile HUD packet gate, and the players whose FP picture was cleared.
+const NATIVE_TILES_RELEASE_MS=1000;let nativeTilesInactiveSince=null;const nativeTileHudLog=[],nativeTileMotionLog=[],nativeTileArmsSkipLog=[],nativeTileArmsSentLog=[];
+let nativeTileExposure=null,nativeTilesActive=false,nativeViewTileHudStatus=null;
+// Two tile HUD slots (11-27): with one, a packet was in transit 80% of the time in the 16-grid (the bridge answer waits for the
+// busy frame thread), so only every other presentation's HUD turn could be sent (7 a second at 14 frames a second).
+const TILE_HUD_SLOTS=2,TILE_HUD_SLOT_BYTES=TILE_HUD_REGION_BYTES/TILE_HUD_SLOTS,nativeViewTileHudBusy=new Array(TILE_HUD_SLOTS).fill(false);const nativeViewFpCleared=new Set();
+function nativeViewFpFrame(focusActor){
+ // Diagnostics survive the tile draw's restore of slicePreview (nativeViewDiag.fp reads nativeViewFpLast).
+ const bridge=(window.MCCDesktop??window.HaloHost?.MCCDesktop)?.native;
+ if(typeof bridge!=='function'){nativeViewFpLast={why:'no bridge'};return;}if(nativeViewFpInFlight){nativeViewFpLast={why:'in flight'};return;}
+ if(!focusActor?.track){nativeViewFpLast={why:'no focus'};return;}if(!nativeViewObjects?.viewInputs){nativeViewFpLast={why:'no main recorder'};return;}
+ const buffer=(window.MCCDesktop??window.HaloHost?.MCCDesktop)?.sharedBuffer?.('native-view');if(!buffer||buffer.byteLength<FP_REGION_OFFSET+FP_REGION_BYTES){nativeViewFpLast={why:'no buffer'};return;}
+ if(!nativeViewFp){nativeViewFp=new NativeViewObjects({textureSource:nativeViewTextureSource,cubeIndex:nativeViewCubeIndex});nativeViewFp.workerPoseOf=()=>null;}
+ nativeViewFp.viewInputs=nativeViewObjects.viewInputs;nativeViewFp.hostLighting=hostLightingRequested();nativeViewFp.lighting=localWorld?.authoredPlayback?.objects??null;
+ nativeViewFp.actorRoots=null;nativeViewFp.firstPersonRoots=null;nativeViewFp.viewHiddenRoots=null;
+ const uniformsOf=m=>localWorld?.authoredPlayback?.objects?.entries?.get(m)?.uniforms??null;
+ let draws=0;try{draws=nativeViewFp.captureFirstPerson(foregroundPass,camera,uniformsOf);}catch(e){nativeViewFpLast={why:'capture threw',error:String(e?.stack||e?.message||e).slice(0,400)};return;}
+ if(!draws){nativeViewFpLast={why:'no draws',enabled:!!foregroundPass?.enabled,roots:foregroundPass?.roots?.size??null,skipped:nativeViewFp.stats.skipped};
+  // No first-person rigs this turn (zoomed, dead, seated): the host drops the player's pinned picture once, so no stale arms stay.
+  const player=String(focusActor.track.playerId);if(!nativeViewFpCleared.has(player)){nativeViewFpCleared.add(player);nativeViewFpInFlight=true;bridge('renderer-fp',{player,clear:true}).then(r=>{nativeViewFpStatus=r;},()=>{}).finally(()=>{nativeViewFpInFlight=false;});}
+  return;}
+ const descriptor=nativeViewFp.write(buffer,FP_REGION_BYTES,FP_REGION_OFFSET);if(!descriptor){nativeViewFpLast={why:'write refused',draws};return;}
+ descriptor.posesAuthoritative=false;descriptor.player=String(focusActor.track.playerId);descriptor.trackId=focusActor.track.id;nativeViewFpCleared.delete(descriptor.player);
+ nativeViewFpInFlight=true;nativeViewFpLast={why:'sent',player:descriptor.player,draws,bytes:descriptor.bytes,sent:(nativeViewFpLast?.sent||0)+1,check:nativeViewFp.lastFpCheck??null,camera:[camera.position.x,camera.position.y,camera.position.z]};
+ bridge('renderer-fp',descriptor).then(r=>{nativeViewFpStatus=r;},e=>{nativeViewFpStatus={error:String(e?.message||e)};}).finally(()=>{nativeViewFpInFlight=false;window.slicePreview.nativeViewFpHost=nativeViewFpStatus;});
+}
+// A tile's HUD (multi-view M2, 11-22): the CHUD layer the tile draw composed for its player (hud.draw with the tile's frame; the
+// side layers stay the main view's and are left out), recorded by the shared HUD recorder (one texture id space with the main
+// packets) into the tile HUD region and sent as renderer-hud {player}; the host draws it in that player's cell, scaled from the
+// stage size like the main cell's. Refreshed at the HUD rotation's cadence (animated-beta.js: one tile a presentation, a HUD-only
+// draw). Default on since the HUD text became atlas glyphs tinted on the run (no text canvases to re-send); HaloPrototype.nativeTileHud=false opts out.
+// What the HUD rotation (animated-beta.js) needs to schedule the turns: whether a tile HUD packet is still on its way to the host (a
+// turn taken then is dropped above), how many packets each player has had, and the longest scope animation of the CHUD profile.
+// 11-26: a tile kept a scope its player had left (world and arms are per presentation, the HUD one tile a presentation).
+const nativeTileHudState={sent:new Map(),busy:()=>nativeViewTileHudBusy.every(Boolean),scopeAnimationMs:()=>{let ms=0;try{for(const a of Object.values(hud.scopeHud?.profile?.animations??{}))if(Number.isFinite(a?.RuntimePeriodMsec)&&a.RuntimePeriodMsec>ms)ms=a.RuntimePeriodMsec;}catch{}return ms;}};
+function nativeViewTileHudFrame(focusActor){
+ const bridge=(window.MCCDesktop??window.HaloHost?.MCCDesktop)?.native;
+ const hudSlot=nativeViewTileHudBusy.indexOf(false);
+ if(typeof bridge!=='function'||!focusActor?.track||hudSlot<0||window.HaloPrototype?.nativeTileHud===false)return;
+ const buffer=(window.MCCDesktop??window.HaloHost?.MCCDesktop)?.sharedBuffer?.('native-view');if(!buffer||buffer.byteLength<TILE_HUD_REGION_OFFSET+TILE_HUD_REGION_BYTES)return;
+ if(!nativeViewHud)nativeViewHud=new NativeViewHud();
+ const compositor=chudCompositor();let presentation=null;try{presentation=(window.HaloHost||window.parent)?.HaloPresentation??null;}catch{presentation=null;}
+ const hp=nativeViewHudParts('tile-');
+ const chud=compositor.layers.get('chud'),layers=NativeViewHud.orderedLayers(compositor,presentation).filter(l=>l===chud);hp?.lap('layers');
+ const frame=nativeViewHud.record(layers,renderer.domElement.width,renderer.domElement.height);hp?.lap('record');hp?.add('read-n',frame.textures.length);
+ const descriptor=nativeViewHud.write(frame,buffer,TILE_HUD_REGION_OFFSET+hudSlot*TILE_HUD_SLOT_BYTES,TILE_HUD_SLOT_BYTES);hp?.write();if(!descriptor)return;
+ descriptor.player=String(focusActor.track.playerId);nativeViewTileHudBusy[hudSlot]=true;nativeTileHudState.sent.set(descriptor.player,(nativeTileHudState.sent.get(descriptor.player)||0)+1);
+ nativeTileHudLog.push({at:Math.round(performance.now()),clock:data?.clock??null,player:descriptor.player,layers:frame.layers.length,dead:!!focusActor.dead,mode:data?.mode??null,chud:!!chud});if(nativeTileHudLog.length>256)nativeTileHudLog.shift();
+ bridge('renderer-hud',descriptor).then(r=>{nativeViewTileHudStatus=r;nativeViewHudForget(r);},e=>{nativeViewTileHudStatus={error:String(e?.message||e)};}).finally(()=>{nativeViewTileHudBusy[hudSlot]=false;});
+}
+function nativeViewObjectsFrame(bridge){
+ // The world pass that draws the scene: the authored-lighting playback's (local-world.js playback.world) or the plain one.
+ const pass=localWorld?.authoredPlayback?.world?.bindless??localWorld?.nativeWorldPass?.bindless;if(!pass){if(nativeViewObjects)nativeViewObjects.stats.noPass=(nativeViewObjects.stats.noPass||0)+1;window.slicePreview.nativeViewObjects={noPass:true};return;}
+ if(nativeViewObjectsRebuild&&!nativeViewObjectsInFlight){nativeViewObjectsRebuild=false;nativeViewObjects=null;}
+ if(!nativeViewObjects){nativeViewObjects=new NativeViewObjects({textureSource:nativeViewTextureSource,cubeIndex:nativeViewCubeIndex});nativeViewObjects.workerPoseOf=(bone,skeleton)=>{const w=nativeViewWorkerPoses.get(bone);return w&&skeleton.bones.length+1===w.transforms.length/10?w:null;};
+  nativeViewObjects.viewInputs=()=>({camera,height:renderer.domElement.height,clock:nativeViewPacketClock??window.slicePreview?.nativeViewLast?.clock??0,seekEpoch:nativeViewSeekEpoch,exposure:localWorld?.scene?.lastProfile?.exposure??null,zoneSetIndex:-1,eldoLike:((window.HaloHost||window.parent)?.HALO_REPLAY||window.HALO_REPLAY)?.map?.sceneryLighting?.eldoLikeObjectLighting===true,orderedRoots:nativeViewOrderedRoots??[]});}
+ nativeViewObjects.hostLighting=hostLightingRequested();nativeViewObjects.lighting=localWorld?.authoredPlayback?.objects??null;window.slicePreview.nativeViewObjectsInstance=nativeViewObjects;
+ setRenderModelSortingSource(()=>localWorld?.scene?.scene?.renderModelSorting??null);
+ if(pass.nativeCapture!==nativeViewObjects)pass.nativeCapture=nativeViewObjects;
+ window.slicePreview.nativeViewObjects={...nativeViewObjects.snapshot(),inFlight:nativeViewObjectsInFlight,frames:(window.slicePreview.nativeViewObjects?.frames||0)+1};
+ const combined=nativeViewPresentCombined(),slot=combined?nativeViewClaimSlot():0;if(combined?slot<0:nativeViewObjectsInFlight)return;
+ const buffer=(window.MCCDesktop??window.HaloHost?.MCCDesktop)?.sharedBuffer?.('native-view');
+ if(!buffer){nativeViewObjects.stats.noBuffer=(nativeViewObjects.stats.noBuffer||0)+1;return;}
+ // Particle rows of the presented tick (particle-rows.js live systems: equipment, impact and grenade effects) go with the draws; the
+ // host draws them after the view's objects (HaloPrototype.nativeParticles=false leaves them out).
+ nativeViewObjects.setParticleSystems(window.HaloPrototype?.nativeParticles===false?null:[...liveParticleRowSystems(),...liveMeshRowSystems()],{cameraFor:object=>foregroundPass.enabled?object.userData?.nativeOwnBodyParticle?foregroundPass.unsquishedCamera:foregroundPass.cameraFor(object,null):null});
+ // The presented view's dynamic light list (authored-lighting-playback.js: weapon / projectile / equipment simple lights) for the host's shaders.
+ nativeViewObjects.setSimpleLights(window.HaloPrototype?.dynamicLights===false?null:(localWorld?.scene?.simpleLights??null));
+ // Effect meshes (native-effect-meshes.js: shot contrails, beams, decals) for the host's effect pass (HaloPrototype.nativeEffects=false: none).
+ nativeViewObjects.setEffectMeshes(window.HaloPrototype?.nativeEffects===false?null:liveEffectMeshes(nativeViewEffectScratch));
+ // Projected shadows (host-owned): the per-root facts for the host's caster selection and jobs, over the lighting roots the
+ // capture gathered during this tick's presented draw (rootList).
+ try{nativeViewObjects.setShadowInputs(nativeViewObjects.hostLighting&&nativeViewObjects.lighting?.hostShadowInputs?nativeViewObjects.lighting.hostShadowInputs({worldCamera:camera,scene,rootList:nativeViewObjects.rootList,firstPersonRoots:nativeViewObjects.firstPersonRoots}):null);}catch(error){window.slicePreview.nativeViewShadowError=String(error?.message||error);nativeViewObjects.setShadowInputs(null);}
+ const descriptor=combined?nativeViewObjects.write(buffer,OBJECT_SLOT_BYTES,slot*OBJECT_SLOT_BYTES):nativeViewObjects.write(buffer,HUD_REGION_OFFSET);if(!descriptor)return;
+ // Phase 5: the host poses the rigs itself (default since step 3; HaloPrototype.nativeHostPoses=false makes it check against the bone table instead).
+ descriptor.posesAuthoritative=window.HaloPrototype?.nativeHostPoses!==false;nativeViewObjects.hostOwnedPoses=descriptor.posesAuthoritative;
+ if(combined)return descriptor;
+ nativeViewObjectsInFlight=true;
+ bridge('renderer-objects',descriptor).then(r=>{nativeViewObjectsStatus=r;},e=>{nativeViewObjectsStatus={error:String(e?.message||e)};}).finally(()=>{nativeViewObjectsInFlight=false;nativeViewObjectsRejected(nativeViewObjectsStatus);window.slicePreview.nativeViewObjectsHost=nativeViewObjectsStatus;});
+}
+function nativeViewBase64(bytes){let s='';for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192));return btoa(s);}
+// The browser's resolved post parameters for this frame (local-scene.js lastProfile: exposure, bloom, composite) and
+// the two grading volumes (halo3-postprocess.js gradingSlots, 16x16x16 RGBA8), sent when their keys change.
+const nativeScenarioProbesSent={scene:null,key:-1,posts:0};
+// Device machines for the host map pass (slice/native-machine-scene.js hostRanges / hostPoses; NativeRenderer UpdateMachines).
+// current: the live NativeMachineScene (updateNativeMachines). A presentation can be held or replaced before it is sent, so a
+// change is repeated for the next few posts (burst), and everything is sent again every 300 posts for a restarted host renderer.
+// Scenario effects of the map (local-scene.js MapEffects: grav lift beams, light volumes, ambient emitters, weather) as effect meshes.
+registerEffectOwner({nativeEffectMeshes(out){localWorld?.scene?.effects?.nativeEffectMeshes?.(out);}});
+const nativeMachinesSent={current:null,scene:undefined,revision:-1,rangeBurst:0,poseBurst:0,posts:0};
+// The viewed unit's lighting history (HostObjectLighting.LightingHistory): halo3.dll draws the first-person unit every frame, so its
+// object render state (probe blend, cache +0x250 shadow direction eased 0.008 per update) carries the whole life; after a seek the
+// host replays it from these rows instead of snapping to the target (11-29 Standoff own shadow). Rows per tick from the life start,
+// at most NATIVE_LIGHTING_HISTORY_CAP ticks back, to 60 past the seek tick: {tick, film position xyz, aim yaw, recorded motion xyz},
+// the subject the player loop builds (position, yaw basis, motion.velocity). Built once per (seek epoch, life); posted 3 times.
+const NATIVE_LIGHTING_HISTORY_CAP=1800,nativeLightingHistory={key:null,payload:null,sends:0,ms:0,rows:0};
+function updateNativeLightingHistory(actor,epoch,clock,options){
+ const track=actor?.track,sample=(window.HaloHost||window.parent)?.HaloPlayback?.sampleTrack;
+ if(!track||!Number.isInteger(epoch)||typeof sample!=='function'||!actor.rig?.data?.tag)return;
+ // Rebuilt per (epoch, life) and whenever the clock jumps inside it: the epoch's first frames can carry a transitional clock
+ // before the seek target, so rows built there would end short of the target.
+ const subject='player:'+track.id+':'+track.lifetime,key=epoch+'|'+subject,at=Math.floor(clock+1e-4),seen=nativeLightingHistory.lastNow;
+ nativeLightingHistory.lastNow=at;if(nativeLightingHistory.key===key&&Number.isFinite(seen)&&at>=seen&&at-seen<=2)return;
+ const h=nativeLightingHistory,tracks=(window.HaloHost||window.parent)?.HALO_REPLAY?.tracks??[];
+ // A forward jump inside the same (epoch, life) with the same sampling inputs (every draw of a playback slower than 30 pictures a
+ // second is one): a row is a function of its tick alone, so the rows already built stay as they are. The host fills its hole from
+ // them (HostObjectLighting: Covers(tick - 1)); new ticks are appended only when the built rows end less than 20 ticks ahead, and
+ // rows older than the cap are dropped as a rebuild would. Rebuilding all 1,860 rows on every such draw cost ~370 ms a second with
+ // the followed player in a vehicle (12-01 Sandtrap profile). HaloPrototype.lightingHistoryExtend=false: rebuild as before.
+ const sameInputs=h.key===key&&h.track===track&&h.tracks===tracks&&h.payload&&h.options&&Object.keys(options||{}).length===Object.keys(h.options).length&&Object.entries(options||{}).every(([k,v])=>Object.is(h.options[k],v));
+ const extend=sameInputs&&Number.isFinite(seen)&&at>seen&&at<=h.last+1&&window.HaloPrototype?.lightingHistoryExtend!==false;
+ if(extend&&(at+20<=h.last||h.last>=Math.floor(h.lifeEnd)))return;
+ // The decoder splits one unit life into several tracks (ownership splits) that share its lifetime: the life starts at the first.
+ let segments=extend?h.segments:null,lifeStart=h.lifeStart,lifeEnd=h.lifeEnd;
+ if(!segments){
+  segments=tracks.filter(t=>t.lifetime===track.lifetime&&Array.isArray(t.start)).sort((a,b)=>a.start[0]-b.start[0]||(a.start[1]??0)-(b.start[1]??0));
+  if(!segments.includes(track))segments.push(track);
+  lifeStart=Math.min(...segments.map(t=>t.start[0]));lifeEnd=Math.max(...segments.map(t=>t.end?.[0]??Infinity));
+ }
+ const started=performance.now(),now=at,first=Math.max(Math.ceil(lifeStart),now-NATIVE_LIGHTING_HISTORY_CAP),last=Math.min(now+60,Math.floor(lifeEnd));
+ let rows=[],from=first;
+ if(extend){const old=h.payload.rows;let keep=0;while(keep<old.length&&old[keep]<first)keep+=8;rows=old.slice(keep);from=h.last+1;}
+ for(let t=from;t<=last;t++){
+  const segment=segments.findLast(x=>x.start[0]<=t&&(!x.end||t<x.end[0]))??track;
+  const s=sample(segment,t,options);if(!s?.position||s.position.length!==3)continue;
+  const aim=s.aim?.direction??[1,0,0],v=recordedMotion(segment,t,options)?.velocity,ok=Array.isArray(v)&&v.length===3&&v.every(Number.isFinite);
+  rows.push(t,s.position[0],s.position[1],s.position[2],Math.atan2(aim[1],aim[0]),ok?v[0]:null,ok?v[1]:null,ok?v[2]:null);
+ }
+ Object.assign(h,{key,track,tracks,options:{...options},segments,lifeStart,lifeEnd,payload:{subject,tag:actor.rig.data.tag,epoch,rows},sends:0,ms:performance.now()-started,rows:rows.length/8,first,last,builds:(h.builds??0)+(extend?0:1),extends:(h.extends??0)+(extend?1:0)});
+ if(window.slicePreview)window.slicePreview.nativeLightingHistory={key,rows:rows.length/8,first,last,ms:h.ms,builds:h.builds,extends:h.extends};
+}
+function nativeViewPost(){
+ const profile=localWorld?.scene?.lastProfile,slots=localWorld?.authoredPlayback?.post?.gradingSlots;if(!profile?.bloom||!profile?.composite)return {post:null,grading:[]};
+ const c=profile.composite,b=profile.bloom;
+ const post={exposure:profile.exposure,alternateExposure:profile.alternateExposure,bloom:{threshold:b.threshold,floor:b.floor,highlightScale:Array.from(b.highlightScale),inherentScale:Array.from(b.inherentScale),lightingScale:Array.from(b.lightingScale),hdrScale:b.hdrScale??128},
+  composite:{hueColumns:c.hueColumns.flat().map(Number),contrast:c.contrast,toneCurve:Array.from(c.toneCurve),bloomTransform:Array.from(c.bloomTransform||[1,1,0,0]),gradingBlend:c.gradingBlend,fxaa:c.fxaa===true}};
+ // Decorator wind (halo3-decorators.js updateWind, wall-clock driven): the host's decorator vertex stage reads it. In native-only mode
+ // the browser's map draw (beginFrame) does not run, so the state advances here; updateWind integrates the elapsed time, so a frame
+ // that also drew the browser's map still advances it once overall.
+ const decorators=localWorld?.scene?.decorators;
+ if(decorators?.windData){if(nativeViewOnly){const now=performance.now(),dt=decorators.lastTime===null?0:Math.max(0,(now-decorators.lastTime)/1000);decorators.lastTime=now;decorators.updateWind(dt);}post.decoratorWind=[...decorators.windData,...decorators.windData2];}
+ // Lens flares (native-only): the frame's plan (local-scene.js drawLensFlares planOnly) for the host's flare and occlusion passes.
+ const flarePlan=localWorld?.scene?.lensFlarePlan;if(flarePlan)post.lensFlares=flarePlan;
+ // Patchy fog (native-only): the frame's constants (local-scene.js drawPatchyFog planOnly) for the host's fog pass. Both plans stay
+ // until the next frame replaces them, so a post sent between scene frames keeps the picture (the host queries a flare plan once).
+ const fogPlan=localWorld?.scene?.patchyFogPlan;if(fogPlan?.length===92)post.patchyFog=fogPlan;
+ // Atmosphere (native-only): the frame's vectors (local-scene.js frameAtmosphere) and each custom fog setting's (materialAtmosphere,
+ // render flag 2) for the host's map and object shaders (per-vertex nativeScattering). Index then 28 floats per custom setting.
+ const atmosphereScene=localWorld?.scene;
+ if(atmosphereScene?.frameAtmosphere?.length===28&&typeof atmosphereScene.materialAtmosphere==='function'){
+  post.atmosphere=Array.from(atmosphereScene.frameAtmosphere);
+  // The scattering eye (frameEye): orbit's camera is orthographic and parked 1500 units behind the target (orbit-camera.js), so the
+  // host scattering from that position fogs every surface at the max distance; the map pass fogs from the target (first person: the eye).
+  const fogEye=atmosphereScene.frameEye;if(fogEye?.length===3&&fogEye.every(Number.isFinite))post.fogEye=Array.from(fogEye);
+  const settings=atmosphereScene.scene?.atmosphere?.settings??[];post.atmosphereCustom=[];
+  for(let i=0;i<Math.min(settings.length,32);i++){const v=atmosphereScene.materialAtmosphere({nativeParameters:{renderFlags:2,customFogSettingIndex:i}});if(v?.length===28)post.atmosphereCustom.push([i,...Array.from(v)]);}
+ }
+ // Motion blur (native-only): the frame's gate and constants (local-scene.js applyMotionBlur planOnly); a new seq per page frame.
+ const blurPlan=localWorld?.scene?.motionBlurPlan;if(blurPlan)post.motionBlur=blurPlan;
+ // The map parts the page's map pass leaves out (local-scene.js mapHiddenParts): the host keeps the last set it received.
+ const mapHidden=localWorld?.scene?.nativeMapHidden;if(Array.isArray(mapHidden))post.mapHidden=mapHidden;
+ if(nativeLightingHistory.payload&&nativeLightingHistory.sends<3){post.lightingHistory=nativeLightingHistory.payload;nativeLightingHistory.sends++;}
+ // Scenario-object probes for the host map pass (local-scene.js nativeScenarioProbes): sent when they change, and every 300 posts
+ // so a restarted host renderer gets them back (the host keeps the last list and re-applies it on a scene change).
+ const probeScene=localWorld?.scene;
+ if(probeScene?.nativeScenarioProbes){const key=probeScene.scenarioProbeVersion??0,sent=nativeScenarioProbesSent;
+  if(sent.scene!==probeScene||sent.key!==key||++sent.posts>=300){post.scenarioProbes=probeScene.nativeScenarioProbes();sent.scene=probeScene;sent.key=key;sent.posts=0;}}
+ {const sent=nativeMachinesSent,ms=sent.current&&!sent.current.disposed?sent.current:null,revision=ms?.hostRevision??0;
+  if(sent.scene!==ms||++sent.posts>=300){sent.scene=ms;sent.posts=0;sent.rangeBurst=3;sent.poseBurst=8;sent.revision=revision;}
+  else if(sent.revision!==revision){sent.revision=revision;sent.poseBurst=8;}
+  if(sent.rangeBurst>0){sent.rangeBurst--;post.machineRanges=ms?ms.hostRanges():{key:0,vertexCount:0,ranges:[]};}
+  if(sent.poseBurst>0&&ms){sent.poseBurst--;post.machinePoses=ms.hostPoses();}}
+ const grading=[];for(let i=0;i<2;i++){const s=slots?.[i];if(s?.rgba&&nativeViewGradingKeys[i]!==s.key)grading.push({slot:i,key:s.key,rgba:nativeViewBase64(s.rgba)});}
+ return {post,grading};
+}
+// Native tiles: the presentation's views for the host (renderer-present "views"): the main cell with the frame's camera, then one
+// view per tile with that player's first-person camera (eye = sampled position + native eye height, looking along the sampled
+// aim; the profile's horizontal FOV for the cell's aspect) and its own body hidden. Rects: the grid's stage-relative CSS rects
+// (multi-view.js layout) in back-buffer pixels. A player without a sample this tick gets no view (its cell stays black).
+const nativeTileCamera=new T.PerspectiveCamera(46,1,.025,NATIVE_CAMERA.zFar);nativeTileCamera.up.set(0,0,1);
+// Multi-view tile arms, per tick (11-23): every tile player's first-person rigs (the weapon bundle's hands and weapon, the FP
+// body) posed as the main view poses its own (the same library.firstPerson inputs: the action source's sample at the clock, the
+// per-track motion timeline, the ended action, the speed; armor and ammo per player; the clip's camera_control turn on the
+// tile camera) and captured into ONE first-person packet per presentation (native-view-objects.js captureFirstPerson in append
+// mode: draws tagged with the player's track id, a squished/unsquished camera pair per tile); the host draws each tile's draws
+// by track. No compose and no tile draw. The rigs are the shared bundle objects: posed, captured, then left for the next draw
+// to re-pose. The tile camera follows the main view's rules: the film player command facing one tick back, the simulated
+// player position (the sim worker's shipped motion mirror), the eye height and the look-down shift.
+// HaloPrototype.nativeTileArms=false turns the arms off; nativeTileArmsRotation=true restores the one-player-a-presentation
+// rotation (animated-beta.js); nativeTileArmsBody=false leaves the FP body out.
+// Two FP slots: a packet still in flight (the host's ~10 ms round trip at ~11 ms presentations) no longer costs the tick's arms;
+// a packet too large for a slot (the first, with the rigs' geometries) takes the whole region once both slots are free.
+const FP_SLOTS=2,FP_SLOT_BYTES=FP_REGION_BYTES/FP_SLOTS;
+// Host-posed tile arms (11-23, default; HaloPrototype.nativeTileArmsHostPoses=false restores the per-tick capture): the host
+// holds a RIG PICTURE per tile player (its first-person rigs' draw rows captured once with the rig roots at the identity, sent
+// as renderer-fp {picture:true, track}; captured again when the player's weapon, armor selection or body changes) and composes
+// its drawn first-person frame every presentation from those pictures and ONE pose packet (renderer-fp {rigPoses:true,
+// tracks}): the tile cameras, a TRS record per rig (the rig root's world transform and the clip pose's bone locals; the FP body
+// from the unit rig's worker transforms under the airborne rebase, through a chain rig of the body's proxy skeleton), the
+// re-evaluated material records (per-track id space: tints, ammo digits) and the tile players' lighting roots. The page neither
+// refreshes rig trees nor copies bone matrices for the tiles. FP region: one picture slot (2 MiB, one picture in flight at a
+// time) and two pose slots (1 MiB each); a pose packet takes the picture slot when geometries are pending and it is free.
+const FP_PICTURE_BYTES=2<<20,FP_POSE_SLOTS=2,FP_POSE_SLOT_BYTES=(FP_REGION_BYTES-FP_PICTURE_BYTES)/FP_POSE_SLOTS;
+const nativeTileArms={passes:[],generation:0,owners:new Map(),timelines:new Map(),slotBusy:[false,false],nodesCache:new Map(),pictures:new Map(),stalePictures:new Map(),pictureBusy:false,poseBusy:[false,false],stats:{mode:null,ms:0,emaMs:null,players:0,draws:0,packets:0,skipped:{},inFlightSkips:0,wholeRegion:0,lastError:null,worker:{applied:0,fallback:0,verified:0,mismatches:0,maxDifference:0,lastMismatch:null},phases:{},pictures:{captured:0,ready:0,pending:0,failed:0,deferred:0,bytes:0,lastError:null},poseBytes:0,records:0}};
+// Skips that leave a tile without arms only for now (its picture still being captured, its action sample not yet on the bundle's
+// profile, an error in its pass): a pose packet that would compose NO track because of them is not sent, so the host keeps the
+// last composed tile arms. The host replaces its whole tile-arms frame with each pose packet, and an empty one blanked every
+// tile's weapon for that presentation (11-25 "multi-view flickers all the other players' weapons"). Skips that mean "draws
+// nothing" (dead, seated, zoomed, carried turret, no weapon) still send the empty packet, which clears the tiles.
+const NATIVE_TILE_ARMS_TRANSIENT=new Set(['picture in flight','picture pending','profile','error']);
+function nativeTileArmsHostPosed(){return window.HaloPrototype?.nativeTileArmsHostPoses!==false;}
+// Per-phase time of the arms pass this presentation (ms, summed over the players): pose, apply, armor, body, capture, write.
+function nativeTileArmsPhase(name,since){const now=performance.now(),ph=nativeTileArms.stats.phases;ph[name]=(ph[name]||0)+now-since;return now;}
+// The largest term difference between two poses of the same nodes (simWorkerVerify).
+function nativeTileArmsPoseDifference(a,b){if(!a?.poses||!b?.poses||a.poses.length!==b.poses.length)return Infinity;let max=0;for(let i=0;i<a.poses.length;i++){const x=a.poses[i],y=b.poses[i];if(!x||!y)return Infinity;const terms=[x.p.x-y.p.x,x.p.y-y.p.y,x.p.z-y.p.z,x.q.x-y.q.x,x.q.y-y.q.y,x.q.z-y.q.z,x.q.w-y.q.w,(typeof x.s==='number'?x.s:1)-(typeof y.s==='number'?y.s:1)];for(const t of terms){const d=Math.abs(t);if(d>max)max=d;}}return max;}
+function nativeTileArmsEnabled(){return window.HaloPrototype?.nativeTileArms!==false&&window.HaloPrototype?.nativeTileArmsRotation!==true;}
+function nativeTileArmsPassFor(slot){let p=nativeTileArms.passes[slot];if(!p){p={enabled:true,roots:new Set(),unsquishedRoots:new Set(),bodyRoots:new Set(),camera:new T.PerspectiveCamera(),unsquishedCamera:new T.PerspectiveCamera()};nativeTileArms.passes[slot]=p;}return p;}
+// first-person-foreground-pass.js configureCamera (not exported): the FP camera is the world camera with the foreground projection.
+function nativeTileArmsCamera(cam,world,projection){cam.fov=radiansToDegrees(projection.fovY);cam.aspect=projection.aspect;cam.near=projection.near;cam.far=projection.far;cam.zoom=1;cam.view=null;cam.filmOffset=0;world.matrixWorld.decompose(cam.position,cam.quaternion,cam.scale);cam.up.copy(world.up);cam.updateMatrixWorld(true);cam.projectionMatrix.fromArray(projectionMatrix(projection));cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();}
+function nativeTileTimeline(track){const frames=(window.HaloHost||window.parent).HALO_REPLAY?.playerInputFrames;if(!frames||!Number.isInteger(track?.slot))return null;const key=track.id+':'+track.lifetime;let t=nativeTileArms.timelines.get(key);if(t===undefined){try{t=playerTimeline(frames,track);}catch{t=null;}nativeTileArms.timelines.set(key,t);}return t;}
+// The tile player's own AR compass (import 'compass' = this player's facing): the shared fp_assault_rifle rig keeps the compass frame of
+// whichever view set it last (the main view, a tile HUD draw), so without this every tile's display showed other players' headings.
+// orient is built from the tile's command facing, the direction the main view gives rifleCompass.
+function nativeTileCompass(gunT,orient){if(!rifleCompass)return;const f=v(1,0,0).applyQuaternion(orient);rifleCompass.update(gunT,[f.x,f.y,f.z]);}
+// The tile player's own energy shield on its first-person arms (11-27; the main view's fp.armorShield rule at the focus, per tile
+// player): the weapon bundle's shell material takes this player's shield input for the tile's capture / material refresh, every
+// shell shown so a rig picture always carries the shell rows (zero damage and overshield add nothing), then the main view's state
+// comes back. HaloPrototype.nativeTileShield=false leaves the tiles without it.
+function withTileArmsShield(actor,clock,fn){
+ const weaponId=data.actorWeapons?.[actor.track?.id]?.id,bundle=weaponId?firstPersonBundle(weaponId,actor.track,clock,data.order??Infinity):null;
+ if(!bundle||actor.dead||window.HaloPrototype?.nativeTileShield===false)return fn();
+ ensureFirstPerson(bundle);const shield=bundle.shieldArms;if(!shield?.applyAll)return fn();
+ const saved=shield.save();
+ const st=nativeTileArms.stats.shield??={applied:0,active:0,last:null};
+ try{const input=shieldInputForActor(data.shieldInputs?.[actor.track.id],actor.track,clock,data.order??Infinity);st.applied++;if(shield.applyAll(input)&&input.overshield>0){st.active++;st.last={clock,track:actor.track.id,damage:input.shieldDamage,overshield:input.overshield};}return fn();}
+ finally{shield.restore(saved);}
+}
+function nativeTileArmsCapture(actor,t,worldCamera,orient,slot,clock,fovH,dpr,uniformsOf){
+ const skip=why=>{const k=nativeTileArms.stats.skipped;k[why]=(k[why]||0)+1;return 0;};
+ const track=actor.track;if(actor.dead||actor.bodyFallback||actor.sample?.vehicleSeat)return skip(actor.dead?'dead':actor.bodyFallback?'fallback':'seated');
+ const weaponId=data.actorWeapons?.[track.id]?.id,bundle=weaponId?firstPersonBundle(weaponId,track,clock,data.order??Infinity):null;if(!bundle)return skip('no bundle');
+ if(bundle.profile?.presentation==='carried-turret')return skip('carried');
+ const viewZoom=t.zoom?.view;if(viewZoom&&viewZoom.provenance==='recorded-view-control'&&Number.isInteger(viewZoom.level)&&nativeZoomSuppressesFirstPersonPass(viewZoom.level))return skip('zoomed');
+ ensureFirstPerson(bundle);const fpT=bundle.fp,gunT=bundle.fpGun,lib=bundle.library;if(!fpT||!gunT||!lib)return skip('no rig');
+ const source=(window.HaloHost||window.parent).HaloFirstPersonActionSource?.actions,sampled=source?.sample?.(track.id,clock,Infinity);
+ if(!sampled||sampled.renderProfileId!==lib.profile?.id)return skip('profile');
+ const order=data.order??Infinity,rate=data.rate?.value??60;
+ fpT.reset();gunT.reset();fpT.root.quaternion.copy(orient);gunT.root.quaternion.copy(orient);
+ const offset=v(...lib.metadata.centeredWeaponOffset).applyQuaternion(orient);
+ fpT.root.position.copy(worldCamera.position).add(offset);gunT.root.position.copy(worldCamera.position).add(offset);
+ let owner=nativeTileArms.owners.get(track.id);if(!owner){owner={};nativeTileArms.owners.set(track.id,owner);}
+ // The sim worker's pose for this tick (data.workerFpPoses, first-person-pose-eval.js) when it is this clock's, this life's and this
+ // weapon's; else evaluated here. HaloPrototype.simWorkerVerify=true evaluates both and counts the differences.
+ let at=performance.now();const wp=window.HaloPrototype?.simWorkerFpPoses!==false?data.workerFpPoses?.[track.id]:null,w=nativeTileArms.stats.worker;let state=null;
+ if(wp&&wp.lifetime===track.lifetime&&wp.profileId===lib.profile?.id&&wp.clock===clock){const pose=deserializePose(wp,T,nativeTileArms.nodesCache);if(pose){state={pose,cameraControl:wp.cameraControl?new T.Quaternion(...wp.cameraControl):null,selected:wp.selected};w.applied++;}}
+ if(!state||window.HaloPrototype?.simWorkerVerify===true){
+  const own=firstPersonEvaluator().evaluate({track,clock,library:lib,data,speed:actor.airborne?0:actor.speed,owner});
+  if(!own)return skip('profile');
+  if(state){const d=nativeTileArmsPoseDifference(state.pose,own.state.pose);w.verified++;if(d>w.maxDifference)w.maxDifference=d;if(!(d<=1e-5)){w.mismatches++;w.lastMismatch={clock,trackId:track.id,difference:d};}}
+  else{state=own.state;w.fallback++;}
+ }
+ at=nativeTileArmsPhase('pose',at);lib.applyDirect([fpT,gunT],state.pose);at=nativeTileArmsPhase('apply',at);
+ // camera_control: the clip turns the camera; the arms' root stays (the main view's rule).
+ if(state?.pose?.nodes&&window.HaloPrototype?.cameraControl!==false){const index=state.pose.nodes.findIndex(n=>n.name==='camera_control'),turn=state.cameraControl!==undefined?state.cameraControl:index>=0?state.pose.poses[index]?.q:null;
+  if(turn&&1-Math.abs(turn.w)>1e-10){const total=orient.clone().multiply(turn),forward=v(1,0,0).applyQuaternion(total),up=v(0,0,1).applyQuaternion(total);worldCamera.up.copy(up);worldCamera.lookAt(worldCamera.position.clone().add(forward));worldCamera.updateMatrixWorld(true);worldCamera.matrixWorldInverse.copy(worldCamera.matrixWorld).invert();}}
+ updateArmor(fpT,track,clock,order);fpT.finalizeBodyGeometry?.(localWorld?.authoredPlayback?.objects);updateAmmoDisplay(gunT,sampled.loaded??null);nativeTileCompass(gunT,orient);at=nativeTileArmsPhase('armor',at);
+ let bodyRoot=null;
+ if(window.HaloPrototype?.nativeTileArmsBody!==false&&actor.rig?.bones?.length&&actor.rig.root.visible)try{const app=recordedAppearance(track,clock,order);const fb=firstPersonBody.update({scene,mapHash:window.HALO_MAP.sourceMapHash,rig:actor.rig,species:app?.model,regions:resolveRecordedAppearance(track,clock,order,armorCustomization).regions,airborne:!!actor.airborne,cameraForward:worldCamera.getWorldDirection(v()),offset:firstPersonBodyOffset(actor,clock),visible:true});bodyRoot=fb.root;}catch(e){nativeTileArms.stats.lastError='body: '+String(e?.message||e);bodyRoot=null;}
+ at=nativeTileArmsPhase('body',at);
+ const pass=nativeTileArmsPassFor(slot);pass.roots.clear();pass.unsquishedRoots.clear();pass.bodyRoots.clear();
+ pass.roots.add(fpT.root);pass.roots.add(gunT.root);if(bodyRoot){pass.roots.add(bodyRoot);pass.unsquishedRoots.add(bodyRoot);pass.bodyRoots.add(bodyRoot);}
+ const world=nativeWorldProjection({horizontalFovRadians:fovH,viewport:{width:t.rect.width*dpr,height:t.rect.height*dpr}}),actualWorld={...world,near:worldCamera.near,far:worldCamera.far};
+ nativeTileArmsCamera(pass.camera,worldCamera,nativeForegroundProjection(actualWorld));nativeTileArmsCamera(pass.unsquishedCamera,worldCamera,nativeForegroundProjection(actualWorld,{squished:false}));
+ const wasFp=fpT.root.visible,wasGun=gunT.root.visible;fpT.root.visible=true;gunT.root.visible=true;
+ nativeViewFp.actorRoots=new Map(bodyRoot?[[fpT.root,track.id],[gunT.root,track.id],[bodyRoot,track.id]]:[[fpT.root,track.id],[gunT.root,track.id]]);
+ try{return nativeViewFp.captureFirstPerson(pass,worldCamera,uniformsOf,{begin:false,close:false});}
+ finally{fpT.root.visible=wasFp;gunT.root.visible=wasGun;nativeTileArmsPhase('capture',at);}
+}
+// Host-posed tile arms: the player's rigs posed as nativeTileArmsCapture poses them, but the draw rows are captured only when the
+// picture signature (weapon, armor selection, species, body) changes; every presentation adds the tile's cameras, a TRS record
+// per rig and the player's lighting roots to the pose packet (out). Returns the picture's draw count (0 = nothing this tick).
+const nativeTileArmsScratch={m:new T.Matrix4(),m2:new T.Matrix4(),rebase:new T.Matrix4(),p:new T.Vector3(),q:new T.Quaternion(),s:new T.Vector3()};
+function nativeTileArmsHostPose(actor,t,worldCamera,orient,slot,clock,fovH,dpr,uniformsOf,out){
+ const skip=why=>{const k=nativeTileArms.stats.skipped;k[why]=(k[why]||0)+1;if(NATIVE_TILE_ARMS_TRANSIENT.has(why))nativeTileArms.transientSkips++;if(why!=='dead'){nativeTileArmsSkipLog.push({at:Math.round(performance.now()),clock,track:actor.track?.id??null,player:String(t.playerId),why,weapon:data.actorWeapons?.[actor.track?.id]?.id??null,zoom:t.zoom?.view?.level??null});if(nativeTileArmsSkipLog.length>512)nativeTileArmsSkipLog.shift();}return 0;};
+ const track=actor.track;if(actor.dead||actor.bodyFallback||actor.sample?.vehicleSeat)return skip(actor.dead?'dead':actor.bodyFallback?'fallback':'seated');
+ const weaponId=data.actorWeapons?.[track.id]?.id,bundle=weaponId?firstPersonBundle(weaponId,track,clock,data.order??Infinity):null;if(!bundle)return skip('no bundle');
+ if(bundle.profile?.presentation==='carried-turret')return skip('carried');
+ const viewZoom=t.zoom?.view;if(viewZoom&&viewZoom.provenance==='recorded-view-control'&&Number.isInteger(viewZoom.level)&&nativeZoomSuppressesFirstPersonPass(viewZoom.level))return skip('zoomed');
+ ensureFirstPerson(bundle);const fpT=bundle.fp,gunT=bundle.fpGun,lib=bundle.library;if(!fpT||!gunT||!lib)return skip('no rig');
+ const source=(window.HaloHost||window.parent).HaloFirstPersonActionSource?.actions,sampled=source?.sample?.(track.id,clock,Infinity);
+ if(!sampled||sampled.renderProfileId!==lib.profile?.id)return skip('profile');
+ const order=data.order??Infinity;
+ fpT.reset();gunT.reset();fpT.root.quaternion.copy(orient);gunT.root.quaternion.copy(orient);
+ const offset=v(...lib.metadata.centeredWeaponOffset).applyQuaternion(orient);
+ fpT.root.position.copy(worldCamera.position).add(offset);gunT.root.position.copy(worldCamera.position).add(offset);
+ let owner=nativeTileArms.owners.get(track.id);if(!owner){owner={};nativeTileArms.owners.set(track.id,owner);}
+ let at=performance.now();const wp=window.HaloPrototype?.simWorkerFpPoses!==false?data.workerFpPoses?.[track.id]:null,w=nativeTileArms.stats.worker;let state=null;
+ if(wp&&wp.lifetime===track.lifetime&&wp.profileId===lib.profile?.id&&wp.clock===clock){const pose=deserializePose(wp,T,nativeTileArms.nodesCache);if(pose){state={pose,cameraControl:wp.cameraControl?new T.Quaternion(...wp.cameraControl):null,selected:wp.selected};w.applied++;}}
+ if(!state||window.HaloPrototype?.simWorkerVerify===true){
+  const own=firstPersonEvaluator().evaluate({track,clock,library:lib,data,speed:actor.airborne?0:actor.speed,owner});
+  if(!own)return skip('profile');
+  if(state){const d=nativeTileArmsPoseDifference(state.pose,own.state.pose);w.verified++;if(d>w.maxDifference)w.maxDifference=d;if(!(d<=1e-5)){w.mismatches++;w.lastMismatch={clock,trackId:track.id,difference:d};}}
+  else{state=own.state;w.fallback++;}
+ }
+ at=nativeTileArmsPhase('pose',at);lib.applyDirect([fpT,gunT],state.pose);at=nativeTileArmsPhase('apply',at);
+ if(state?.pose?.nodes&&window.HaloPrototype?.cameraControl!==false){const index=state.pose.nodes.findIndex(n=>n.name==='camera_control'),turn=state.cameraControl!==undefined?state.cameraControl:index>=0?state.pose.poses[index]?.q:null;
+  if(turn&&1-Math.abs(turn.w)>1e-10){const total=orient.clone().multiply(turn),forward=v(1,0,0).applyQuaternion(total),up=v(0,0,1).applyQuaternion(total);worldCamera.up.copy(up);worldCamera.lookAt(worldCamera.position.clone().add(forward));worldCamera.updateMatrixWorld(true);worldCamera.matrixWorldInverse.copy(worldCamera.matrixWorld).invert();}}
+ updateArmor(fpT,track,clock,order);fpT.finalizeBodyGeometry?.(localWorld?.authoredPlayback?.objects);updateAmmoDisplay(gunT,sampled.loaded??null);nativeTileCompass(gunT,orient);at=nativeTileArmsPhase('armor',at);
+ // The picture signature: the weapon profile, the hands' armor selection (the body's permutations resolve from the same regions),
+ // the species and whether the FP body rides along.
+ const bodyOn=window.HaloPrototype?.nativeTileArmsBody!==false&&!!actor.rig?.bones?.length&&actor.rig.root.visible,app=bodyOn?recordedAppearance(track,clock,order):null;
+ const signature=[lib.profile.id,fpT.data.tag,fpT.armorSelectionKey??'',gunT.armorSelectionKey??'',bodyOn?String(app?.model??''):'-',actor.rig?.data?.tag??''].join('|');
+ let pic=nativeTileArms.pictures.get(track.id);
+ // A signature change (weapon swap, armor, species, body) keeps the last ready picture in use until the next one is pinned: the
+ // host composes nothing for a track whose records name a picture it does not hold yet (the blank weapon at every swap, and
+ // while another track's capture held the picture slot).
+ if(pic&&pic.signature!==signature){if(pic.state==='ready')nativeTileArms.stalePictures.set(track.id,pic);nativeTileArms.pictures.delete(track.id);pic=null;}
+ // Three failed captures in a row: wait 2 s, then try again (12-08; before, the tile had no weapon and no arms until its signature
+ // changed). While waiting the tile keeps the last ready picture, as it does during a capture.
+ if(pic?.state==='failed'&&pic.failures>=3){pic.failedAt??=performance.now();if(performance.now()-pic.failedAt>2000)pic.failures=0;}
+ if(pic?.state==='failed'){if(pic.failures>=3){const stale=nativeTileArms.stalePictures.get(track.id);if(!stale)return skip('picture failed');pic=stale;}else{nativeTileArms.pictures.delete(track.id);const failures=pic.failures;pic=null;nativeTileArms.pictures.set(track.id,{signature,state:'retry',failures});}}
+ // A new life (a new track) has no picture: the same player's last ready picture with this signature poses the arms until
+ // this track's own picture is pinned (12-08: the tile had no weapon and no arms for the first presentations of each life).
+ if(!pic&&!nativeTileArms.stalePictures.has(track.id)){const player=String(track.playerId);for(const [id,other] of nativeTileArms.pictures)if(id!==track.id&&other.state==='ready'&&other.player===player&&other.signature===signature){nativeTileArms.stalePictures.set(track.id,other);break;}}
+ if(!pic||pic.state==='retry'){
+  if(nativeTileArms.pictureBusy){if(!nativeTileArms.stalePictures.has(track.id)){nativeTileArms.waiting=true;return skip('picture in flight');}}
+  else{
+   const failures=pic?.failures??0;
+   pic=nativeTileArmsCapturePicture(actor,t,fpT,gunT,lib,signature,worldCamera,slot,clock,order,fovH,dpr,uniformsOf,bodyOn,app,out);
+   if(!pic){nativeTileArms.pictures.delete(track.id);return 0;}
+   pic.failures=failures;nativeTileArms.pictures.set(track.id,pic);
+  }
+ }
+ // The picture whose rigs this tick's records pose: the ready one, else the last ready one while the next is captured.
+ if(pic?.state==='ready')nativeTileArms.stalePictures.delete(track.id);
+ const use=pic?.state==='ready'?pic:nativeTileArms.stalePictures.get(track.id)??null;
+ if(!use){nativeTileArms.waiting=true;return skip('picture pending');}
+ at=nativeTileArmsPhase('body',at);
+ // This presentation's contribution: the tile's foreground cameras, a TRS record per rig, the material records, the roots.
+ const k=out.tracks.length;out.tracks.push(track.id);out.generations.push(use.generation??-1);
+ // The tile player's active camouflage this tick (12-08; the unit's recorded camo amount, as native-camo.js reads it for the main
+ // view): the host marks the track's composed rows and draws its camo pass. Before, tile arms never showed camouflage.
+ {let f=null;try{const rc=window.HaloPrototype?.nativeTileCamo===false?null:tileRecordedCamoAt(data.equipment,track,clock,order);f=rc?nativeCamoFactors(rc.amount):null;}catch{f=null;}out.camo?.push(Array.isArray(f)&&f[0]>0&&f[0]<=1&&f.every(Number.isFinite)?[f[0],f[1]]:null);}
+ const pass=nativeTileArmsPassFor(slot);
+ const world=nativeWorldProjection({horizontalFovRadians:fovH,viewport:{width:t.rect.width*dpr,height:t.rect.height*dpr}}),actualWorld={...world,near:worldCamera.near,far:worldCamera.far};
+ nativeTileArmsCamera(pass.camera,worldCamera,nativeForegroundProjection(actualWorld));nativeTileArmsCamera(pass.unsquishedCamera,worldCamera,nativeForegroundProjection(actualWorld,{squished:false}));
+ out.cameras.push(pass.camera,pass.unsquishedCamera);
+ out.records.push(poseTrsRecord(fpT.bones.length,use.fp.id,use.fp.base,rigTransforms(fpT.root,fpT.bones,use.fp.trs),null,track.id));
+ out.records.push(poseTrsRecord(gunT.bones.length,use.gun.id,use.gun.base,rigTransforms(gunT.root,gunT.bones,use.gun.trs),null,track.id));
+ if(use.body&&actor.rig?.bones?.length===use.body.bones){
+  // The FP body: the unit rig's transforms (the sim worker's array when it posed this draw) under the airborne rebase
+  // (native-first-person-body.js: the pelvis re-aligned to the camera's yaw), through the chain rig of the body's proxies.
+  const wpose=nativeViewWorkerPoses.get(actor.rig.bones[0]),trs=wpose?.transforms?.length===(actor.rig.bones.length+1)*TRS_STRIDE?wpose.transforms:rigTransforms(actor.rig.root,actor.rig.bones,use.body.trs);
+  let parent=wpose?.rootParent??actor.rig.root.parent?.matrixWorld?.elements??null;
+  if(actor.airborne){const S=nativeTileArmsScratch,compose=(q,m)=>m.compose(S.p.set(trs[q],trs[q+1],trs[q+2]),S.q.set(trs[q+3],trs[q+4],trs[q+5],trs[q+6]),S.s.set(trs[q+7],trs[q+8],trs[q+9]));
+   const pelvis=compose(0,S.m);if(parent)pelvis.premultiply(S.m2.fromArray(parent));pelvis.multiply(compose(TRS_STRIDE,S.m2));
+   firstPersonBodyRebase(pelvis,worldCamera.getWorldDirection(v()),S.rebase);if(parent)S.rebase.multiply(S.m2.fromArray(parent));parent=S.rebase.elements;}
+  const bodyOffset=firstPersonBodyOffset(actor,clock);
+  if(bodyOffset){const S=nativeTileArmsScratch;if(parent)S.m.fromArray(parent);else S.m.identity();const e=S.m.elements;e[12]+=bodyOffset[0];e[13]+=bodyOffset[1];e[14]+=bodyOffset[2];parent=Array.from(e);}
+  out.records.push(poseTrsRecord(actor.rig.bones.length,use.body.id,use.body.base,trs,parent,track.id));
+ }
+ at=nativeTileArmsPhase('trs',at);
+ nativeViewFp.refreshMaterials('track:'+track.id,use.materials);
+ const subject=actor.rig?.root?.userData?.lightingSubject??null,weapon=data.actorWeapons?.[track.id];
+ for(const root of use.roots)out.roots.push({root,subject,imports:root===gunT.root?actor.gun?.root?.userData?.nativeObjectImports??null:root.userData.nativeObjectImports??null,vitality:actor.rig?.root?.userData?.nativeShieldVitality,functionTagIndex:root===gunT.root?weapon?.weaponTagIndex:undefined});
+ nativeTileArmsPhase('refresh',at);
+ return use.draws;
+}
+// The picture: the player's first-person rigs captured with their roots at the identity (the rows' models and bind inverses are
+// rig-local; the pose records place them), the rows tagged with the player's track and their placement rig, the materials in
+// the track's id space, the lighting roots the player's own; written into the picture slot and pinned by the host under the track.
+function nativeTileArmsCapturePicture(actor,t,fpT,gunT,lib,signature,worldCamera,slot,clock,order,fovH,dpr,uniformsOf,bodyOn,app,out){
+ const track=actor.track,rec=nativeViewFp,st=nativeTileArms.stats.pictures;
+ const skip=why=>{const k=nativeTileArms.stats.skipped;k[why]=(k[why]||0)+1;return null;};
+ const savedFp=[fpT.root.position.clone(),fpT.root.quaternion.clone()],savedGun=[gunT.root.position.clone(),gunT.root.quaternion.clone()];
+ fpT.root.position.set(0,0,0);fpT.root.quaternion.identity();gunT.root.position.set(0,0,0);gunT.root.quaternion.identity();
+ let bodyRoot=null,bodySkeleton=null;
+ if(bodyOn)try{const fb=firstPersonBody.update({scene,mapHash:window.HALO_MAP.sourceMapHash,rig:actor.rig,species:app?.model,regions:resolveRecordedAppearance(track,clock,order,armorCustomization).regions,airborne:!!actor.airborne,cameraForward:worldCamera.getWorldDirection(v()),visible:true});bodyRoot=fb.root;bodySkeleton=fb.rig?.bodyMeshes?.[0]?.skeleton??null;if(bodyRoot&&!bodySkeleton)bodyRoot=null;}catch(e){st.lastError='body: '+String(e?.message||e);bodyRoot=null;}
+ const subject=actor.rig?.root?.userData?.lightingSubject??null,roots=[fpT.root,gunT.root,bodyRoot].filter(Boolean),savedSubjects=roots.map(r=>r.userData.lightingSubject);
+ if(subject)for(const r of roots)r.userData.lightingSubject=subject;
+ const pass=nativeTileArmsPassFor(slot);pass.roots.clear();pass.unsquishedRoots.clear();pass.bodyRoots.clear();
+ pass.roots.add(fpT.root);pass.roots.add(gunT.root);if(bodyRoot){pass.roots.add(bodyRoot);pass.unsquishedRoots.add(bodyRoot);pass.bodyRoots.add(bodyRoot);}
+ const world=nativeWorldProjection({horizontalFovRadians:fovH,viewport:{width:t.rect.width*dpr,height:t.rect.height*dpr}}),actualWorld={...world,near:worldCamera.near,far:worldCamera.far};
+ nativeTileArmsCamera(pass.camera,worldCamera,nativeForegroundProjection(actualWorld));nativeTileArmsCamera(pass.unsquishedCamera,worldCamera,nativeForegroundProjection(actualWorld,{squished:false}));
+ const fpId=rec.rigOf(fpT.skeleton),gunId=rec.rigOf(gunT.skeleton),bodyId=bodySkeleton?rec.rigOfChain(bodySkeleton,actor.rig.data.bones.map(b=>b.parent)):null;
+ // The body rows are fixed placements: their proxies' bone matrices carry the world; the row only needs the body record this tick.
+ rec.placementRoots=new Map([[fpT.root,fpId],[gunT.root,gunId]]);if(bodyRoot)rec.placementRoots.set(bodyRoot,{id:bodyId,fixed:true});
+ rec.actorRoots=new Map(roots.map(r=>[r,track.id]));rec.materialSpace='track:'+track.id;rec.skipPoseRecords=true;
+ const wasFp=fpT.root.visible,wasGun=gunT.root.visible;fpT.root.visible=true;gunT.root.visible=true;
+ let draws=0,d=null,pic=null;
+ try{
+  if(rec.openPicture(worldCamera))draws=rec.captureFirstPerson(pass,worldCamera,uniformsOf,{begin:false,close:true});
+  if(draws>0){
+   pic={signature,state:'pending',failures:0,draws,host:null,
+    fp:{id:fpId,base:rec.boneBases.get(fpT.skeleton)??0,trs:new Float32Array((fpT.bones.length+1)*TRS_STRIDE)},
+    gun:{id:gunId,base:rec.boneBases.get(gunT.skeleton)??0,trs:new Float32Array((gunT.bones.length+1)*TRS_STRIDE)},
+    body:bodyId!==null&&rec.boneBases.has(bodySkeleton)?{id:bodyId,base:rec.boneBases.get(bodySkeleton),bones:actor.rig.bones.length,trs:new Float32Array((actor.rig.bones.length+1)*TRS_STRIDE)}:null,
+    materials:rec.sources.slice(0,rec.drawCount).map(s=>({material:s.material,uniforms:s.uniforms})),roots:[...rec.rootList],rootCount:rec.rootList.length};
+   d=rec.write(out.buffer,FP_PICTURE_BYTES,FP_REGION_OFFSET);
+  }
+ }catch(e){st.lastError=String(e?.stack||e?.message||e).slice(0,300);pic=null;}
+ finally{
+  rec.skipPoseRecords=false;rec.placementRoots=null;rec.actorRoots=null;rec.materialSpace=null;
+  fpT.root.visible=wasFp;gunT.root.visible=wasGun;roots.forEach((r,i)=>{r.userData.lightingSubject=savedSubjects[i];});
+  fpT.root.position.copy(savedFp[0]);fpT.root.quaternion.copy(savedFp[1]);gunT.root.position.copy(savedGun[0]);gunT.root.quaternion.copy(savedGun[1]);
+ }
+ if(!pic)return draws>0?null:skip('no draws');
+ if(!d){st.deferred++;return skip('picture write refused');}
+ // The recorder's first packet resets the host store: no earlier picture survives it (none can precede the first write).
+ if(d.reset)for(const [id] of nativeTileArms.pictures)if(id!==track.id)nativeTileArms.pictures.delete(id);
+ // The picture's generation: the pose packets name it per track (host NativeRenderer: the replaced picture stays pinned for packets
+ // still posing it until this one is ready here; 11-25 tile weapons vanished during playback at every re-capture).
+ pic.generation=++nativeTileArms.generation;pic.player=String(track.playerId);
+ d.picture=true;d.track=track.id;d.player=String(track.playerId);d.posesAuthoritative=false;d.generation=pic.generation;
+ nativeTileArmsSkipLog.push({at:Math.round(performance.now()),clock,track:track.id,player:String(track.playerId),why:'capture',generation:pic.generation,signature});if(nativeTileArmsSkipLog.length>512)nativeTileArmsSkipLog.shift();
+ nativeTileArms.pictureBusy=true;st.captured++;st.bytes=d.bytes;
+ out.bridge('renderer-fp',d).then(r=>{pic.host=r;if(r?.error||r?.picture!==track.id){pic.state='failed';pic.failures++;st.failed++;st.lastError=r?.error??'picture not pinned';}else pic.state='ready';},e=>{pic.state='failed';pic.failures++;st.failed++;st.lastError=String(e?.message||e);}).finally(()=>{nativeTileArms.pictureBusy=false;nativeTileArmsWake();});
+ return pic;
+}
+// The pose packet of the presentation (host-posed tile arms): written into a free pose slot (or the picture slot when geometries
+// are pending and no picture is in flight) and sent as renderer-fp {rigPoses, tracks}; both pose slots in flight cost the tick.
+// A presentation that left a tile without its arms (its picture pending or in flight, the pose slots busy) asks for another
+// presentation when the host answers: paused, nothing else redraws, and a seek left the tiles weaponless until play (11-25).
+function nativeTileArmsWake(){if(!nativeTileArms.waiting)return;nativeTileArms.waiting=false;nativeTileArms.stats.wakes=(nativeTileArms.stats.wakes||0)+1;const host=window.HaloHost||window.parent;try{host.dispatchEvent(new host.Event('halo-animated-ready'));}catch{}}
+function nativeTileArmsSendPose(out,armsPlayers,armsDraws){
+ const rec=nativeViewFp,st=nativeTileArms.stats,busy=nativeTileArms.poseBusy;let slotIndex=busy.findIndex(b=>!b),base,limit;
+ // Nothing to compose only because of transient skips: keep the host's last tile arms (NATIVE_TILE_ARMS_TRANSIENT).
+ if(!out.tracks.length&&nativeTileArms.transientSkips>0){st.emptyHeld=(st.emptyHeld||0)+1;nativeTileArms.waiting=true;nativeViewFpLast={why:'empty pose held',mode:'host-posed',transient:nativeTileArms.transientSkips};return;}
+ if(rec.pendingGeometries.length&&!nativeTileArms.pictureBusy){slotIndex=-2;base=FP_REGION_OFFSET;limit=FP_PICTURE_BYTES;}
+ else if(slotIndex<0){st.inFlightSkips++;nativeTileArms.waiting=true;nativeViewFpLast={why:'pose slots in flight',mode:'host-posed'};return;}
+ else{base=FP_REGION_OFFSET+FP_PICTURE_BYTES+slotIndex*FP_POSE_SLOT_BYTES;limit=FP_POSE_SLOT_BYTES;}
+ const writeAt=performance.now();const d=rec.writePose(out.buffer,limit,base,{cameras:out.cameras,records:out.records,roots:out.roots});nativeTileArmsPhase('write',writeAt);
+ if(!d){nativeViewFpLast={why:'pose write refused',mode:'host-posed',tracks:out.tracks.length};return;}
+ if(d.reset){nativeTileArms.pictures.clear();nativeTileArms.stalePictures.clear();}
+ d.rigPoses=true;d.tracks=out.tracks;d.generations=out.generations;if(out.camo?.some(Boolean))d.camo=out.camo;d.posesAuthoritative=true;
+ if(slotIndex>=0)busy[slotIndex]=true;else nativeTileArms.pictureBusy=true;
+ const sentRow={at:Math.round(performance.now()),clock:data?.clock??null,tracks:[...out.tracks],composed:null,missing:null,rows:null};nativeTileArmsSentLog.push(sentRow);if(nativeTileArmsSentLog.length>1024)nativeTileArmsSentLog.shift();
+ out.bridge('renderer-fp',d).then(r=>{nativeViewFpStatus=r;sentRow.composed=r?.composed??null;sentRow.missing=r?.missingPictures??null;sentRow.rows=r?.rows??null;},e=>{nativeViewFpStatus={error:String(e?.message||e)};}).finally(()=>{if(slotIndex>=0)busy[slotIndex]=false;else nativeTileArms.pictureBusy=false;window.slicePreview.nativeViewFpHost=nativeViewFpStatus;nativeTileArmsWake();});
+ st.packets++;st.poseBytes=d.bytes;st.records=out.records.length;
+ nativeViewFpLast={why:'sent',mode:'host-posed',tracks:out.tracks.length,players:armsPlayers,draws:armsDraws,records:out.records.length,bytes:d.bytes,cameras:d.cameras,slot:slotIndex};
+}
+// Multi-view tiles' shield meters, live (11-27, user: "make the tile HUD shield meter flash live"). A tile's HUD picture is one tile a
+// presentation (the rotation: ~1-2 s old per tile in a big grid), so its shield meter, recent-damage band and shield-empty flash trailed
+// the hits the cell showed. The tile HUD picture now leaves the shield widgets out (hud.omitShield during drawTile), and every
+// presentation records each living tile player's shield widgets (hud.drawTileShield: the CHUD rules of hud.draw for that player) into
+// one small HUD packet at the tail of the present slot's HUD region (renderer-present tileShield, store "tileShield", one layer range
+// per player); the host draws each range in its player's cell after that cell's HUD picture. HaloPrototype.nativeTileShieldHud=false
+// keeps the shield widgets in the rotated picture.
+const nativeTileShield={tiles:[],recorders:new Map(),stats:{packets:0,layers:0,skipped:0,error:null,ms:0,players:[]}};
+const nativeTileShieldLive=()=>window.HaloPrototype?.nativeTileShieldHud!==false&&window.HaloPrototype?.nativeTileHud!==false&&nativeViewPresentCombined()&&nativeOnlyMode();
+function nativeTileShieldPacket(slot){
+ const t0=performance.now(),st=nativeTileShield.stats;
+ try{
+  const buffer=(window.MCCDesktop??window.HaloHost?.MCCDesktop)?.sharedBuffer?.('native-view');if(!buffer||buffer.byteLength<HUD_REGION_OFFSET+HUD_REGION_BYTES)return null;
+  if(!nativeViewHud)nativeViewHud=new NativeViewHud();
+  let presentation=null;try{presentation=(window.HaloHost||window.parent)?.HaloPresentation??null;}catch{presentation=null;}
+  // The player HUD's presentation rule (clean feed / player info off hides it): an empty packet then, so the host drops the old one.
+  const shown=presentationLayerVisible({kind:'quads'},presentation),layers=[],players=[];
+  for(const tile of shown?nativeTileShield.tiles:[]){
+   let rec=nativeTileShield.recorders.get(tile.player);if(!rec){rec=new ChudRecorder();nativeTileShield.recorders.set(tile.player,rec);}rec.reset();
+   hud.drawTileShield(rec,data,tile.track,tile.clock,tile.zoomed,tile.player);
+   if(!rec.commands.length)continue;
+   const layer={name:'tile-shield',order:10,kind:'quads',mode:'chud',recorder:rec,visible:true};
+   // One record per player first: a layer whose commands make no vertices is left out by record(), which would shift the ranges.
+   if(!nativeViewHud.record([layer],1,1).layers.length)continue;
+   players.push({player:tile.player,start:layers.length,count:1});layers.push(layer);
+  }
+  const frame=nativeViewHud.record(layers,renderer.domElement.width,renderer.domElement.height);
+  if(frame.layers.length!==layers.length){st.skipped++;st.error='layers '+frame.layers.length+' of '+layers.length;return null;}
+  const descriptor=nativeViewHud.write(frame,buffer,HUD_REGION_OFFSET+slot*HUD_SLOT_BYTES+HUD_SLOT_BYTES-TILE_SHIELD_BYTES,TILE_SHIELD_BYTES);if(!descriptor){st.skipped++;return null;}
+  descriptor.store='tileShield';descriptor.players=players;st.packets++;st.layers=layers.length;st.players=players.map(p=>p.player);st.bytes=descriptor.bytes;
+  return descriptor;
+ }catch(e){st.error=String(e?.stack||e).slice(0,300);return null;}
+ finally{st.ms=+(performance.now()-t0).toFixed(3);}
+}
+function nativeTileViewList(clockValue){
+ // Diagnostic (HaloPrototype.drawPhaseTimings): time per part of the tile view list into globalThis.__h3TileViewParts {part:[calls,ms,maxMs]}
+ // (11-28: ~85 ms/s of the 3D frame thread on Sandtrap 16p, 11-26 profile: ~47% native motion catch-up, ~25% host-posed arms).
+ const tvOn=window.HaloPrototype?.drawPhaseTimings===true,tvStart=tvOn?performance.now():0;let tvT=tvStart;const tv=k=>{if(!tvOn)return;const now=performance.now(),ms=now-tvT,p=globalThis.__h3TileViewParts??(globalThis.__h3TileViewParts={}),x=p[k]??(p[k]=[0,0,0]);x[0]++;x[1]+=ms;if(ms>x[2])x[2]=ms;tvT=now;};
+ nativeTileShield.tiles.length=0;
+ const layout=data?.multiViewNative;if(!nativeViewOnly||!layout?.main||!Array.isArray(layout.tiles)||window.HaloPrototype?.nativeTiles===false)return null;
+ const dpr=Math.min(devicePixelRatio||1,2),px=r=>[Math.round(r.left*dpr),Math.round(r.top*dpr),Math.round(r.width*dpr),Math.round(r.height*dpr)];
+ const views=[{rect:px(layout.main),view:Array.from(camera.matrixWorldInverse.elements),projection:Array.from(camera.projectionMatrix.elements),position:camera.position.toArray(),main:true,player:String(focus?.track?.playerId??'')}];
+ const horizontal=nativeProfileHorizontalFov(data.firstPersonFovHorizontal??DEFAULT_HORIZONTAL_FOV_DEGREES),clock=embedded?data.clock:data.start+time*60,order=data.order??Infinity;
+ // Per-tile exposure (native-tile-exposure.js): each cell is a render window with a camera state of its own, measured by the
+ // host on the cell; until its seed is in, a tile draws with the main view's exposure. HaloPrototype.nativeTileExposure=false
+ // keeps every tile on the main view's.
+ const profile=localWorld?.scene?.lastProfile,mainExposure=profile?.exposure??null,mainAlternate=profile?.alternateExposure??null;
+ const exposureContext=window.HaloPrototype?.nativeTileExposure===false?null:localWorld?.authoredPlayback?.tileExposureContext?.()??null;
+ if(exposureContext&&!nativeTileExposure)nativeTileExposure=new NativeTileExposure();
+ // The meters' rects travel in back-buffer pixels like the views' (the embed's own stage is not the window); the host divides by its size.
+ const seekEpoch=data.pipeline?.epoch??null;
+ // The arms pass: one first-person picture for every tile player this presentation.
+ const armsOn=nativeTileArmsEnabled()&&!!nativeViewObjects?.viewInputs,armsStart=armsOn?performance.now():0,hostPosed=nativeTileArmsHostPosed();let armsBuffer=null,armsOpen=false,armsDraws=0,armsPlayers=0,armsOut=null;const armsTracks=[];
+ const uniformsOf=m=>localWorld?.authoredPlayback?.objects?.entries?.get(m)?.uniforms??null;
+ if(armsOn){nativeTileArms.stats.phases={};nativeTileArms.waiting=false;nativeTileArms.transientSkips=0;
+  armsBuffer=(window.MCCDesktop??window.HaloHost?.MCCDesktop)?.sharedBuffer?.('native-view');
+  if(armsBuffer&&armsBuffer.byteLength>=FP_REGION_OFFSET+FP_REGION_BYTES){
+   if(!nativeViewFp){nativeViewFp=new NativeViewObjects({textureSource:nativeViewTextureSource,cubeIndex:nativeViewCubeIndex});nativeViewFp.workerPoseOf=()=>null;}
+   nativeViewFp.viewInputs=nativeViewObjects.viewInputs;nativeViewFp.hostLighting=hostLightingRequested();nativeViewFp.lighting=localWorld?.authoredPlayback?.objects??null;nativeViewFp.firstPersonRoots=null;nativeViewFp.viewHiddenRoots=null;
+   const bridge=(window.MCCDesktop??window.HaloHost?.MCCDesktop)?.native;
+   if(hostPosed){armsOut={tracks:[],generations:[],camo:[],cameras:[camera],records:[],roots:[],buffer:armsBuffer,bridge};armsOpen=typeof bridge==='function';nativeTileArms.stats.mode='host-posed';}
+   else{armsOpen=nativeViewFp.openPicture(camera);nativeTileArms.stats.mode='per-tick';}
+  }else armsBuffer=null;
+ }
+ const commandLag=window.HaloPrototype?.firstPersonCommandLag===false?0:1;let slot=0;
+ // The tile players' name labels (12-03: teammates' call signs were missing in the grid): one label packet per tile player, built
+ // with the tile's own camera, for the page's per-player navpoint layer (app.js updateTileNavpoints). HaloPrototype.nativeTileNavpoints=false: none.
+ const tileNavpoints=tileNavpointBuilder&&window.HaloPrototype?.nativeTileNavpoints!==false?{}:null;
+ for(const t of layout.tiles){
+  if(!t?.rect||!(t.rect.width>0)||!(t.rect.height>0))continue;
+  const actor=actors.find(a=>a.track&&a.track.playerId===t.playerId);const sample=actor?.sample,aim=actor?.aim;
+  if(!actor||!sample?.position||!aim)continue;
+  const track=actor.track;if(tvOn)tvT=performance.now();
+  let eyeHeight=0;try{eyeHeight=firstPersonEyeHeight(track,clock);}catch{eyeHeight=0.62;}
+  const c=nativeTileCamera;c.aspect=t.rect.width/t.rect.height;
+  // The tile player's zoom (animated-beta.js tileZoom): the main view's camera rule (setup-camera-pose).
+  let fovH=horizontal;const z=t.zoom;
+  if(z?.definition){try{const zs=(z.kind==='playback'?resolvePlaybackZoom:resolveNativeZoom)({...z,baseFovRadians:horizontal});fovH=Math.min(NATIVE_CAMERA.maximumHorizontalFov,zs.cameraFovRadians??zs.targetFovRadians);}catch{fovH=horizontal;}}
+  try{c.fov=radiansToDegrees(nativeWorldProjection({horizontalFovRadians:fovH,viewport:{width:t.rect.width*dpr,height:t.rect.height*dpr}}).fovY);}catch{c.fov=camera.fov;} tv('eye-fov');
+  // The main view's camera rules: the film player command facing one tick back (first_person_camera 17D7A0), the simulated
+  // player position (nativePlayerPosition over the worker's mirror), the eye height, then the look-down shift.
+  // A dead tile player: the main view's death camera (native dead-camera command over the recorded body root, observer
+  // collision, the fall latch) instead of a first-person eye inside the corpse; the body stays visible in that cell.
+  let tileDeath=null;const deathRecord=actor.dead?data.deaths?.[track.id]:null;
+  if(deathRecord&&deathCamera)try{
+   const deathNode0=actor.rig?.bones?.[0]&&!actor.bodyFallback&&!actor.corpsePending?actor.rig.bones[0].getWorldPosition(v()).toArray():null;
+   const nativeDeath=nativeDeathCameraInputs(deathRecord);
+   // orbitStartTick as the main view passes it (12-08): without it the tile's camera started its orbit on the plain delay, and
+   // the orientation cache entry shared with the main view (track|death key) was cut back whenever the two disagreed.
+   const deathSample={death:deathRecord,track,orbitStartTick:deathOrbitStartTick(track,deathRecord,actor.corpsePlan),bodyPosition:deathNode0??sample.position,killerPosition:deathRecord?.killerPosition??null,clock,
+    ...deathObserverInputs(deathRecord,track,deathNode0??sample.position,sample.position),
+    rayFraction:(origin,delta)=>{const direction=v(...delta),length=direction.length();if(!length)return null;raycaster.set(v(...origin),direction.divideScalar(length));raycaster.near=0;raycaster.far=length;const hit=raycaster.intersectObject(mapMesh)[0];return hit?hit.distance/length:null;}};
+   tileDeath=nativeDeath.status==='native'?deathCamera.sample({...deathSample,collisionWorld:nativeDeath.world,origin:sample.position,fallLatch:nativeDeath.fallLatch}):deathCamera.sample(deathSample);
+   if(!Array.isArray(tileDeath?.position)||!Array.isArray(tileDeath?.forward))tileDeath=null;
+   // Diagnostics (slicePreview.nativeViewDiag.tileDeath): the inputs of this tile's death camera per presentation (11-23 audit: a dead tile's camera alternated between views).
+   nativeTileDeathDiag.set(String(t.playerId),{status:nativeDeath.status,node0:!!deathNode0,corpsePending:!!actor.corpsePending,bodyFallback:!!actor.bodyFallback,body:deathSample.bodyPosition?.map?.(n=>+n.toFixed(2))??null,origin:sample.position?.map?.(n=>+n.toFixed(2))??null,latch:nativeDeath.fallLatch?1:0,position:tileDeath?.position?.map(n=>+n.toFixed(2))??null,source:tileDeath?.source??null,collision:tileDeath?.collisionSource??null});
+  }catch(e){tileDeath=null;nativeTileDeathDiag.set(String(t.playerId),{error:String(e?.message||e)});} tv('death-camera');
+  const commandView=!actor.dead&&!sample.vehicleSeat&&!actor.bodyFallback,facingFrame=commandView?nativeTileTimeline(track)?.frame(clock-commandLag,order)??null:null; tv('command-facing');
+  const dir=v(...(commandView&&facingFrame?.direction?facingFrame.direction:aim)).normalize(),yaw=Math.atan2(dir.y,dir.x);
+  let own=null;if(commandView){nativeTileArmsPass=true;try{own=nativePlayerPosition(track,clock,sample.position);}catch{own=null;}finally{nativeTileArmsPass=false;}} tv('native-motion');
+  if(commandView){const m=window.slicePreview.nativePlayerMotion;nativeTileMotionLog.push({at:Math.round(performance.now()),clock,player:String(t.playerId),status:m?.trackId===track.id?m.status:'other',source:m?.source??null,blend:m?.blend??null,difference:m?.difference!=null?+m.difference.toFixed(3):null,airborne:m?.airborne??null,film:own==null,eye:+eyeHeight.toFixed(3)});if(nativeTileMotionLog.length>2048)nativeTileMotionLog.shift();} tv('motion-log');
+  setFirstPersonBodyOffset(actor,clock,own,sample.position);c.position.set(...(own??sample.position));c.position.z+=eyeHeight;c.up.set(0,0,1);
+  {const savedLookDown=firstPersonLookDownState;applyFirstPersonLookDown(actor,clock,dir,commandView&&!!actor.rig?.bones?.length&&actor.rig.root.visible,c);firstPersonLookDownState=savedLookDown;} tv('look-down');
+  c.lookAt(c.position.x+dir.x,c.position.y+dir.y,c.position.z+dir.z);
+  if(tileDeath){try{c.fov=radiansToDegrees(nativeWorldProjection({horizontalFovRadians:horizontal,viewport:{width:t.rect.width*dpr,height:t.rect.height*dpr}}).fovY);}catch{}
+   c.position.fromArray(tileDeath.position);if(tileDeath.up)c.up.fromArray(tileDeath.up);else c.up.set(0,0,1);c.lookAt(c.position.x+tileDeath.forward[0],c.position.y+tileDeath.forward[1],c.position.z+tileDeath.forward[2]);}
+  // A seated tile player: the main view's seat cameras (followingCameraState = c_following_camera through the observer at the
+  // MCC vehicle FOV; a gun-slaved mounted camera), not an eye at the seat with no weapon. Third-person seats show the player's body.
+  let tileSeatBody=false,tileCamera=tileDeath?'death':'eye';
+  if(!tileDeath&&!actor.dead&&sample.vehicleSeat)try{tileCamera='seat-eye';
+   const timeline=nativeTileTimeline(track),ff=timeline?.frame(clock-commandLag,order)??null;
+   const facing=ff?.facing&&ff.direction?{yaw:ff.facing.yaw,pitch:ff.facing.pitch,forward:ff.direction,source:'film-player-command'}
+    :{yaw:Math.atan2(dir.y,dir.x),pitch:Math.asin(Math.max(-1,Math.min(1,dir.z))),forward:dir.toArray(),source:'film-replicated-aim'};
+   const following=followingCameraState(actor,clock,facing,timeline,commandLag),mounted=sample.vehicleSeat.camera;
+   tileCamera='seat-eye:'+(following?following.status+(following.reason?' '+following.reason:''):'no following');
+   if(following?.status==='native'){tileCamera='following';
+    c.position.fromArray(following.position);c.up.fromArray(following.up);c.lookAt(c.position.x+following.forward[0],c.position.y+following.forward[1],c.position.z+following.forward[2]);
+    c.fov=radiansToDegrees(nativeWorldProjection({horizontalFovRadians:(window.HaloHost||window.parent).HaloVehicleCamera.vehicleFov(data.vehicleFovHorizontal),viewport:{width:t.rect.width*dpr,height:t.rect.height*dpr}}).fovY);
+    tileSeatBody=true;
+   }else if(mounted&&/FirstPersonCameraSlavedToGun/.test(sample.vehicleSeat.flags)){tileCamera='mounted';
+    c.position.fromArray(mounted.position);c.up.fromArray(mounted.orientation.up);
+    if(mounted.thirdPerson){
+     const anchor=v(...mounted.anchor),delta=c.position.clone().sub(anchor),distance=delta.length();
+     if(distance>.025){raycaster.set(anchor,delta.divideScalar(distance));raycaster.near=0;raycaster.far=distance;const hit=raycaster.intersectObject(mapMesh)[0];if(hit)c.position.copy(anchor).addScaledVector(delta,Math.max(.025,hit.distance-.025));}
+     tileSeatBody=true;
+    }
+    c.lookAt(c.position.x+mounted.orientation.forward[0],c.position.y+mounted.orientation.forward[1],c.position.z+mounted.orientation.forward[2]);
+   }
+  }catch(e){tileCamera='seat-error';nativeTileArms.stats.seatError=String(e?.message||e).slice(0,200);} tv('seat-camera');
+  // A tile player who carries a detached turret (12-08): the main view's support weapon camera (third person, the body stays
+  // visible). Before, the tile kept the first-person eye with no arms and no body.
+  if(!tileDeath&&!actor.dead&&!sample.vehicleSeat&&!actor.bodyFallback)try{
+   const weaponId=data.actorWeapons?.[track.id]?.id,profile=weaponId?firstPersonBundle(weaponId,track,clock,order)?.profile:null;
+   if(profile?.presentation==='carried-turret'){
+    const cameraMarker=actor.rigVariant==='spartan'?profile.supportCamera?.marker:null;
+    const carried=supportWeaponCamera(profile,own??sample.position,dir.toArray(),cameraMarker&&actor.rig&&marker(actor.rig,cameraMarker)?markerWorld(actor.rig,cameraMarker).toArray():null,(anchor,offset)=>{
+     const direction=v(...offset),length=direction.length();if(!length)return null;raycaster.set(v(...anchor),direction.divideScalar(length));raycaster.near=0;raycaster.far=length;const hit=raycaster.intersectObject(mapMesh)[0];return hit?hit.distance/length:null;});
+    if(carried){tileCamera='carried';tileSeatBody=true;
+     c.position.fromArray(carried.position);c.up.fromArray(carried.up);c.lookAt(c.position.x+carried.forward[0],c.position.y+carried.forward[1],c.position.z+carried.forward[2]);
+     c.fov=radiansToDegrees(nativeWorldProjection({horizontalFovRadians:horizontal,viewport:{width:t.rect.width*dpr,height:t.rect.height*dpr}}).fovY);}
+   }
+  }catch(e){tileCamera='carried-error';nativeTileArms.stats.carriedError=String(e?.message||e).slice(0,200);}
+  // Diagnostics (slicePreview.nativeViewDiag.tileArms.cameras): each tile's camera rule this presentation.
+  (nativeTileArms.stats.cameras??={})[String(t.playerId)]={track:track.id,camera:tileCamera,dead:!!actor.dead,seat:sample.vehicleSeat?.label??null,position:c.position.toArray().map(n=>+n.toFixed(2))}; tv('camera-diag');
+  c.updateMatrixWorld(true);c.matrixWorldInverse.copy(c.matrixWorld).invert();c.updateProjectionMatrix();
+  if(tileNavpoints){const key=String(t.playerId);let signs=tileNavpointYawSigns.get(key);if(!signs)tileNavpointYawSigns.set(key,signs=new Map());
+   try{const f=tileNavpointBuilder(actor,c,{view:'first',viewerDead:!!actor.dead,yawSigns:signs,tile:true});if(f){f.size=[t.rect.width,t.rect.height];tileNavpoints[key]=f;}}catch(e){nativeTileArms.stats.navpointError=String(e?.message||e).slice(0,200);}} tv('navpoints');
+  if(armsOpen){const orient=q().setFromEuler(new T.Euler(0,-Math.asin(dir.z),yaw,'ZYX'));try{const n=withTileArmsShield(actor,clock,()=>hostPosed?nativeTileArmsHostPose(actor,t,c,orient,slot,clock,fovH,dpr,uniformsOf,armsOut):nativeTileArmsCapture(actor,t,c,orient,slot,clock,fovH,dpr,uniformsOf));if(n>0){armsDraws+=n;armsPlayers++;armsTracks.push(track.id);}}catch(e){nativeTileArms.transientSkips++;nativeTileArms.stats.lastError=String(e?.stack||e?.message||e).slice(0,300);}} tv('arms');
+  slot++;
+  const rect=px(t.rect);let exposure=mainExposure,alternate=mainAlternate;
+  // The tile's own area screen effects (its eye, forward and first-person owner; a dead tile watches its death camera): their stops
+  // drive its exposure and their terms its composite, so a bubble shield's tint at one player's eye stays in that player's cell.
+  let tileScreen=null;if(exposureContext?.screen){try{const ef=cameraEyeForward(c);tileScreen=exposureContext.screen(ef.eye,ef.forward,tileDeath?null:track.id);}catch(e){nativeTileExposure.stats.screenError=String(e?.message||e);}}
+  const tileContext=tileScreen?{...exposureContext,inputs:{...exposureContext.inputs,additionalStops:tileScreen.additionalStops}}:exposureContext;
+  if(exposureContext){try{const ex=nativeTileExposure.update(String(t.playerId),{position:[c.position.x,c.position.y,c.position.z],clock:clockValue,seekEpoch,rect},tileContext,sequence=>nativeViewMeterResults.get(sequence),nativeViewMeterPending);if(ex.exposure!==null){exposure=ex.exposure;alternate=ex.alternateExposure;}}catch(e){nativeTileExposure.stats.error=String(e?.message||e);}} tv('exposure');
+  const entry={rect,view:Array.from(c.matrixWorldInverse.elements),projection:Array.from(c.projectionMatrix.elements),position:c.position.toArray(),main:false,player:String(t.playerId),track:track.id,hideActors:tileDeath||tileSeatBody?[]:[track.id]};
+  if(exposure!==null&&exposure!==undefined)entry.exposure=exposure;if(alternate!==null&&alternate!==undefined)entry.alternate=alternate;
+  if(tileScreen)entry.composite=tileScreen.composite;
+  // The tile's own patchy fog (local-scene.js patchyFogTilePlan: per-camera pass state, this tile camera), drawn by the host's
+  // fog pass in the tile's viewport.
+  try{const fog=localWorld?.scene?.patchyFogTilePlan?.(String(track.id),c);if(fog)entry.patchyFog=fog;}catch(e){nativeTileArms.stats.fogError=String(e?.message||e).slice(0,200);} tv('patchy-fog');
+  // The tile's own lens flares (local-scene.js lensFlareTilePlan: per-tile occlusion state, this tile's pixel size and exposure).
+  try{const flares=localWorld?.scene?.lensFlareTilePlan?.(String(track.id),c,rect[2],rect[3],exposure,alternate);if(flares)entry.lensFlares=flares;}catch(e){nativeTileArms.stats.flareError=String(e?.message||e).slice(0,200);}
+  // The tile player's damage / shield screen flash (render_screen_flashes: every native perspective, the death camera included).
+  try{const flash=nativeTileScreenFlash(track,clock,order);if(flash)entry.flash=flash;}catch(e){nativeTileFlashStats.error=String(e?.message||e).slice(0,200);} tv('flash');
+  // The live shield widgets (nativeTileShieldPacket): a living tile player's; zoomed = the CHUD state "zoomed" (hides the meter), the scope rule of hud.draw.
+  if(!actor.dead&&nativeTileShieldLive())nativeTileShield.tiles.push({player:String(t.playerId),track,clock,zoomed:Number.isInteger(z?.level)&&z.level>=0&&z.level<(z.definition?.levels??0)});
+  views.push(entry);
+ }
+ if(armsOpen&&hostPosed){
+  try{nativeTileArmsSendPose(armsOut,armsPlayers,armsDraws);}catch(e){nativeTileArms.stats.lastError='pose: '+String(e?.stack||e?.message||e).slice(0,300);}
+  const ms=performance.now()-armsStart,st=nativeTileArms.stats;st.ms=ms;st.emaMs=st.emaMs==null?ms:st.emaMs+(ms-st.emaMs)*.1;st.players=armsPlayers;st.draws=armsDraws;
+  let ready=0,pending=0;for(const p of nativeTileArms.pictures.values()){if(p.state==='ready')ready++;else if(p.state==='pending')pending++;}st.pictures.ready=ready;st.pictures.pending=pending;
+ }else if(armsOpen){
+  nativeViewFp.close();nativeViewFp.actorRoots=null;
+  // One packet a presentation, every player's rigs, into a free FP slot; none free (both in flight) costs this tick's arms (counted).
+  const busy=nativeTileArms.slotBusy;let slotIndex=busy.findIndex(b=>!b);
+  if(slotIndex<0)nativeTileArms.stats.inFlightSkips++;
+  else{const writeAt=performance.now();let d=nativeViewFp.write(armsBuffer,FP_SLOT_BYTES,FP_REGION_OFFSET+slotIndex*FP_SLOT_BYTES),whole=false;nativeTileArmsPhase('write',writeAt);
+   if(!d&&busy.every(b=>!b)){d=nativeViewFp.write(armsBuffer,FP_REGION_BYTES,FP_REGION_OFFSET);whole=!!d;}
+   if(d){d.posesAuthoritative=false;d.tracks=armsTracks;const bridge=(window.MCCDesktop??window.HaloHost?.MCCDesktop)?.native;
+    if(typeof bridge==='function'){const taken=whole?[0,1]:[slotIndex];for(const i of taken)busy[i]=true;if(whole)nativeTileArms.stats.wholeRegion++;
+     bridge('renderer-fp',d).then(r=>{nativeViewFpStatus=r;},e=>{nativeViewFpStatus={error:String(e?.message||e)};}).finally(()=>{for(const i of taken)busy[i]=false;window.slicePreview.nativeViewFpHost=nativeViewFpStatus;});nativeTileArms.stats.packets++;}
+    nativeViewFpLast={why:'sent',mode:'per-tick',draws:armsDraws,players:armsPlayers,bytes:d.bytes,cameras:d.cameras,slot:whole?'whole':slotIndex};}
+   else nativeViewFpLast={why:'write refused',mode:'per-tick',draws:armsDraws};}
+  const ms=performance.now()-armsStart,st=nativeTileArms.stats;st.ms=ms;st.emaMs=st.emaMs==null?ms:st.emaMs+(ms-st.emaMs)*.1;st.players=armsPlayers;st.draws=armsDraws;
+ }
+ if(window.slicePreview.state)window.slicePreview.state.tileNavpoints=tileNavpoints;
+ // The labelled players' head points (camera independent: the same in every tile's frame), sent with this picture's objects.
+ nativeTileAnchorPoints=null;
+ if(tileNavpoints&&window.HaloPrototype?.nativeTileNavpointFollow!==false){const seen=new Set(),flat=[];
+  for(const f of Object.values(tileNavpoints))for(const e of f.entries||[])if(Number.isInteger(e.slot)&&e.slot>=0&&!seen.has(e.slot)&&Array.isArray(e.world)&&e.world.length===3&&e.world.every(Number.isFinite)){seen.add(e.slot);flat.push(e.slot+1,e.world[0],e.world[1],e.world[2]);}
+  if(flat.length)nativeTileAnchorPoints=flat;}
+ if(tvOn){tvT=tvStart;tv('total');}
+ return views;
+}
+// The orbit camera sequence the three camera was last set from (packet orbitCamera.cameraSeq, app.js streamOrbitCamera); null when
+// the camera is not the orbit camera. It rides the frame message: the host keeps a newer streamed orbit camera over this one.
+let nativeViewOrbitSeq=null;
+// renderer-enable: the host starts loading its scene (NativeRenderer.LoadScene, a background task; the same directory again
+// returns the same load). Sent at startup (11-27, `early`), not first at the first presentation: that presentation is the
+// exposure seed's, whose meter waited ~3.3 s for the host scene to load (Guardian, 3 runs). An early request that fails (a map
+// still being prepared) is forgotten, so the presentation path asks again as before. HaloPrototype.nativeViewEarlyEnable=false
+// keeps the presentation-only request.
+// Any refused request is forgotten, not only the early one (11-27: a film whose map was still converting drew fallback frames,
+// their request got "Local scene is not ready", and the host never loaded the scene; the exposure seed then waited forever on
+// a host meter that no scene could answer -> black view). Retries are spaced 1 s apart; the host keeps the queued meter
+// requests until its scene loads.
+let nativeViewEnableRetryAt=0;
+function nativeViewEnableScene(bridge,{early=false}={}){
+ if(nativeViewScene!==null||typeof bridge!=='function'||performance.now()<nativeViewEnableRetryAt)return;
+ const hash=mapData?.sourceMapHash;
+ nativeViewScene=hash??false;window.slicePreview.nativeViewEnable={hash:hash??null,early,mapKeys:Object.keys(mapData||{}).slice(0,40),pending:!!hash,requestedAt:performance.now()};
+ if(hash)bridge('renderer-enable',{hash}).then(r=>{window.slicePreview.nativeViewEnable={hash,early,reply:r,repliedAt:performance.now()};},e=>{window.slicePreview.nativeViewEnable={hash,early,error:String(e?.message||e)};if(nativeViewScene===hash){nativeViewScene=null;nativeViewEnableRetryAt=performance.now()+1000;setTimeout(()=>{if(mapData?.sourceMapHash===hash)nativeViewEnableScene(bridge);},1000);}});
+}
+function nativeViewFrame(clockValue,{provisional=false}={}){
+ // The main view's mode, not whatever the last draw left: a provisional (exposure seed) frame fires between draws, and one sent
+ // after a tile draw (nativeViewOnly false) went without the grid's views, the host drawing one full-window view under the grid
+ // frames for 200-300 ms on every player switch (11-24).
+ if(!tileDraw){nativeViewOnly=nativeOnlyMode();viewEffects.host=nativeViewOnly&&window.HaloPrototype?.viewEffects!==false;}
+ const bridge=(window.MCCDesktop??window.HaloHost?.MCCDesktop)?.native;if(typeof bridge!=='function')return;
+ nativeViewEnableScene(bridge);
+ // One frame message in flight at a time; a draw that arrives meanwhile is kept as the latest and sent when the reply lands,
+ // so the host always ends on the last presented camera and frame state (a dropped last draw would leave it a frame behind).
+ const {post,grading}=nativeViewPost();
+ // The tile views first: their meter requests (per-tile exposure) ride in this message. The grid closing releases the host's
+ // tile pictures (FP stores, pinned FP and HUD frames) and the tile exposure states; the FP recorder starts over next time.
+ // The object packet first: its pose records read the rigs as the presented draw left them. The tile arms pass below re-poses the
+ // shared first-person rigs (bundle.fp / fpGun) for each tile player, and a packet written after it carried the last tile's pose and
+ // placement for the main view's weapon (run 85: poseSelfCheck 11 m while the grid was open; the weapon flickering between players).
+ // The packet's lighting clock is this presentation's (nativeViewLast is still the previous one here: a paused seek left the
+ // host lighting the tick before the seek, 11-29 shadow history).
+ nativeViewPacketClock=clockValue;
+ let objectsDescriptor=null;if(!provisional)try{objectsDescriptor=nativeViewObjectsFrame(bridge)??null;}catch(error){window.slicePreview.nativeViewObjectsHost={error:String(error?.message||error)};}
+ const views=nativeTileViewList(clockValue),tilesActive=!!(views&&views.length>1);
+ // A lone presentation without tile views (a frame composed without the grid layout, an exposure seed between draws) is not the
+ // grid closing: releasing on it dropped every tile picture, and the weapons came back one capture round trip at a time with no
+ // stale picture to pose (11-25 "flickers all the other players' weapons"). The tiles are released only after
+ // NATIVE_TILES_RELEASE_MS without views; the host draws no tile views meanwhile, and a grid that comes back keeps its pictures.
+ if(tilesActive)nativeTilesInactiveSince=null;
+ else if(nativeTilesActive){const now=performance.now();nativeTilesInactiveSince??=now;if(now-nativeTilesInactiveSince<NATIVE_TILES_RELEASE_MS)nativeTileArms.stats.releaseHeld=(nativeTileArms.stats.releaseHeld||0)+1;else{nativeTilesInactiveSince=null;nativeTilesActive=false;
+ nativeTileExposure?.clear();nativeViewFp=null;nativeViewFpCleared.clear();nativeTileArms.pictures.clear();nativeTileArms.stalePictures.clear();nativeTileArms.pictureBusy=false;nativeTileArms.poseBusy.fill(false);try{bridge('renderer-fp',{release:true}).then(r=>{nativeViewFpStatus=r;},()=>{});}catch{}}}
+ if(tilesActive)nativeTilesActive=true;
+ const message={view:Array.from(camera.matrixWorldInverse.elements),projection:Array.from(camera.projectionMatrix.elements),position:camera.position.toArray(),clock:clockValue,exposure:localWorld?.scene?.exposure??localWorld?.exposure??1,post,grading,meters:nativeViewMeterPending,nativeOnly:nativeViewOnly,provisional,cameraSeq:tileDraw?null:nativeViewOrbitSeq};nativeViewMeterPending=[];
+ if(views){message.views=views;if(data?.multiViewNative?.layout!=null)message.viewsLayout=data.multiViewNative.layout;if(nativeTileAnchorPoints)message.anchorPoints=nativeTileAnchorPoints;}
+ // Diagnostics (slicePreview.nativeViewNoViews): presentations sent without tile views while the grid's layout was set (the host then draws one full-window view).
+ if(!views&&data?.multiViewNative){const log=window.slicePreview.nativeViewNoViews??=[];log.push({at:Math.round(performance.now()),clock:clockValue,provisional,nativeOnly:nativeViewOnly,tileDraw,main:!!data.multiViewNative.main,tiles:data.multiViewNative.tiles?.length??null});if(log.length>32)log.shift();}
+ window.slicePreview.nativeViewLast=message;
+ window.slicePreview.nativeViewDiag={clock:clockValue,present:nativeViewPresentStats,shape:nativeViewShape,fpWhy:fpVisibilityWhy,fp:nativeViewFpLast,fpHost:nativeViewFpStatus,bodies:nativeViewBodyDiag,tileExposure:nativeTileExposure?.snapshot()??null,tileHud:nativeViewTileHudStatus,tileArms:nativeTileArms.stats,tileShield:nativeTileShield.stats,tileDeath:nativeTileDeathDiag.size?Object.fromEntries(nativeTileDeathDiag):null,views:message.views?.length??0,profileExposure:post?.exposure??null,sceneExposure:message.exposure,reflections:localWorld?.scene?.reflectionStatus??null,simpleLights:localWorld?.scene?.simpleLights?.count??0,dynamicLights:{inputs:nativeViewDynamicInputs,status:localWorld?.authoredPlayback?.status?.dynamicLights??null,queries:!!localWorld?.authoredPlayback?.objects?.queries,objects:!!localWorld?.authoredPlayback?.objects,list:localWorld?.scene?.simpleLights?.status??null},hostShadows:localWorld?.authoredPlayback?.objects?.status?.hostShadows??null,shadowStats:nativeViewObjects?.stats?.shadowInputs??null,drawSequence,sent:(window.slicePreview.nativeViewDiag?.sent||0)};
+ // The object packet went every presented draw above (its own in-flight gate), before the camera message's coalescing below.
+ const combined=nativeViewPresentCombined();message.slot=-1;if(combined&&nativeViewPresentSlot>=0){message.objects=objectsDescriptor;message.hud=provisional?null:nativeViewHudDescriptor;message.slot=nativeViewPresentSlot;if(objectsDescriptor)nativeViewObjectsClock=clockValue;}nativeViewHudDescriptor=null;nativeViewPresentSlot=-1;
+ if(message.slot>=0&&!provisional&&views&&views.length>1&&nativeTileShieldLive()){const d=nativeTileShieldPacket(message.slot);if(d)message.tileShield=d;}
+ // A coalesced message keeps every meter request of the one it replaces (a dropped request left the browser waiting forever).
+ // Whole pictures (11-30 "vehicles jitter back and forth" in the grid): with every slot in flight this presentation has no object
+ // packet, and its cameras alone would reach the host over the objects of an earlier tick. A camera placed from a moving object
+ // (a tile or main view riding a vehicle: seat, following and mounted cameras) then ran a tick or more ahead of that object until
+ // the next packet landed, and fell back in step with it: the vehicle shook along its path. Such a presentation is held, not
+ // sent in part: the next draw presents whole once a slot is free (stopped transport: one more application, as for the flares).
+ // Cameras of the tick the host already holds (orbit drag while paused, exposure seeds) still go alone.
+ // HaloPrototype.nativeViewWholePictures=false sends the camera-only message as before.
+ if(nativeViewInFlight>=nativeViewSlotLimit()&&combined&&!provisional&&!message.objects&&nativeViewObjectsClock!==null&&clockValue!==nativeViewObjectsClock&&window.HaloPrototype?.nativeViewWholePictures!==false){
+  nativeViewMeterPending=[...message.meters,...nativeViewMeterPending];nativeViewOwed=true;nativeViewPresentStats.held=(nativeViewPresentStats.held||0)+1;return;}
+ if(nativeViewInFlight>=nativeViewSlotLimit()){if(nativeViewPending?.meters?.length)message.meters=[...nativeViewPending.meters,...message.meters];nativeViewPending=message;return;}
+ const send=m=>{nativeViewInFlight++;if(m.objects)nativeViewOwed=false;if(m.slot>=0)nativeViewSlotBusy[m.slot]=true;window.slicePreview.nativeViewDiag.sent++;const sentAt=performance.now();bridge(combined?'renderer-present':'renderer-frame',m).then(r=>{const ms=performance.now()-sentAt,ps=nativeViewPresentStats;ps.last=+ms.toFixed(2);ps.max=Math.max(ps.max,ms);ps.sum+=ms;ps.count++;const reply=combined?r?.frame:r;let flaresChanged=false;if(reply?.lensFlares)flaresChanged=localWorld?.scene?.lensFlares?.hostOcclusion?.(reply.lensFlares)===true;if(reply?.tileLensFlares)flaresChanged=localWorld?.scene?.lensFlareTileResults?.(reply.tileLensFlares)===true||flaresChanged;if(flaresChanged)nativeViewRepresentForFlares();nativeViewStatus=reply;nativeViewTakeMeterResults(reply);if(combined){if(m.objects)nativeViewObjectsReply(r?.objects);if(m.hud)nativeViewHudReply(r?.hud);nativeViewHudForget(r?.tileShield);}for(const g of m.grading)nativeViewGradingKeys[g.slot]=g.key;},e=>{nativeViewStatus={error:String(e?.message||e)};if(combined){if(m.objects)nativeViewObjectsReply(nativeViewStatus);if(m.hud)nativeViewHudReply(nativeViewStatus);}}).finally(()=>{nativeViewInFlight--;if(m.slot>=0)nativeViewSlotBusy[m.slot]=false;window.slicePreview.nativeView=nativeViewStatus;if(nativeViewPending&&nativeViewInFlight<nativeViewSlotLimit()){const next=nativeViewPending;nativeViewPending=null;send(next);}else if(nativeViewOwed&&nativeViewInFlight<nativeViewSlotLimit())nativeViewRepresentForFlares();});};
+ send(message);
+ window.slicePreview.nativeView=nativeViewStatus;
+}const tileDrawRecords=[],tileGateKeys={scene:null,keys:new Set()};
+// Stage 4 item 1 (docs/threading-plan.md): any draw of the tick already presented (a tile, or the main view after a camera-only change) reuses the presented
+// draw's posed world and view-independent effect updates (tileReuse); presentedTick identifies
+// that draw (worldTick, slice/world-tick.js, decides from the packet's world-side inputs and the async invalidations), sharedUpdates keeps the results the per-view part reads. HaloPrototype.tickReuse=false draws every view in full; HaloPrototype.tileReuse=false
+// draws every tile in full.
+let tileReuse=false,presentedTick=null,sharedUpdates=null;const worldTick=new WorldTickState();let worldTickScene=null;function worldTickContext(strict){return {scene:localWorld?.scene??null,detailed:data?.playerModels!==false,strict,inspection:$('clip').value!=='recorded',environment:{ready:replayOverlays?.environment?.ready===true,models:replayOverlays?.environment?.models?.ready===true,collisionRevision:replayOverlays?.environment?.models?.collisionRevision??null,rangeKey:mapMesh?.userData?.environmentRangeKey??null}};}
+// Rotation tiles (drawTile) are drawn into the visible canvas after the presented view, and the page's
+// main frame sits uncopied over the selected tile. So the presented picture is copied to a texture before
+// the first tile of a presentation and blitted back once the tile's picture was copied (animated-beta.js
+// calls restorePresentedView once after the tiles it drew, 11-20): the compositor never shows another player's view in the
+// selected tile. The 2D HUD canvas (drawn only without the CHUD pass) is part of the
+// tile copy, so it is saved and restored too; the side layers a tile copy never includes (damage blobs,
+// screen flash, scoreboard, nameplate) are left untouched by a tile draw (hud.sideLayers, tileDraw).
+const presentedSurface={sequence:-1,presented:-1,texture:null,framebuffer:null,width:0,height:0,hud:null,hudHidden:true};
+function snapshotPresentedSurface(){
+ const s=presentedSurface;if(s.sequence===s.presented)return;
+ s.sequence=s.presented;s.hud=null;s.hudHidden=hud.canvas.hidden;
+ const gl=renderer.getContext?.();
+ if(!(typeof WebGL2RenderingContext!=='undefined'&&gl instanceof WebGL2RenderingContext)||gl.isContextLost()){s.width=0;s.height=0;return;}
+ try{
+  const w=gl.drawingBufferWidth,h=gl.drawingBufferHeight;
+  s.texture??=gl.createTexture();s.framebuffer??=gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,s.texture);
+  if(s.width!==w||s.height!==h){
+   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+   gl.copyTexImage2D(gl.TEXTURE_2D,0,gl.RGBA,0,0,w,h,0);
+   gl.bindFramebuffer(gl.FRAMEBUFFER,s.framebuffer);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,s.texture,0);gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+   s.width=w;s.height=h;
+  }else gl.copyTexSubImage2D(gl.TEXTURE_2D,0,0,0,0,0,w,h);
+  gl.bindTexture(gl.TEXTURE_2D,null);
+ }catch{s.width=0;s.height=0;}
+ finally{renderer.resetState();}
+ if(!hud.canvas.hidden&&hud.canvas.width>0&&hud.canvas.height>0){try{const c=new OffscreenCanvas(hud.canvas.width,hud.canvas.height);c.getContext('2d').drawImage(hud.canvas,0,0);s.hud=c;}catch{s.hud=null;}}
+}
+function restorePresentedSurface(){
+ const s=presentedSurface,gl=renderer.getContext?.();
+ if(s.width>0&&typeof WebGL2RenderingContext!=='undefined'&&gl instanceof WebGL2RenderingContext&&!gl.isContextLost()&&gl.drawingBufferWidth===s.width&&gl.drawingBufferHeight===s.height){
+  try{
+   gl.disable(gl.SCISSOR_TEST);gl.colorMask(true,true,true,true);
+   gl.bindFramebuffer(gl.READ_FRAMEBUFFER,s.framebuffer);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,null);
+   gl.blitFramebuffer(0,0,s.width,s.height,0,0,s.width,s.height,gl.COLOR_BUFFER_BIT,gl.NEAREST);
+   gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  }catch{/* the next presentation redraws the canvas */}
+  finally{renderer.resetState();}
+ }
+ if(s.hud&&hud.canvas.width===s.hud.width&&hud.canvas.height===s.hud.height){const x=hud.canvas.getContext('2d');x.save();x.setTransform(1,0,0,1,0,0);x.globalAlpha=1;x.globalCompositeOperation='copy';x.drawImage(s.hud,0,0);x.restore();}
+ hud.canvas.hidden=s.hudHidden;
+}
 let deathCamera=null,deathCameraState=null,deathCameraWorld=null;
-let bipedCamera=null,crouchTimelines=new Map(),crouchReplay=null,firstPersonEyeState=null,firstPersonLookDownState=null;
+let bipedCamera=null,firstPersonEyeState=null,firstPersonLookDownState=null;
 // Native dead-camera inputs (default on; HaloPrototype.nativeDeathCamera=false keeps the legacy
 // render-mesh ray): observer collision against the map collision surfaces the impact scene loaded,
 // and the fall latch. A latch on the death tick freezes at the observer camera of the previous
 // update, the first-person eye (recorded origin + native eye height) one tick before death.
 // Fault-isolated: any failure returns the reason and the caller keeps the legacy camera.
+// The observer's collision world: the map collision (structure + instanced geometry, collision-surfaces.bin) plus the placed
+// environment objects' render triangles (crates, scenery, machines: the native observer line tests take objects 0x2985 too;
+// native-observer-collision.js header). The viewer has no object collision models, so the render meshes stand in, one-sided,
+// in world space. Rebuilt when the map collision or the environment's collision revision changes (an object moved or went).
+// 11-23 audit B1: without them the dead camera near a crate alternated between a grazing structure hit and a miss each tick.
+const OBSERVER_OBJECT_SOURCE=255;// the collision arrays are Uint8: a source value no map triangle uses
+// 11-24: the map hierarchy is built once per map collision and each object model's once per geometry (in model space); a moved,
+// added or removed object only rebuilds the instance list (native-observer-collision.js createLayeredObserverWorld). The merged
+// world was rebuilt on every collisionRevision, i.e. whenever any placed object moved: per presentation in the multi-view grid.
+const observerGeometryWorlds=new WeakMap();
+function observerGeometryWorld(geometry){
+ let world=observerGeometryWorlds.get(geometry);if(world!==undefined)return world;
+ const pos=geometry.attributes.position,idx=geometry.index.array,count=Math.floor(idx.length/3);world=null;
+ if(count>0&&pos.count>0){
+  const positions=new Float32Array(pos.count*3);for(let i=0;i<pos.count;i++){positions[i*3]=pos.getX(i);positions[i*3+1]=pos.getY(i);positions[i*3+2]=pos.getZ(i);}
+  const indices=new Uint32Array(count*3);for(let i=0;i<count*3;i++)indices[i]=idx[i];
+  world=createObserverCollisionWorld({positions,indices,flags:new Uint8Array(count),sources:new Uint8Array(count).fill(OBSERVER_OBJECT_SOURCE)});
+ }
+ observerGeometryWorlds.set(geometry,world);return world;
+}
+function observerObjectInstances(models){
+ const out=[];if(!models?.ready||!models.group)return out;
+ models.group.updateMatrixWorld(true);const corner=new T.Vector3(),inverse=new T.Matrix4();
+ models.group.traverseVisible(mesh=>{
+  if(!mesh.isMesh||mesh.userData.editorMarker||!mesh.geometry?.index||!mesh.geometry.attributes?.position)return;
+  const world=observerGeometryWorld(mesh.geometry);if(!world)return;
+  const lb=world.localBounds,box=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
+  for(let i=0;i<8;i++){corner.set(lb[i&1?3:0],lb[i&2?4:1],lb[i&4?5:2]).applyMatrix4(mesh.matrixWorld);for(let a=0;a<3;a++){const x=corner.getComponent(a);if(x<box[a])box[a]=x;if(x>box[a+3])box[a+3]=x;}}
+  // A little slack: the merged world held float32 world-space vertices.
+  const pad=1e-3;for(let a=0;a<3;a++){box[a]-=pad;box[a+3]+=pad;}
+  out.push({world,inverse:Float64Array.from(inverse.copy(mesh.matrixWorld).invert().elements),box});
+ });
+ return out;
+}
+function ensureObserverWorld(collision){
+ const models=replayOverlays?.environment?.models,revision=models?.ready?(models.collisionRevision??0):-1;
+ if(deathCameraWorld?.collision===collision&&deathCameraWorld.revision===revision)return deathCameraWorld.world;
+ const start=performance.now(),base=deathCameraWorld?.collision===collision?deathCameraWorld.base:createObserverCollisionWorld(collision);
+ const instances=observerObjectInstances(models),world=instances.length?createLayeredObserverWorld(base,instances,OBSERVER_OBJECT_SOURCE):base;
+ deathCameraWorld={collision,revision,base,world,objectTriangles:world.triangleCount-base.triangleCount,builds:(deathCameraWorld?.builds??0)+1};deathCameraWorld.buildMs=performance.now()-start;
+ return deathCameraWorld.world;
+}
+// Inputs of the dead camera's observer orientation (death-camera.js): the first-person camera forward of the last two
+// living ticks (the observer starts from the last one; its last rotation carries into the dead camera as angular
+// velocity) and, for ticks of this
+// death that were never drawn (seek into a death, skipped ticks), the body and killer positions of that tick from the
+// film tracks. The body of a past tick is its recorded root plus the present pelvis offset.
+// The first-person camera of clock c is the film player command facing of c - 1 (first_person_camera 17D7A0, as the
+// living view below); without a command timeline the replicated aim stands in.
+const deathPreviousFacings=new Map();
+function deathObserverInputs(death,bodyTrack,bodyPosition,rootPosition){
+ // Opt-out HaloPrototype.deathCameraOrientation=false: the camera takes the command direction at once (before 12-02).
+ if(window.HaloPrototype?.deathCameraOrientation===false)return {orientationChannel:false};
+ if(!death?.key||!death.track)return {history:null,previousFacing:null,facing:null};
+ const playback=(window.HaloHost||window.parent).HaloPlayback,options={interpolate:true,staleAfter:Infinity};
+ const id=death.track.id+'|'+death.key[0]+'|'+death.key[1];let facings=deathPreviousFacings.get(id);
+ if(facings===undefined){
+  facings={facing:null,previousFacing:null};
+  try{
+   const lag=window.HaloPrototype?.firstPersonCommandLag===false?0:1,timeline=nativeTileTimeline(death.track);
+   const last=timeline?.frame(death.key[0]-1-lag,Infinity)?.direction,before=timeline?.frame(death.key[0]-2-lag,Infinity)?.direction;
+   if(last&&before)facings={facing:[...last],previousFacing:[...before],source:'film-player-command'};
+   else facings={facing:null,previousFacing:playback.sampleTrack(death.track,death.key[0]-1,options)?.aim?.direction??null,source:'film-replicated-aim'};
+  }catch{}
+  if(deathPreviousFacings.size>=64)deathPreviousFacings.delete(deathPreviousFacings.keys().next().value);
+  deathPreviousFacings.set(id,facings);
+ }
+ const offset=bodyPosition&&rootPosition?[bodyPosition[0]-rootPosition[0],bodyPosition[1]-rootPosition[1],bodyPosition[2]-rootPosition[2]]:[0,0,0];
+ let killerTracks=null;
+ const history=i=>{
+  try{
+   const tick=death.key[0]+i,root=playback.sampleTrack(bodyTrack,tick,options)?.position;if(!root)return null;
+   let killerPosition=null;
+   if(death.killer?.lifetime!=null){
+    killerTracks??=((window.HaloHost||window.parent).HALO_REPLAY?.tracks??[]).filter(t=>t.lifetime===death.killer.lifetime);
+    for(const t of killerTracks){const k=playback.sampleTrack(t,tick,options);if(k?.position){killerPosition=k.position;break;}}
+    killerPosition??=death.killerPosition??null;
+   }
+   return {bodyPosition:[root[0]+offset[0],root[1]+offset[1],root[2]+offset[2]],killerPosition};
+  }catch{return null;}
+ };
+ return {history,previousFacing:facings.previousFacing,facing:facings.facing};
+}
 function nativeDeathCameraInputs(death){
  if(window.HaloPrototype?.nativeDeathCamera===false)return {status:'disabled'};
  try{
   const collision=nativeImpactScene?.mapCollision?.collision;
   if(!collision)return {status:'unavailable',reason:nativeImpactScene?.mapCollisionError??'map collision not loaded'};
-  if(deathCameraWorld?.collision!==collision){const start=performance.now();deathCameraWorld={collision,world:createObserverCollisionWorld(collision)};deathCameraWorld.buildMs=performance.now()-start;}
+  ensureObserverWorld(collision);
   // replay.map.deadCamera: the placed map's matg DistanceDamage (decoder-worker readDeadCameraGlobals).
-  const replay=window.parent.HALO_REPLAY,fall=replay&&death?.track?nativeDeathFall(replay,death.track,death.key,replay.map?.deadCamera):{source:'unresolved',latch:null,reason:'no death record'};
+  const replay=(window.HaloHost||window.parent).HALO_REPLAY,fall=replay&&death?.track?nativeDeathFall(replay,death.track,death.key,replay.map?.deadCamera):{source:'unresolved',latch:null,reason:'no death record'};
   let fallLatch=null;
   if(fall.latch==='death'){
    if(!bipedCamera?.supported)return {status:'error',reason:'fall latch needs the native biped camera: '+(bipedCamera?.reason??'not loaded'),fall};
-   const tick=death.key[0]-1,s=window.parent.HaloPlayback.sampleTrack(death.track,tick,{interpolate:true,staleAfter:Infinity});
+   const tick=death.key[0]-1,s=(window.HaloHost||window.parent).HaloPlayback.sampleTrack(death.track,tick,{interpolate:true,staleAfter:Infinity});
    if(!s?.position)return {status:'error',reason:'no living sample before the fall death',fall};
    fallLatch={position:[s.position[0],s.position[1],s.position[2]+eyeHeight(bipedCamera,crouchAt(crouchTimelineFor(death.track),tick))],tick};
   }
-  return {status:'native',world:deathCameraWorld.world,fallLatch,fall,worldBuildMs:deathCameraWorld.buildMs,triangles:deathCameraWorld.world.triangleCount};
+  return {status:'native',world:deathCameraWorld.world,fallLatch,fall,worldBuildMs:deathCameraWorld.buildMs,triangles:deathCameraWorld.world.triangleCount,objectTriangles:deathCameraWorld.objectTriangles};
  }catch(error){console.error('Native death camera unavailable',error);return {status:'error',reason:error.message};}
 }
 // Observer collision world over the impact scene's map collision, built on first use; shared by the
 // death camera, the following camera and the vehicle suspension rays.
 function observerWorld(){
  const collision=nativeImpactScene?.mapCollision?.collision;if(!collision)return null;
- if(deathCameraWorld?.collision!==collision){const start=performance.now();deathCameraWorld={collision,world:createObserverCollisionWorld(collision)};deathCameraWorld.buildMs=performance.now()-start;}
- return deathCameraWorld.world;
+ return ensureObserverWorld(collision);
 }
 // Native vehicle suspension (vehicle-motion.js) casts its tire rays from the parent's vehicle timeline
 // through this provider: collision_test_line and collision_test_point over the map collision.
-if(embedded)window.parent.HaloVehicleMotionCollision={available:()=>!!nativeImpactScene?.mapCollision?.collision,
+if(embedded)(window.HaloHost||window.parent).HaloVehicleMotionCollision={available:()=>!!nativeImpactScene?.mapCollision?.collision,
  lineTest:(from,to)=>{const world=observerWorld();return world?observerLineTest(world,from,to):null;},
  pointInSolid:(point,toward)=>{const world=observerWorld();return world?observerPointInSolid(world,point,toward):false;}};
 // Native third-person camera of a seated focus unit (vehicle-camera.js; HaloPrototype.nativeVehicleCamera=false
@@ -206,7 +1260,7 @@ if(embedded)window.parent.HaloVehicleMotionCollision={available:()=>!!nativeImpa
 // c_following_camera starts it at zero), then blended toward the next tick at a fractional clock.
 const followingAcceleration=new Map();
 function followingCameraState(focus,clock,facing,inputTimeline,commandLag){
- const seat=focus.sample.vehicleSeat,following=seat?.following,api=window.parent.HaloVehicleCamera;
+ const seat=focus.sample.vehicleSeat,following=seat?.following,api=(window.HaloHost||window.parent).HaloVehicleCamera;
  if(window.HaloPrototype?.nativeVehicleCamera===false||!following?.thirdPerson||!api)return null;
  if(!following.points||!following.focus)return {status:'unavailable',reason:!following.points?'camera track unavailable':'camera focus unavailable ('+following.focusSource+')'};
  const acceleration=following.camera.acceleration?.[0]??null,start=seat.runKey?.[0];
@@ -215,7 +1269,7 @@ function followingCameraState(focus,clock,facing,inputTimeline,commandLag){
   const key=[focus.track.id,start,seat.vehicleDatum,seat.index,commandLag].join(':');
   let replay=followingAcceleration.get(key);
   if(!replay){replay={states:[]};followingAcceleration.set(key,replay);if(followingAcceleration.size>32)followingAcceleration.delete(followingAcceleration.keys().next().value);}
-  const tick=Math.floor(clock),fraction=clock-tick,timeline=window.parent.HaloVisibleVehicleTimeline,dt=1/(window.parent.HALO_REPLAY?.rate?.value||60);
+  const tick=Math.floor(clock),fraction=clock-tick,timeline=(window.HaloHost||window.parent).HaloVisibleVehicleTimeline,dt=1/((window.HaloHost||window.parent).HALO_REPLAY?.rate?.value||60);
   while(start+replay.states.length<=tick+1){
    const k=start+replay.states.length,command=inputTimeline?.frame(k-commandLag,Infinity),forward=command?.direction??facing.forward;
    const velocity=timeline?.followingVelocity?.(following.velocityDatum,[k,Infinity])??[0,0,0];
@@ -238,22 +1292,15 @@ function followingCameraState(focus,clock,facing,inputTimeline,commandLag){
   unmodelled:'mode-change blends (enter/exit vehicle transition times), networked 0.05 s smoothing, object collision, prefer-tight track',nativeVerified:false};
 }
 // Native biped eye above the recorded origin; see first-person-eye.mjs.
-function crouchTimelineFor(track){
- const replay=window.parent.HALO_REPLAY;
- if(crouchReplay!==replay){crouchTimelines.clear();crouchReplay=replay;}
- let timeline=crouchTimelines.get(track.id);
- if(!timeline){timeline=crouchTimeline(replay.playerInputFrames,track,bipedCamera,replay.rate.value);crouchTimelines.set(track.id,timeline);}
- return timeline;
-}
 // Fire-tick inputs of a shot's native firing ray (native-projectile-origin.js): the recorded
 // position and unit aim at the shot's key (a replicated weapon_fire reads the aim replicated
 // before it), the native eye above it, the hands (0x180358640) and the body rig's unit tag.
-const shooterTrack=shot=>window.parent.HALO_REPLAY?.tracks.find(t=>shot.trackId!=null?t.id===shot.trackId:t.lifetime===shot.lifetime&&t.start[0]<=shot.clock&&(!t.end||shot.clock<t.end[0]));
+const shooterTrack=shot=>(window.HaloHost||window.parent).HALO_REPLAY?.tracks.find(t=>shot.trackId!=null?t.id===shot.trackId:t.lifetime===shot.lifetime&&t.start[0]<=shot.clock&&(!t.end||shot.clock<t.end[0]));
 function shotFireInputs(shot){
  const unresolved=reason=>({status:'unresolved',reason});
  const track=shooterTrack(shot);if(!track)return unresolved('shooter track missing');
  if(!bipedCamera?.supported)return unresolved('native biped camera unavailable');
- const s=window.parent.HaloPlayback.sampleTrack(track,shot.clock,{order:shot.order??Infinity,interpolate:true,interpolateAim:true,staleAfter:Infinity});
+ const s=(window.HaloHost||window.parent).HaloPlayback.sampleTrack(track,shot.clock,{order:shot.order??Infinity,interpolate:true,interpolateAim:true,staleAfter:Infinity});
  if(!s?.position||!s.aim?.direction||s.status==='saturated coordinate')return unresolved('no recorded position/aim at the fire tick');
  let row=null;for(const r of track.inventory||[]){if(r.key[0]>shot.clock)break;row=r;}
  const dualWielding=Number.isInteger(row?.primary)&&row.primary>=0&&Number.isInteger(row?.secondary)&&row.secondary>=0;
@@ -290,7 +1337,7 @@ function presentedBarrelDepth(shot){
 // 0x1800910D0..913D2). Barrel fire aims that projectile at it (0x1803695E7).
 let shotHitEvents=null,shotHitEventSource=null;
 function recordedShotHitPoint(shot){
- const replay=window.parent.HALO_REPLAY;if(shot.sourceBit==null||!replay||!bipedCollision?.characters)return null;
+ const replay=(window.HaloHost||window.parent).HALO_REPLAY;if(shot.sourceBit==null||!replay||!bipedCollision?.characters)return null;
  if(shotHitEventSource!==replay){shotHitEventSource=replay;shotHitEvents=new Map(replay.events.filter(e=>e.type===14).map(e=>[e.sourceBit,e]));}
  const event=shotHitEvents.get(shot.sourceBit),hit=event&&shotHitRecords(event).find(h=>h.projectileIndex===0&&h.localPosition&&h.referenceKind===1);if(!hit)return null;
  const before=(a,b)=>a[0]<b[0]||a[0]===b[0]&&a[1]<=b[1];
@@ -300,213 +1347,63 @@ function recordedShotHitPoint(shot){
  target.rig.root.updateMatrixWorld(true);
  return {point:shotHitWorldPoint(hit,bone.matrixWorld.elements),poseClock:data.clock,targetTrackId:target.track.id};
 }
-// Third-person stance (native-body-mode.js); null when the library has no crouch graph (Elites).
-function bodyStance(track,clock,library){
- if(!bipedCamera?.supported||!library.nativeCrouch||!Number.isInteger(track.slot))return null;
- return nativeBodyStance({flagState:crouchFlagState(crouchTimelineFor(track),clock),rate:window.parent.HALO_REPLAY.rate.value,lifetime:track.lifetime,hasCrouch:library.hasNativeCrouch(library.profile.id)});
-}
-function withBodyStance(frame,track,clock,library){const stance=bodyStance(track,clock,library);if(stance)(frame.nativeBodyStance??={})[track.id]=stance;else if(frame.nativeBodyStance)delete frame.nativeBodyStance[track.id];
- if(window.HaloPrototype?.nativeLocomotion!==false)frame.nativeLocomotion=nativeLocomotion;else delete frame.nativeLocomotion;
- if(embedded&&window.parent.HaloBodyAnimationSource&&clock<(track.end?.[0]??Infinity)&&(frame.order??Infinity)===Infinity)frame.nativeBodyHistory=bodyPoseHistory;else delete frame.nativeBodyHistory;return frame;}
-// Native base locomotion per life and clip set (native-locomotion.js; default on, opt out with
-// HaloPrototype.nativeLocomotion=false). Per tick: the film command's move direction
-// (nativeActionDirection), the stance (bodyStance), the gated playback airborne probe (no grounded
-// locomotion while airborne) and the replicated velocity in the body's frame.
-// Body facing (native-facing.js; opt out with HaloPrototype.nativeFacing=false): the body holds its
-// facing while standing and turns in place past the stationary threshold, and eases toward the aim
-// while moving or airborne; its turns become the action's direction. A clip set without decoded
-// turns (dual wield, carry) faces the recorded aim, as before.
-const locomotionTimelines=new Map(),facingTimelines=new Map();let locomotionReplay=null,locomotionCamera=null,locomotionSource=null;
-let playerGroundingIndex=null,groundingReplay=null,groundingSource=null,groundingWorld=null,groundingIndex=null,groundingSampleKey=null;
-const groundingTimelines=new Map();
-function livingCollision(){
- const source=nativeImpactScene?.mapCollision?.collision??null;
- if(source!==groundingSource){
-  if(groundingWorld&&groundingWorld!==mapCollision)groundingWorld.mesh.geometry.dispose();
-  groundingSource=source;groundingWorld=source?playerCollisionWorld(source):mapCollision;
-  groundingTimelines.clear();locomotionTimelines.clear();facingTimelines.clear();bodyPoseHistories.clear();
- }
- return groundingWorld??mapCollision;
-}
-function bodyAirborne(track,clock){
- const replay=window.parent.HALO_REPLAY,collision=livingCollision(),sampling={...data.samplingOptions,interpolateAim:false,order:Infinity,rate:replay?.rate?.value??60};
- const sampleKey=[sampling.interpolate??true,sampling.maxGap??.25,sampling.maxJump??4,sampling.maxSpeed??60,sampling.rate].join('|');
- if(groundingReplay!==replay||groundingIndex!==playerGroundingIndex||groundingSampleKey!==sampleKey){
-  groundingReplay=replay;groundingIndex=playerGroundingIndex;groundingSampleKey=sampleKey;
-  groundingTimelines.clear();locomotionTimelines.clear();facingTimelines.clear();bodyPoseHistories.clear();
- }
- if(!track||!Number.isInteger(track.start?.[0]))return null;
- let timeline=groundingTimelines.get(track);
- if(!timeline){timeline=new PlaybackGroundingTimeline(track.start[0],tick=>{
-   const sample=window.parent.HaloPlayback.sampleTrack(track,tick,sampling);if(!sample?.position)return null;
-   return {position:sample.position,velocity:recordedMotion(track,tick).velocity,profile:playerGroundingProfile(playerGroundingIndex,mapData.sourceMapHash,recordedAppearance(track,tick)?.model===1)};
-  },collision,{rate:sampling.rate});groundingTimelines.set(track,timeline);}
- // Death-entry poses take the last living motor decision, not a second probe
- // of the post-lifetime position with a zeroed recordedMotion result.
- return timeline.at(Math.min(clock,(track.end?.[0]??Infinity)-1));
-}
-const rowAt=(rows,tick)=>{let lo=0,hi=rows?.length??0;while(lo<hi){const m=(lo+hi)>>>1;if(rows[m][0]<=tick)lo=m+1;else hi=m;}return lo?rows[lo-1]:null;};
-const nativeLocomotion={
- replay(){
-  livingCollision();
-  const replay=window.parent.HALO_REPLAY;if(!replay||!Array.isArray(replay.playerInputFrames))return null;
-  // Stance input changes once the biped camera resolves; cached states would keep the old stance.
-  const source=window.parent.HaloBodyAnimationSource;
-  if(locomotionReplay!==replay||locomotionCamera!==bipedCamera||locomotionSource!==source){locomotionTimelines.clear();facingTimelines.clear();bodyPoseHistories.clear();locomotionReplay=replay;locomotionCamera=bipedCamera;locomotionSource=source;}
-  return replay;
- },
- setAt(track,tick,fallback){
-  if(!fallback?.family||!locomotionSource)return fallback;
-  const weapon=locomotionSource.sample(track,tick).weapon,library=weaponBundles.get(weapon?.id)?.library;
-  if(!library)return null;
-  const set=dualHands(weapon)?library.nativeDual?.clipSet():library.nativeLocomotionClipSet();
-  return set?.family===fallback.family?set:null;
- },
- facingTimeline(track,set){
-  const replay=this.replay();if(!replay||window.HaloPrototype?.nativeFacing===false||!Number.isInteger(track.slot)||!Array.isArray(track.start))return null;
-  const key=track.id+'|'+(set?.family??set?.id);if(facingTimelines.has(key))return facingTimelines.get(key);
-  if(!set?.family&&(!set?.turn?.('combat','left')||!set.turn('combat','right'))){facingTimelines.set(key,null);return null;}
-  const commands=playerTimeline(replay.playerInputFrames,track),rate=replay.rate.value,end=track.end?.[0]??Infinity;
-  const crouch=bipedCamera?.supported?crouchTimelineFor(track):null,airborne=(p,v,t)=>bodyAirborne(track,t);
-  const timeline=new NativeFacingTimeline(track.start[0],tick=>{
-   if(tick>=end)return null;
-   const selected=this.setAt(track,tick,set);if(!selected)return null;
-   const position=rowAt(track.positions,tick),aim=rowAt(track.aims,tick);if(!position||position[7]||!aim)return null;
-   const velocity=recordedMotion(track,tick).velocity;
-   const mode=crouch&&nativeBodyStance({flagState:crouchFlagState(crouch,tick),rate,lifetime:track.lifetime,hasCrouch:selected.hasCrouch})?.mode==='crouch'?'crouch':'combat';
-   return {aim:Math.atan2(aim[4],aim[3]),airborne:airborne(position.slice(3,6),velocity,tick),direction:nativeActionDirection(commands,tick),mode,controls:commands.at(tick)?.action?.controls??0};
-  },(mode,side,tick)=>this.setAt(track,tick,set)?.turn(mode,side),{rate});
-  facingTimelines.set(key,timeline);return timeline;
- },
- timeline(track,set){
-  const replay=this.replay();if(!replay||!Number.isInteger(track.slot)||!Array.isArray(track.start))return null;
-  const key=track.id+'|'+(set.family??set.id);let timeline=locomotionTimelines.get(key);if(timeline)return timeline;
-  const commands=playerTimeline(replay.playerInputFrames,track),rate=replay.rate.value,end=track.end?.[0]??Infinity,facing=this.facingTimeline(track,set);
-  const local=(velocity,yaw)=>{const c=Math.cos(yaw),s=Math.sin(yaw);return [velocity[0]*c+velocity[1]*s,-velocity[0]*s+velocity[1]*c];};
-  if(facing)timeline=new NativeLocomotionTimeline(track.start[0],tick=>{
-   const selected=this.setAt(track,tick,set);if(!selected)return null;
-   const s=facing.state(tick);if(!s||s.action==='outside'||s.action==='airborne')return null;
-   return {mode:s.mode,direction:s.action==='turn_left'||s.action==='turn_right'?s.action:s.direction,local:local(recordedMotion(track,tick).velocity,s.facing),clipSet:selected};
-  },set.clips,{rate});
-  else{
-   const crouch=set.hasCrouch&&bipedCamera?.supported?crouchTimelineFor(track):null,airborne=(p,v,t)=>bodyAirborne(track,t);
-   timeline=new NativeLocomotionTimeline(track.start[0],tick=>{
-    if(tick>=end)return null;
-    const selected=this.setAt(track,tick,set);if(!selected)return null;
-    const position=rowAt(track.positions,tick),aim=rowAt(track.aims,tick);if(!position||position[7]||!aim)return null;
-    const velocity=recordedMotion(track,tick).velocity;
-    if(airborne(position.slice(3,6),velocity,tick))return null;
-    const mode=crouch&&nativeBodyStance({flagState:crouchFlagState(crouch,tick),rate,lifetime:track.lifetime,hasCrouch:true})?.mode==='crouch'?'crouch':'combat';
-    return {mode,direction:nativeActionDirection(commands,tick),local:local(velocity,Math.atan2(aim[4],aim[3])),clipSet:selected};
-   },set.clips,{rate});
-  }
-  locomotionTimelines.set(key,timeline);return timeline;
- },
- // Body facing of a life at a clock for a clip set, or null (aim faces the body).
- facing(track,set,clock){return set?this.facingTimeline(track,set)?.at(clock)??null:null;}
-};
-// Each life owns a bounded set of composed stance snapshots. Historical
-// inventory, aim, velocity, actions and airborne state are sampled together.
-const bodyPoseHistories=new Map();
-const copyBodyPose=pose=>({...pose,poses:pose.poses.map(p=>({p:p.p.clone(),q:p.q.clone(),s:p.s}))});
-function bodyInputsAt(track,clock){
- const replay=nativeLocomotion.replay();if(!replay||clock<track.start[0]||clock>=(track.end?.[0]??Infinity))return null;
- const sampled=locomotionSource?.sample(track,clock),library=weaponBundles.get(sampled?.weapon?.id)?.library||animationLibrary;
- const sample=historicalBodySample(window.parent.HaloPlayback,track,clock,replay.rate.value,data.samplingOptions);if(!sample?.position)return null;
- const aim=sample.aim?.direction??[1,0,0],yaw=Math.atan2(aim[1],aim[0]),pitch=Math.asin(Math.max(-1,Math.min(1,aim[2])));
- const motion=recordedMotion(track,clock),airborne=bodyAirborne(track,clock);
- const facing=window.HaloPrototype?.nativeLocomotion!==false&&!dualHands(sampled?.weapon)?nativeLocomotion.facing(track,library.nativeLocomotionClipSet?.(),clock):null;
- const velocity=new T.Vector3(...motion.velocity);velocity.z=0;velocity.applyAxisAngle(axisZ,-(facing?.facing??yaw));
- const stance=bodyStance(track,clock,library),frame={...data,order:Infinity,nativeBodyHistory:null,nativeLocomotion:window.HaloPrototype?.nativeLocomotion!==false?nativeLocomotion:null,
-  nativeBodyStance:{[track.id]:stance},nativeAimYaw:{[track.id]:facing?wrapAngle(yaw-facing.facing):0},
-  nativeCharacterChannels:{},actorWeapons:{[track.id]:sampled?.weapon},actions:{[track.id]:sampled?.action??null}};
- return {library,frame,velocity,pitch,airborne,stance};
-}
-const bodyPoseHistory={pose(track,clock,fallback){
- nativeLocomotion.replay();let history=bodyPoseHistories.get(track);
- if(!history){const owner={};history=new BodyPoseHistory({rate:window.parent.HALO_REPLAY.rate.value,copy:copyBodyPose,blend:blendDeathEntry,
-  stateAt:t=>{const inputs=bodyInputsAt(track,t);return inputs?{...inputs.stance,inputs}:null;},
-  evaluate:(t,state)=>{const x=state.inputs;return x.library.withPoseStorage(owner,()=>x.library.thirdPersonPose(track,t,x.frame,x.velocity,x.pitch,x.airborne));}});bodyPoseHistories.set(track,history);}
- const pose=history.at(clock);if(!pose)throw Error('Historical body inputs unavailable for '+track.id+' at '+clock);return pose;
-}};
-// Native facing of a living third-person Spartan on the standard locomotion path, or null where the
-// recorded aim stays the body's facing (native locomotion off, dual wield, no turn clips).
-function nativeBodyFacing(track,clock,library){
- if(!embedded||window.HaloPrototype?.nativeLocomotion===false||library.nativeDual&&dualHands(data.actorWeapons?.[track.id]))return null;
- return nativeLocomotion.facing(track,library.nativeLocomotionClipSet?.(),clock);
-}
-// Elite stance: only for a bundle with verified crouch clips (not campaign sources, not the turret pose).
-function eliteStance(track,clock,bundle){
- if(!bundle?.crouchView||!bipedCamera?.supported||!Number.isInteger(track.slot))return null;
- return nativeBodyStance({flagState:crouchFlagState(crouchTimelineFor(track),clock),rate:window.parent.HALO_REPLAY.rate.value,lifetime:track.lifetime,hasCrouch:true});
-}
 // Native first-person weapon motion per life (native-first-person-motion.js), built once per
 // track from the film's player actions. Default on; HaloPrototype.firstPersonMotion=false opts out.
 // A failure disables it for that track only and the previous composition is used.
-let firstPersonMotions=new Map(),firstPersonMotionKey=null,firstPersonMotionState=null;
-const firstPersonPoseSnapshots=new Map();let firstPersonSnapshotDepth=0;
-function firstPersonMotionFor(track){
- const replay=window.parent.HALO_REPLAY,source=window.parent.HaloFirstPersonActionSource??null,tags=embedded?.profileTags??null;
- const key=[replay,source?.actions,tags];
- if(!firstPersonMotionKey||firstPersonMotionKey.some((x,i)=>x!==key[i])){firstPersonMotions.clear();firstPersonPoseSnapshots.clear();firstPersonMotionKey=key;}
- if(firstPersonMotions.has(track.id))return firstPersonMotions.get(track.id);
- let motion=null;
- try{
-  const rows=track.inventory||[],trackActions=source?.actions?.tracks?.get(track.id)?.actions||[],metadata=source?.actionMetadata?.profiles||{};
-  let row=-1,act=0;
-  const tuningAt=tick=>{
-   while(row+1<rows.length&&rows[row+1].key[0]<=tick)row++;
-   const inv=rows[row],w=inv&&Number.isInteger(inv.primary)?inv.weapons?.[inv.primary]:null,id=w&&tags?.[w.tagIndex];
-   return id?weaponBundles.get(id)?.profile.firstPersonMotion??null:null;
-  };
-  const actionAt=tick=>{
-   while(act<trackActions.length&&trackActions[act].end[0]<=tick)act++;
-   let fire=0,active=null;
-   for(let k=act;k<trackActions.length&&trackActions[k].start[0]<=tick;k++){const a=trackActions[k];if(tick<a.end[0])active=a;if(a.kind==='fire'&&a.start[0]===tick)fire++;}
-   return {playbackFlags:active?metadata[active.profileId]?.clips?.[active.clip]?.playbackFlags??0:0,idle:!active,fire};
-  };
-  motion=buildFirstPersonMotion({frames:replay.playerInputFrames||[],track,rate:replay.rate.value,tuningAt,actionAt});
- }catch(e){motion={error:e.message};}
- firstPersonMotions.set(track.id,motion);return motion;
+let firstPersonMotionState=null,firstPersonEvaluatorInstance=null;
+// The first-person pose evaluation lives in slice/first-person-pose-eval.js (shared with the sim worker, which evaluates the
+// watched lives' poses off this thread); these wrappers keep the call sites and the diagnostics state.
+function firstPersonEvaluator(){
+ if(!firstPersonEvaluatorInstance)firstPersonEvaluatorInstance=new FirstPersonPoseEvaluator({replay:()=>(window.HaloHost||window.parent).HALO_REPLAY,actionSource:()=>(window.HaloHost||window.parent).HaloFirstPersonActionSource??null,profileTags:()=>embedded?.profileTags??null,weaponBundles:()=>weaponBundles,livingCollision:()=>livingCollision(),playerGroundingIndex:()=>playerGroundingIndex,bodyAirborne:(track,tick)=>bodyAirborne(track,tick),prototype:()=>window.HaloPrototype});
+ return firstPersonEvaluatorInstance;
 }
+function firstPersonMotionFor(track){return firstPersonEvaluator().motionFor(track);}
+// Film owner's own position (slice/native-player-motion.js). The engine simulates every player from
+// the film's commands; for the film owner the film's position rows are the host's delayed view and sit
+// a median 0.09 wu from where the engine draws that player (Cyberdyne 6eef7f40, 1,560 ticks), with
+// per-tick jumps of up to 0.27 wu. The simulation from the same commands, anchored to the rows,
+// measured 0.07 wu median / 0.16 p90 there with per-tick step errors of 0.008 wu p90 and no jumps.
+// Only the first-person eye uses it. HaloPrototype.nativePlayerMotion=false opts out.
+//  owner: the one player whose film actions carry action flags or a lock (remote players' never do);
+//  collision: the player support world's surfaces, which since 11-10 include the placed objects' render triangles
+//   (map-raycast.js queryTriangles -> environmentTriangles). On Foundry 6CCBCE29, where halo3.dll's contact points
+//   are on placed crates for 1,092 of 1,217 ticks, the simulation stands a median 0.003 wu from the engine's height
+//   on them (p90 0.006);
+//  catch-up: a life is simulated from its first tick, in time slices (actor-pose.js nativeMotionCatchUp), and
+//  the eye blends from the film row over NATIVE_MOTION_BLEND draws once it is caught up.
+// The action the first-person view shows on `clock`, on the engine's clock.
+//  A film-keyed action starts one tick after its film tick (see the camera_control note where this is used); so
+//  does a reload keyed by the recorder's reload press (halo3.dll's magazine leaves idle on press + 1, 40 of 40 in
+//  film 6eef7f40).
+//  On the tick an action starts, halo3.dll's first-person state still shows what was there before; the new clip
+//  appears one tick later, already one tick in. Measured through the camera_control track on that film's
+//  recording player: brute shot fire at 7401 (camera 0.86 deg = the previous fire clip's next value, then -0.22 =
+//  the new clip one tick in), every ready after a put-away (8978, 10841: the put-away blend's next value, then 0),
+//  the reload at 27534. HaloPrototype.firstPersonStartTick=false shows the new clip at once.
+function firstPersonShownAction(track,clock,action,rate,library=animationLibrary){return firstPersonEvaluator().shownAction(track,clock,action,rate,library);}
+// The film owner's anchor. The rows trail the engine's player by about 2 ticks along its velocity (median offset along
+// the velocity -0.006 wu at 2 ticks, +0.026 at 3, film 6eef7f40 ticks 194..1753) and are a median 0.084 wu from it even
+// then, so the simulation is compared with the row 2 ticks later and only pulled once it is more than 0.1 wu away.
+// In the app over those ticks: feet xy p50 0.067 / p90 0.111 / max 0.143 and z p90 0.032 (rate 0.15, lag 3, no
+// deadband: 0.073 / 0.142 / 0.239, z p90 0.079). With no pull the simulation stays within 0.018 wu for the life's
+// first 300 ticks, then loses 0.1 wu at each ledge it leaves a few centimetres off.
+// 11-11, after the owner's leg timeline took the command yaw, the clip-change rate and the unit's own action timing:
+// the rows are not the engine's player. Their steps match the simulation's at a lag of 1 to 2 ticks all along, but
+// their position carries an offset of 0.1 to 0.2 wu over ticks 240..760 of 6eef7f40 that is gone by 800, and with no
+// pull the simulation is within 0.04 wu to tick 550 and 0.09 to tick 1000. In the app, feet xy p50 / p90 / max:
+//  Cyberdyne 6eef7f40 ticks 194..1753: deadband 0.1 0.062 / 0.211 / 0.232, 0.05 0.056 / 0.155 / 0.175, 0.2 0.086 /
+//   0.138 / 0.205 (before these changes, 0.1: 0.076 / 0.111 / 0.142);
+//  Standoff bffc84a3 ticks 3009..4567: 0.1 0.113 / 0.159 / 0.196, 0.05 0.077 / 0.113 / 0.156, 0.03 0.071 / 0.105 / 0.170.
+// 0.05 is the better of the two on both films; the Cyberdyne p90 is still worse than before because the pull now
+// holds the simulation to the offset rows over 240..760 instead of an error of its own happening to cancel it.
 // Most recent first-person action of the track if it ended within the native 8/30 s idle crossfade.
-function firstPersonEndedAction(track,clock){
- const list=window.parent.HaloFirstPersonActionSource?.actions?.tracks?.get(track.id)?.actions;if(!list?.length)return null;
- let lo=0,hi=list.length;while(lo<hi){const m=(lo+hi)>>1;if(list[m].start[0]<=clock)lo=m+1;else hi=m;}
- const a=list[lo-1];if(!a||clock<a.end[0])return null;
- return (clock-a.end[0])/(window.parent.HALO_REPLAY?.rate?.value??60)<8/30?a:null;
-}
-function firstPersonMotionSample(track,clock){
- if(window.HaloPrototype?.firstPersonMotion===false){firstPersonMotionState={status:'disabled'};return null;}
- const motion=firstPersonMotionFor(track);
- if(!motion||motion.error){firstPersonMotionState={status:'unavailable',reason:motion?.error??'no motion',trackId:track.id};return null;}
- const sample=sampleFirstPersonMotion(motion,clock);
- firstPersonMotionState={status:'native',trackId:track.id,...sample,crossfade:sample.crossfade?.kind??null,source:motion.source};
- return sample;
-}
+function firstPersonEndedAction(track,clock){return firstPersonEvaluator().endedAction(track,clock);}
+function firstPersonMotionSample(track,clock){const r=firstPersonEvaluator().motionSample(track,clock);firstPersonMotionState=r.state;return r.sample;}
 // The native moving-channel interpolator captures the whole outgoing composite.
 // Reconstruct its prior tick from immutable film inputs, including on a direct
 // seek. Never use whichever pose happened to be rendered before the seek.
-function firstPersonPoseSnapshot(track,key,library,evaluate){
- const identity=track.id+':'+track.lifetime+':'+key;
- if(firstPersonPoseSnapshots.has(identity))return firstPersonPoseSnapshots.get(identity);
- if(firstPersonSnapshotDepth>=32)return null;
- let result;firstPersonSnapshotDepth++;
- try{result=library.withPoseStorage({},()=>{const pose=evaluate();return pose?{...pose,poses:pose.poses.map(v=>({p:v.p.clone(),q:v.q.clone(),s:v.s}))}:null;});}
- finally{firstPersonSnapshotDepth--;}
- if(result){if(firstPersonPoseSnapshots.size>=64)firstPersonPoseSnapshots.delete(firstPersonPoseSnapshots.keys().next().value);firstPersonPoseSnapshots.set(identity,result);}
- return result;
-}
-function singleFirstPersonSnapshot(track,clock,library){
- const timeline=firstPersonMotionFor(track),source=window.parent.HaloFirstPersonActionSource?.actions;
- if(clock<track.start[0]||!timeline||timeline.error||!source)return null;
- const sampled=source.sample(track.id,clock,Infinity);
- if(sampled?.renderProfileId!==library.profile?.id)return null;
- return firstPersonPoseSnapshot(track,'single:'+library.profile.id+':'+clock,library,()=>{
-  const historical={...data,actions:{...data.actions,[track.id]:sampled.action},actorWeapons:{...data.actorWeapons,[track.id]:{id:sampled.profileId,loaded:sampled.loaded,reserve:sampled.reserve}}};
-  return library.firstPerson(track,clock,historical,0,sampleFirstPersonMotion(timeline,clock),firstPersonEndedAction(track,clock),tick=>singleFirstPersonSnapshot(track,tick,library)).pose;
- });
-}
+function firstPersonPoseSnapshot(track,key,library,evaluate){return firstPersonEvaluator().snapshot(track,key,library,evaluate);}
+function singleFirstPersonSnapshot(track,clock,library){return firstPersonEvaluator().singleSnapshot(track,clock,library,data);}
 const weaponMarkers=new WeaponMarkerWorld();let weaponMarkerFrame=0;
 function firstPersonEyeHeight(track,clock){
  if(!bipedCamera?.supported)throw Error('Native biped camera unavailable: '+(bipedCamera?.reason??'not loaded'));
@@ -521,16 +1418,16 @@ function firstPersonEyeHeight(track,clock){
 }
 // Native look-down eye shift (native-look-down-shift.mjs) on the focus unit's posed third-person
 // nodes, after the height term. HaloPrototype.firstPersonLookDown=false opts out; failures keep the plain eye.
-function applyFirstPersonLookDown(actor,clock,aim,posed){
+function applyFirstPersonLookDown(actor,clock,aim,posed,cam=camera){
  if(window.HaloPrototype?.firstPersonLookDown===false){firstPersonLookDownState={applied:false,reason:'disabled'};return;}
  if(!posed){firstPersonLookDownState={applied:false,reason:'third-person-pose-unavailable'};return;}
  try{
   const rig=actor.rig,name=LOOK_DOWN_MARKERS.find(n=>marker(rig,n))??null;
   rig.root.updateMatrixWorld(true);
   const raycast=(origin,direction,length)=>{raycaster.set(v(...origin),v(...direction));raycaster.near=0;raycaster.far=length;const hit=raycaster.intersectObject(mapMesh)[0];return hit?hit.distance:null;};
-  const result=nativeLookDownEye({eye:camera.position.toArray(),aim:aim.toArray(),pelvis:rig.bones[0].getWorldPosition(v()).toArray(),marker:name?markerWorld(rig,name).toArray():null,
+  const result=nativeLookDownEye({eye:cam.position.toArray(),aim:aim.toArray(),pelvis:rig.bones[0].getWorldPosition(v()).toArray(),marker:name?markerWorld(rig,name).toArray():null,
    fields:bipedCamera?.lookDown,initialized:clock>=actor.track.start[0]+1,skipSide:!!actor.airborne,raycast});
-  camera.position.fromArray(result.eye);
+  cam.position.fromArray(result.eye);
   firstPersonLookDownState={...result,marker:name,motor:actor.airborne?'playback-derived-airborne':'ground'};
  }catch(error){firstPersonLookDownState={applied:false,reason:'failed',error:String(error?.message??error)};}
 }
@@ -538,6 +1435,8 @@ const axisZ=v(0,0,1); const hud=new FirstPersonHud(stage);
 // The UI scoreboard screen renders above the CHUD in every in-game view.
 const nativeScoreboard=new NativeScoreboardScreen(stage);
 const observerNameplate=new ObserverNameplate(stage);
+// Native-only: the nameplate is a 'screen' compositor layer (stage pixels) the host draws with the HUD; its canvas stays hidden.
+const observerNameplateLayer={name:'nameplate',order:25,kind:'quads',mode:'screen',recorder:new ChudRecorder({mode:'screen'}),visible:false,screenSize:null};
 // Native screen flash is a world postprocess cue; the CHUD is drawn above it.
 // Keep the layer in DOM order between the WebGL canvas and first-person HUD.
 if(getComputedStyle(stage).position==='static')stage.style.position='relative';
@@ -550,7 +1449,190 @@ damageScreenFlashLayer.hidden=true;
 for(let i=0;i<2;i++){const layer=document.createElement('div');layer.style.cssText='position:absolute;inset:0;pointer-events:none';damageScreenFlashLayer.append(layer);}
 stage.insertBefore(damageScreenFlashLayer,hud.canvas);
 // Per-frame damage response state (camera impulse/shake RNG, previous clock for frame dt).
-const damageResponse={tables:null,starts:null,startsKey:null,rng:{seed:0x12345678},playback:new DamageResponsePlayback(),sample:null};
+// startsByKey: the response starts of every player this frame has followed (keyed track id + datum), so a
+// multi-view tile of another player (drawTile) does not rescan the film's events on every draw.
+const damageResponse={tables:null,starts:null,startsKey:null,startsByKey:new Map(),rng:{seed:0x12345678},playback:new DamageResponsePlayback(),tilePlayback:new Map(),tileDrawPlayback:new Map(),sample:null};
+// A player's damage-response starts (the film's damage events at the player plus the player's own shots), cached per track and
+// life: the main view's focus and every multi-view tile player read the same cache. facingTimeline: the player's film command
+// timeline (the replicated aim when it has no frame).
+function damageResponseStartsFor(track,facingTimeline,damageReplay,damageResponses,rate){
+ const key=track.id+':'+track.datum;
+ const fireActions=(window.HaloHost||window.parent).HaloFirstPersonActionSource?.actions?.tracks?.get(track.id)?.actions??null;
+ const cached=damageResponse.startsByKey.get(key);
+ const blasts=animationDamageBlasts(damageReplay,rate);
+ // Projectile detonations; their obstruction test needs the map collision, so the starts are rebuilt once it has loaded.
+ const landings=null;
+ const detonations=detonationDamageBlasts(damageReplay),collision=detonations?.length?nativeImpactScene?.mapCollision?.collision??null:null;
+ // Equipment render parts (the obstruction lines' equipment stand-in) arrive with the scene's equipment assets: rebuild then.
+ const equipmentParts=detonations?.length&&window.HaloPrototype?.detonationEquipmentObstruction!==false?equipmentScene?.parts??null:null;
+ if(cached&&cached.replay===damageReplay&&cached.responses===damageResponses&&cached.fireActions===fireActions&&cached.blasts===blasts&&cached.landings===landings&&cached.detonations===detonations&&cached.collision===collision&&cached.equipmentParts===equipmentParts)return cached;
+ const sampleTrack=(window.HaloHost||window.parent).HaloPlayback?.sampleTrack;
+ const facingAt=(tick,order)=>facingTimeline?.frame(tick,order).direction??sampleTrack?.(track,tick,{order,interpolate:true,staleAfter:Infinity})?.aim?.direction??null;
+ const starts={...damageResponseStarts({events:damageReplay.events,track,responses:damageResponses,rate,facingAt}),replay:damageReplay,responses:damageResponses,fireActions,blasts,landings,detonations,collision,equipmentParts};
+ starts.facingAt=facingAt;
+ // Explosions beside this player (HaloPrototype.detonationDamageResponse=false: none). The film's own damage event already starts
+ // the response of a player the explosion hurt (damageResponseStarts above, with its measured zero-shake rule), so a part is left
+ // out when this player has a damage event of the same response on the detonation's tick or the next: what is added here is the
+ // player in reach who took no damage. The obstruction lines run against the map structure only (no placed objects).
+ if(detonations?.length){
+  const hurt=new Set();
+  for(const event of damageReplay.events){
+   if(event?.name!=='damage_aftermath'||event.participants?.find(p=>p.index===0)?.datum!==track.datum)continue;
+   const tag=event.payload?.damage?.damageTagIndex??event.payload?.damageDefinition?.tagIndex,index=damageResponses.effects?.[tag]??damageResponses.defaultResponse,path=damageResponses.responses?.[index]?.path;
+   if(path)hurt.add(event.clock+':'+String(path).toLowerCase());
+  }
+  // In-reach parts by outcome: clear line (clear), every line blocked (obstructed, first cases kept in samples), left to the film's damage event (hurt).
+  const counts={clear:0,obstructed:0,hurt:0,samples:[]};
+  let world=null;if(collision)try{ensureObserverWorld(collision);world=deathCameraWorld?.base??null;}catch{world=null;}
+  // The engine's obstruction lines also take equipment objects (damage-response.js areaDamageObstructed): the equipment present
+  // on the blast's tick (film equipment timeline) is tested too, its render parts standing in for its collision model.
+  // Assembly 3842 / 3910: rockets burst on a deployed bubble shield's shell 0.8 wu from the film owner inside it; MCC gave the
+  // owner no damage and no camera response, the viewer pushed its camera 0.3 wu (explosion_large impulse) for ~25 ticks.
+  // HaloPrototype.detonationEquipmentObstruction=false: map structure only (as before).
+  const equipmentWorlds=blast=>{
+   if(!equipmentParts||!damageReplay.equipment||!equipmentScene?.assets)return [];
+   try{return equipmentLineWorlds(equipmentAt(damageReplay.equipment,equipmentScene.assets,blast.key[0],blast.key[1]??0),d=>equipmentParts.get(d.tagIndex)?.map(m=>({vertices:m.vertices,indices:m.index.array})),createObserverCollisionWorld,damageResponse.equipmentLineWorlds??=new Map());}
+   catch{counts.equipmentError=(counts.equipmentError??0)+1;return [];}
+  };
+  const near=animationDamageStarts({blasts:detonations,track,responses:damageResponses,facingAt,positionAt:(tick,order)=>sampleTrack?.(track,tick,{order,interpolate:true,staleAfter:Infinity})?.position??null,
+   targetOffset:DETONATION_TARGET_OFFSET,obstructed:world?(centre,target,core,blast)=>{const extra=blast?equipmentWorlds(blast):[];
+     const lineTest=(a,b)=>{let hit=observerLineTest(world,a,b),from=world;for(const w of extra){const h=observerLineTest(w,a,b);if(h&&(!hit||h.t<hit.t)){hit=h;from=w;}}return hit&&{...hit,normal:from.normalOf?.(hit.triangle)??null};};
+     const blocked=areaDamageObstructed(lineTest,centre,target,core);
+     if(blocked){counts.obstructed++;if(extra.length)counts.equipmentObstructed=(counts.equipmentObstructed??0)+(areaDamageObstructed((a,b)=>observerLineTest(world,a,b),centre,target,core)?0:1);if(counts.samples.length<4){const direct=lineTest(centre,target);counts.samples.push({tick:blast?.key?.[0]??null,centre:centre.map(x=>+x.toFixed(3)),target:target.map(x=>+x.toFixed(3)),core,equipment:extra.length,directHit:direct?+direct.t.toFixed(4):null});}}else counts.clear++;return blocked;}:null,
+   skip:(blast,part,response)=>{const path=String(response.path).toLowerCase(),was=hurt.has(blast.key[0]+':'+path)||hurt.has(blast.key[0]+1+':'+path);if(was)counts.hurt++;return was;}});
+  starts.starts=mergeResponseStarts(starts.starts,near.starts);starts.detonationDamage={blasts:detonations.length,starts:near.starts.length,obstruction:world?'map-structure':'not-run',...counts,unsupported:near.unsupported};
+ }
+ // The player's own shots (HaloPrototype.firingResponse=false leaves them out).
+ if(window.HaloPrototype?.firingResponse!==false&&damageResponse.firing&&fireActions){
+  const paths=new Map((nativeImpactScene?.dispatch?.weapons||[]).map(w=>[w.weaponTagIndex,w.path])),rows=track.inventory||[];let row=-1;
+  const shots=fireActions.filter(a=>a.kind==='fire').map(a=>{while(row+1<rows.length&&(rows[row+1].key[0]<a.start[0]||rows[row+1].key[0]===a.start[0]&&rows[row+1].key[1]<=(a.start[1]??0)))row++;
+   const inv=rows[row],w=inv&&Number.isInteger(inv.primary)?inv.weapons?.[inv.primary]:null;return {key:[a.start[0],a.start[1]??0],weaponPath:w?paths.get(w.tagIndex)??null:null,barrel:0,advanced:a.source==='event'?0:1};});
+  const firing=firingResponseStarts({shots,track,table:damageResponse.firing,facingAt});
+  starts.starts=mergeResponseStarts(starts.starts,firing.starts);starts.firing={shots:shots.length,starts:firing.starts.length,unsupported:firing.unsupported};
+ }
+ // Swings whose body clip creates a damage effect (Gravity Hammer / golf club): the camera kick and shake of every player in reach.
+ if(blasts?.length){
+  const swing=animationDamageStarts({blasts,track,responses:damageResponses,facingAt,positionAt:(tick,order)=>sampleTrack?.(track,tick,{order,interpolate:true,staleAfter:Infinity})?.position??null});
+  starts.starts=mergeResponseStarts(starts.starts,swing.starts);starts.animationDamage={blasts:blasts.length,starts:swing.starts.length,unsupported:swing.unsupported};
+ }
+ damageResponse.startsByKey.set(key,starts);return starts;
+}
+// Landing shake (damage-response.js landingResponseStarts; HaloPrototype.landingResponse=false: none). The landing is the presented
+// body's own: the grounding timeline's last landing (first grounded tick + the fall speed of the tick before, the class input unit
+// +0x554), the one the landing pose, the soft-landing dip and the leg blend already use; for the film owner it is the native motion
+// simulation's. It is looked up per frame over the last 64 ticks (the shake lasts 0.3 s) and merged into the player's starts, so the
+// list holds the most recent landing only. Returns the starts to sample.
+function withLandingStart(starts,track,clock,rate,damageResponses){
+ if(window.HaloPrototype?.landingResponse===false||!starts?.facingAt)return starts.starts;
+ let landing=null;
+ try{bodyAirborne(track,clock);const g=actorPose.groundingTimelines.get(actorPose.ownerSimMotion(track)??track),l=g?.landing(clock);
+  const type=l?nativeLandingState(l.speed,undefined,Number.isInteger(rate)?rate:60).type:'none';if(type!=='none')landing={key:[l.tick,0],trackId:track.id,type,speed:l.speed};
+ }catch(error){starts.landing={error:String(error?.message||error).slice(0,160)};return starts.starts;}
+ if(!landing){starts.landing={...starts.landing,active:null};return starts.starts;}
+ const merged=starts.landingMerged;
+ if(!merged||merged.tick!==landing.key[0]||merged.type!==landing.type||merged.base!==starts.starts){
+  const landed=landingResponseStarts({landings:[landing],track,responses:damageResponses,facingAt:starts.facingAt});
+  starts.landingMerged={tick:landing.key[0],type:landing.type,base:starts.starts,list:mergeResponseStarts(starts.starts,landed.starts)};
+  starts.landing={seen:(starts.landing?.seen??0)+1,active:{tick:landing.key[0],type:landing.type,speed:landing.speed,starts:landed.starts.length},unsupported:landed.unsupported};
+ }else starts.landing={...starts.landing,active:starts.landing?.active??{tick:landing.key[0],type:landing.type}};
+ return starts.landingMerged.list;
+}
+// Area damage of the film's projectile detonations (queue type 4, the accepted payload of screen-effect-sources.js
+// detonationScreenRecords), for the camera response of players in reach: the projectile's detonation damage (super detonation
+// damage with the super flag) and the damage parts of the detonation effect the flags select, from
+// slice/assets/native-detonation-damage-effects.json by projectile tag path. The detonating player is not in the payload read
+// here (ownerUnknown). The target of the obstruction lines is the unit's centre of mass (0x18034523C); half the standing
+// collision height above the recorded position stands in for it (crouch and vehicle seats are not told apart).
+const DETONATION_TARGET_OFFSET=[0,0,.3625];
+function detonationDamageBlasts(replay){
+ const table=damageResponse.detonationDamage,dispatch=nativeImpactScene?.dispatch;
+ if(window.HaloPrototype?.detonationDamageResponse===false||!table||!dispatch?.projectiles||!replay?.events)return null;
+ const cache=damageResponse.detonationBlasts;if(cache&&cache.replay===replay&&cache.dispatch===dispatch&&cache.events===replay.events.length)return cache.list;
+ const projectiles=new Map(dispatch.projectiles.map(p=>[p.tagIndex,String(p.path).toLowerCase()])),rate=data.rate?.value??60,list=[];
+ for(const event of replay.events){
+  if(event?.type!==4)continue;const p=event.blast||event.payload;if(!p||!(p.flags&3))continue;
+  const row=table.projectiles[projectiles.get(p.projectileDefinition?.tagIndex)];if(!row)continue;
+  const position=p.position,limit=2**position?.bitsPerAxis-1;
+  if(position?.space!=='map'||!position.xyz?.every(Number.isFinite)||!position.quantized||position.quantized.some(q=>q===0||q===limit))continue;
+  const superDetonation=!!(p.flags&2),direct=superDetonation?row.superDetonationDamage:row.detonationDamage,effect=superDetonation?row.effects.super:p.flags&16?row.effects.airborne:row.effects.ground;
+  const parts=[...(direct?[direct]:[]),...effect].map(part=>({...part,delayTicks:part.delay.map(x=>Math.round(x*rate))}));if(!parts.length)continue;
+  list.push({key:[event.clock,event.order??0],trackId:null,ownerUnknown:true,centre:position.xyz.slice(),parts,projectile:projectiles.get(p.projectileDefinition.tagIndex)});
+ }
+ list.sort((a,b)=>a.key[0]-b.key[0]||a.key[1]-b.key[1]);damageResponse.detonationBlasts={replay,dispatch,events:replay.events.length,list};return list;
+}
+// Effects created by first-person clip effect events (the weapon bundle's own graph export: metadata.clips[]."effect events" with
+// metadata.installedEffectReferences), for every player of the film: the Gravity Hammer's first_person:melee_lunge clips create
+// fp_gravity_hammer_impact at fp_hammer_detonation on frame 4; the golf club's graph has no effect reference (Effect -1), so nothing.
+// The game creates these only on the machine showing that player's first-person view.
+// Shield depleted effects (shield-break-effects.js): the lens flare and light of each player's model shield depleted effect.
+const shieldBreakBlastCache={replay:null,dispatch:null,list:null};
+function shieldBreakBlastList(replay,dispatch){
+ if(!replay?.tracks||!dispatch?.modelShieldEffects)return null;
+ if(shieldBreakBlastCache.replay===replay&&shieldBreakBlastCache.dispatch===dispatch)return shieldBreakBlastCache.list;
+ let list=null;try{list=shieldBreakBlasts(replay,dispatch,{timeline:createShieldTimeline(replay),sampleTrack:(window.HaloHost||window.parent).HaloPlayback?.sampleTrack,
+  species:(track,key)=>recordedAppearance(track,key[0],key[1])?.model===1?'elite':'spartan'});}catch(error){console.warn('shield break effects',error);}
+ Object.assign(shieldBreakBlastCache,{replay,dispatch,list,species:list?shieldDepletedEffects(dispatch):null});window.slicePreview.shieldBreakEffects={blasts:list?.length??null};return list;
+}
+function firstPersonEffectBlasts(replay,rate){
+ const source=(window.HaloHost||window.parent).HaloFirstPersonActionSource?.actions??null;
+ if(!source?.tracks||!replay?.tracks)return null;
+ const cache=damageResponse.firstPersonBlasts;if(cache&&cache.replay===replay&&cache.source===source&&cache.bundles===weaponBundles.size&&cache.rate===rate)return cache.list;
+ const sampleTrack=(window.HaloHost||window.parent).HaloPlayback?.sampleTrack,list=[],at=(a,b)=>a[0]<b[0]||a[0]===b[0]&&(a[1]??0)<=(b[1]??0);
+ for(const track of replay.tracks)for(const a of source.tracks.get(track.id)?.actions||[]){
+  if(typeof a.clip!=='string'||!a.clip.startsWith('first_person '))continue;
+  const metadata=weaponBundles.get(a.profileId)?.library?.metadata,name=a.clip.replace(/^first_person /,'first_person:').replace(/\.JM.$/,'');
+  const clip=metadata?.clips?.find?.(c=>c.name===name);if(!clip?.['effect events']?.length)continue;
+  for(const event of clip['effect events']){
+   const reference=metadata.installedEffectReferences?.find(r=>r.index===event.Effect);if(!reference||reference.group!=='effe'||typeof reference.tag!=='string')continue;
+   const key=[a.start[0]+Math.round(event.Frame*rate/30),0];
+   if(Array.isArray(a.end)&&at(a.end,key)||Array.isArray(track.end)&&at(track.end,key))continue;
+   const centre=sampleTrack?.(track,key[0],{order:Infinity,interpolate:true,staleAfter:Infinity})?.position;if(!centre?.every(Number.isFinite))continue;
+   list.push({key,trackId:track.id,centre:[...centre],effect:reference.tag.toLowerCase(),marker:event.MarkerName,frame:event.Frame,clip:name,profileId:a.profileId});
+  }
+ }
+ list.sort((a,b)=>a.key[0]-b.key[0]);damageResponse.firstPersonBlasts={replay,source,bundles:weaponBundles.size,rate,list};return list;
+}
+// Damage effects created by body-clip effect events, for every player of the film (HaloPrototype.animationDamageResponse=false: none).
+// An action's body clip is its weapon bundle's native route (animations.js bodyActionLabel -> nativeActionRoutes); the table row of that
+// animation gives the event frame (30 per second) and the effect's damage parts. The event fires when the clip reaches the frame, so
+// an action that ended first creates nothing. Recorded check of the frame: the damaging part of an unaimed hammer swing lands 6 ticks
+// after unit_melee_initiate (frame 3). The blast is taken at the unit's position (the hammer_detonation marker is not posed here).
+function animationDamageBlasts(replay,rate,effects=false){
+ const table=damageResponse.animationDamage,source=(window.HaloHost||window.parent).HaloFirstPersonActionSource?.actions??null;
+ if(!effects&&window.HaloPrototype?.animationDamageResponse===false||!table||!source?.tracks||!replay?.tracks)return null;
+ const cache=damageResponse.blasts;if(cache&&cache.replay===replay&&cache.source===source&&cache.bundles===weaponBundles.size&&cache.rate===rate)return cache.list;
+ const sampleTrack=(window.HaloHost||window.parent).HaloPlayback?.sampleTrack,list=[],at=(a,b)=>a[0]<b[0]||a[0]===b[0]&&(a[1]??0)<=(b[1]??0);
+ for(const track of replay.tracks)for(const a of source.tracks.get(track.id)?.actions||[]){
+  if(a.kind!=='melee'&&a.kind!=='fire'||typeof a.clip!=='string')continue;
+  const route=weaponBundles.get(a.profileId)?.library?.nativeActionRoutes?.[bodyActionLabel(a)],rows=route&&table.byAnimation.get(route.name);if(!rows)continue;
+  for(const row of rows){
+   const key=[a.start[0]+Math.round(row.frame*rate/table.framesPerSecond),0];
+   if(Array.isArray(a.end)&&at(a.end,key)||Array.isArray(track.end)&&at(track.end,key))continue;
+   const centre=sampleTrack?.(track,key[0],{order:Infinity,interpolate:true,staleAfter:Infinity})?.position;if(!centre?.every(Number.isFinite))continue;
+   list.push({key,trackId:track.id,centre:[...centre],parts:row.parts.map(p=>({...p,delayTicks:p.delay.map(x=>Math.round(x*rate))})),animation:route.name,frame:row.frame,effect:row.effect,marker:row.marker});
+  }
+ }
+ list.sort((a,b)=>a.key[0]-b.key[0]);damageResponse.blasts={replay,source,bundles:weaponBundles.size,rate,list};return list;
+}
+// A multi-view tile player's screen flash this presentation (11-27): the main view's damage-response chain (sampleDamageResponse over
+// the player's starts, its own playback history) and screenFlashPass; the host draws it over the tile's CHUD (views[].flash). Every
+// presentation, so a flash (0.2-1 s) is not left to the tile HUD rotation. HaloPrototype.nativeTileFlash=false: none.
+const nativeTileFlashStats={drawn:0,last:null};
+function nativeTileScreenFlash(track,clock,order){
+ if(window.slicePreview)window.slicePreview.nativeTileFlash=nativeTileFlashStats;
+ if(window.HaloPrototype?.nativeTileFlash===false||window.HaloPrototype?.damageResponse===false||!track)return null;
+ const damageResponses=nativeImpactScene?.dispatch?.damageResponses??null,damageReplay=(window.HaloHost||window.parent).HALO_REPLAY;
+ if(damageResponses?.schema!=='halo3-damage-responses/v1'||!damageReplay?.events||!damageResponse.tables||!directionalDamage?.table)return null;
+ // drawPhaseTimings: globalThis.__h3TileFlashParts {timeline|starts|starts-rebuild|sample|pass: [n, ms, max]} (11-28).
+ const tfOn=window.HaloPrototype?.drawPhaseTimings===true;let tfT=tfOn?performance.now():0;const tf=k=>{if(!tfOn)return;const now=performance.now(),ms=now-tfT,p=globalThis.__h3TileFlashParts??(globalThis.__h3TileFlashParts={}),x=p[k]??(p[k]=[0,0,0]);x[0]++;x[1]+=ms;if(ms>x[2])x[2]=ms;tfT=now;};
+ const timeline=nativeTileTimeline(track);tf('timeline');const startsBefore=tfOn?damageResponse.startsByKey.get(track.id+':'+track.datum):null;
+ const rate=data.rate?.value??60,starts=damageResponseStartsFor(track,timeline,damageReplay,damageResponses,rate);tf(tfOn&&starts!==startsBefore?'starts-rebuild':'starts');
+ const player=String(track.playerId);let playback=damageResponse.tilePlayback.get(player);if(!playback){playback=new DamageResponsePlayback();damageResponse.tilePlayback.set(player,playback);}
+ const {sample}=playback.sample({starts:starts.starts,clock,order,rate,table:directionalDamage.table,tables:damageResponse.tables,rng:playback.rng??={seed:0x12345678}},data.pipeline?.epoch??null);tf('sample');
+ const pass=screenFlashPass(sample?.screenFlash??null);tf('pass');if(!pass.drawn)return null;
+ nativeTileFlashStats.drawn++;nativeTileFlashStats.last={player,clock,blend:pass.blendMode,color:pass.color,type:pass.type};
+ return {blend:pass.blendMode,color:pass.color};
+}
 function presentDamageScreenFlash(flash){
  const {layers,reason}=screenFlashLayers(flash);damageScreenFlashLayer.hidden=!layers.length;
  [...damageScreenFlashLayer.children].forEach((el,i)=>{const l=layers[i];el.hidden=!l;if(l){el.style.background=l.background;el.style.opacity=String(l.opacity);el.style.mixBlendMode=l.blend;}});
@@ -565,18 +1647,87 @@ const renderer=new T.WebGLRenderer({antialias:!embedded,preserveDrawingBuffer:!e
 // the opt-in marker on its first enabled draw, never during ordinary startup.
 let framePixelBeacon=null;
 window.addEventListener('pagehide',()=>framePixelBeacon?.dispose(),{once:true});
-window.parent?.HaloGraphicsRecovery?.observe(renderer.domElement);
-const localWorld=embedded?new LocalWorld(renderer,window.HALO_MAP.sourceMapHash,()=>{if(window.slicePreview?.ready)window.parent.dispatchEvent(new window.parent.Event('halo-animated-ready'));}):null;
+(window.HaloHost||window.parent)?.HaloGraphicsRecovery?.observe(renderer.domElement);
+const localWorld=embedded?new LocalWorld(renderer,window.HALO_MAP.sourceMapHash,()=>{if(localWorld?.scene!==worldTickScene){worldTickScene=localWorld?.scene??null;worldTick.invalidate('scene');}if(window.slicePreview?.ready)(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).Event('halo-animated-ready'));}):null;
 const foregroundPass=new FirstPersonForegroundPass();
 // Representation first-person body (native-first-person-body.js); HaloPrototype.firstPersonBody=false opts out.
+// The first-person body hangs from the position the camera stands on. The unit rig is posed at the film row's position;
+// the camera stands on the simulated player position (nativePlayerPosition) when there is one. halo3.dll takes both from
+// the one unit position, so the body's nodes move by the difference (Cyberdyne 6eef7f40 owner, 5590-5672 against the
+// recording: pelvis height under the camera off by up to +0.09 and -0.28 before, within 0.04 after).
+function setFirstPersonBodyOffset(actor,clock,own,rigPosition){
+ actor.firstPersonBodyOffset=own&&rigPosition&&window.HaloPrototype?.firstPersonBodyOffset!==false?{clock,delta:[own[0]-rigPosition[0],own[1]-rigPosition[1],own[2]-rigPosition[2]]}:null;
+}
+function firstPersonBodyOffset(actor,clock){const o=actor?.firstPersonBodyOffset;return o&&o.clock===clock?o.delta:null;}
 const firstPersonBody=new NativeFirstPersonBody({createRig:data=>model(data),enabled:window.HaloPrototype?.firstPersonBody!==false});
 let machineScene=null,machineLocal=null,machineAssets=null,machineError=null;
+// Machines as obstacles for rebuilt shots (slice/machine-collision.js): the machine scene's triangles in the pose of the shot's
+// tick, the device state from this frame's own film accessors (built on the first query). A new machine scene drops the shot
+// paths and map impacts resolved without it. HaloPrototype.machineShotCollision=false restores the map-only tests.
+let machineCollision=null,machineCollisionFor=null,machineCollisionError=null,machineMaskStatus=null;
+function nativeMachineCollision(){
+ if(!machineScene?.rows.length||!machineAssets||window.HaloPrototype?.machineShotCollision===false)return null;
+ if(machineCollisionFor!==machineScene){machineCollisionFor=machineScene;machineCollision=null;machineCollisionError=null;
+  try{const replay=(window.HaloHost||window.parent).HALO_REPLAY;if(!replay)throw Error('Replay unavailable');const accessors=createNativeFilmAccessors(replay,{deviceAssets:machineAssets});machineCollision=new MachineCollision(machineScene,machineStateSource(accessors));
+   // Every machine's baked shape leaves the collision map mesh (applyEnvironmentGeometry reads the mask): a moved machine is not
+   // there, a machine the film never creates is nowhere. Map rays meet the presented pose instead (machineRaycast below).
+   // HaloPrototype.machineMapCollision=false keeps the baked shapes.
+   mapMesh.updateMatrixWorld();const started=performance.now(),mask=window.HaloPrototype?.machineMapCollision===false?null:machineBakedMask(machineScene,geom.attributes.position.array,geom.index.array,mapMesh.matrixWorld.elements);
+   if(mask)mapMesh.userData.machineMask=mask;else delete mapMesh.userData.machineMask;machineMaskStatus=mask?{rows:mask.rows,triangles:mask.triangles,wanted:mask.wanted,ms:Math.round(performance.now()-started),rayHits:0}:null;
+   mapMesh.userData.machineRaycast=machineRaycast;
+  }catch(error){machineCollisionError=error.message;}
+  if(machineCollision)requestMachinePhysics(machineScene);
+  window.slicePreview.machineCollision={get status(){return machineCollision?{ready:true,physics:machinePhysicsStatus,bakedMask:machineMaskStatus,corpseBodiesError:machineBodiesError,...machineCollision.stats}:{ready:false,error:machineCollisionError};}};}
+ return machineCollision;
+}
+// Map rays of the current frame (camera boom, visibility probes) against the machines as presented. A ray that belongs to
+// another tick (a rebuilt shot) sets machineRaySkip and asks MachineCollision.segment for its own tick.
+let machineRaySkip=false;const machineRayInverse=new T.Matrix4();
+function machineRaycast(raycaster,hits){
+ if(machineRaySkip||!machineCollision||machineCollisionFor!==machineScene||!mapMesh.userData.machineMask)return;
+ const o=raycaster.ray.origin,d=raycaster.ray.direction,far=Number.isFinite(raycaster.far)?raycaster.far:1e5,hit=machineCollision.presented([o.x,o.y,o.z],[o.x+d.x*far,o.y+d.y*far,o.z+d.z*far]);
+ if(!hit||hit.distance<raycaster.near)return;machineMaskStatus.rayHits++;
+ // face.normal is mesh-local, as the map's own hits carry it.
+ hits.push({distance:hit.distance,point:new T.Vector3(...hit.position),object:mapMesh,faceIndex:-1,face:{normal:new T.Vector3(...hit.normal).transformDirection(machineRayInverse.copy(mapMesh.matrixWorld).invert())}});
+}
+let machineSceneSerial=0,machineBodiesError=null;
+// Player support on a machine is its physics model's shapes, not its render mesh (machine-physics-shapes.js): the models come
+// from the native physics helper once per map, after which the machine collision is replaced by one that carries them (a new
+// object, so the grounding timelines and the owner's motion built on the render triangles are dropped).
+// HaloPrototype.machinePhysicsSupport=false keeps the render triangles. Status: slicePreview.machineCollision.status.physics.
+let machinePhysicsModels=null,machinePhysicsStatus=null;
+function requestMachinePhysics(scene){
+ const host=window.HaloHost||window.parent,desktop=host.MCCDesktop,replay=host.HALO_REPLAY,mapSha256=replay?.map?.sha256;
+ machinePhysicsStatus=null;
+ if(window.HaloPrototype?.machinePhysicsSupport===false||!desktop?.native||!mapSha256||!Number.isInteger(replay?.rate?.value))return;
+ const apply=models=>{
+  if(machineScene!==scene||machineCollisionFor!==scene||!machineCollision||scene.disposed)return;
+  try{const rows=machinePhysicsRows(scene,models);machinePhysicsStatus={models:models.length,rows:rows.length,triangles:rows.reduce((k,r)=>k+r.shapes.reduce((q,x)=>q+x.positions.length/9,0),0)};
+   if(rows.length)machineCollision=new MachineCollision(scene,machineCollision.stateAt).setPhysics(rows);}
+  catch(error){machinePhysicsStatus={error:String(error?.message??error)};}
+ };
+ if(machinePhysicsModels?.map===mapSha256){if(machinePhysicsModels.models)apply(machinePhysicsModels.models);else machinePhysicsModels.waiting.push(apply);return;}
+ const entry=machinePhysicsModels={map:mapSha256,models:null,waiting:[apply]};machinePhysicsStatus={loading:true};
+ fetchPlacedPhysicsModels(desktop.native,{filmId:new URL(host.location.href).searchParams.get('film'),tickRate:replay.rate.value,mapSha256}).then(models=>{entry.models=models;for(const f of entry.waiting.splice(0))f(models);},
+  error=>{if(machinePhysicsModels===entry)machinePhysicsModels=null;machinePhysicsStatus={error:String(error?.message??error)};});
+}
+const machineSupportRows=()=>window.HaloPrototype?.machineSupport!==false&&!!nativeMachineCollision();
+// Rows of the support world, and how many of them stand on physics shapes: both realms name the same world by it.
+const machineSupportTag=()=>machineSupportRows()?machineScene.rows.length+(machineCollision?.physicsRows?'p'+machineCollision.physicsRows:''):0;
+const machineSupportKey=()=>machineSceneSerial+':'+machineSupportTag();
+function machineSceneChanged(){
+ machineSceneSerial++;
+ if(!machineScene?.rows.length)return;
+ try{replayOverlays?.localProjectiles?.cache.clear();if(nativeImpactScene?.timelineKey)nativeImpactScene.timelineKey=null;}catch{/* not created yet: nothing was resolved without the machines */}
+}
 function updateNativeMachines(local,frame){
  const assets=frame?.assets??null;
  if(local!==machineLocal||assets!==machineAssets){
-  machineScene?.dispose();machineScene=null;machineLocal=local;machineAssets=assets;machineError=null;
+  machineScene?.dispose();machineScene=null;try{delete mapMesh.userData.machineMask;delete mapMesh.userData.machineRaycast;}catch{}machineMaskStatus=null;machineLocal=local;machineAssets=assets;machineError=null;
   if(local&&assets)try{machineScene=new NativeMachineScene(local,assets);}catch(error){machineError=error.message;}
+   machineSceneChanged();
  }
+ nativeMachinesSent.current=machineScene;
  return machineScene?.update(frame)??{ready:false,bound:0,animated:0,diagnostics:machineError?[{reason:machineError}]:[]};
 }
 window.addEventListener('pagehide',()=>machineScene?.dispose(),{once:true});
@@ -672,43 +1823,48 @@ function finishDrawCallAttribution(){
 }
 const shieldCollapse=new ShieldCollapseEffects(scene,camera);
 window.addEventListener('pagehide',()=>shieldCollapse.dispose(),{once:true});
-const equipmentScene=embedded?new EquipmentScene(scene,()=>window.parent.dispatchEvent(new window.parent.Event('halo-animated-ready'))):null;
-const nativeImpactScene=embedded?new NativeImpactScene(scene,()=>window.parent.dispatchEvent(new window.parent.Event('halo-animated-ready'))):null;
+const equipmentScene=embedded?new EquipmentScene(scene,()=>{worldTick.invalidate('equipment');(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).Event('halo-animated-ready'));}):null;
+const nativeImpactScene=embedded?new NativeImpactScene(scene,()=>{worldTick.invalidate('impact-effects');(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).Event('halo-animated-ready'));}):null;
 // Unrecorded map shot hits need the shot assets and projectile responses before the impact
 // timeline (and its retained effect pools) is built. Resolved after those load, or on failure.
 let resolveMapShotSource;const mapShotSourceReady=new Promise(resolve=>{resolveMapShotSource=resolve;});
 // Screen effects of non-biped object effects (damage section responses, crate attachments).
 const objectScreenEffects=embedded?new ObjectScreenEffects():null;
 // Particles of the same recorded damage section responses (crate, vehicle and equipment explosions).
-const nativeObjectResponseScene=embedded?new NativeObjectResponseScene(scene):null;let pushedResponseSounds=null;
+const nativeObjectResponseScene=embedded?new NativeObjectResponseScene(scene):null;let pushedResponseSounds=null,pushedBlastSounds={body:null,first:null},effectBlastSet={body:null,first:null,list:[]};
 window.addEventListener('pagehide',()=>nativeObjectResponseScene?.dispose(),{once:true});
 const nativeFiringScene=embedded?new NativeFiringScene(scene):null;
 // Weapon object-attachment effects (energy sword blade): native-attachment-effects.js.
 const nativeAttachmentScene=embedded?new NativeAttachmentEffectScene(scene):null;
 window.addEventListener('pagehide',()=>nativeAttachmentScene?.dispose(),{once:true});
+// Biped object-attachment effects (the Bungie chest's flaming helmet): unit-attachment-effects.js.
+const unitAttachmentScene=embedded?new UnitAttachmentEffectScene(scene):null;
+window.addEventListener('pagehide',()=>unitAttachmentScene?.dispose(),{once:true});
 // D-2b biped hits: H3EK collision models + projectile responses (build-biped-collision.cjs).
-const nativeObjectHitScene=embedded?new NativeObjectHitScene(scene):null;let bipedCollision=null;
+const nativeObjectHitScene=embedded?new NativeObjectHitScene(scene):null;let bipedCollision=null,objectHitTracks=null;
 const bipedCollisionReady=nativeObjectHitScene?fetch('assets/biped-collision.json').then(r=>r.ok?r.json():null,()=>null).then(d=>{bipedCollision=d?.schema==='halo3-biped-collision/v2'?d:null;}):Promise.resolve();
 window.addEventListener('pagehide',()=>nativeObjectHitScene?.dispose(),{once:true});
 // Biped footstep effects (native-footstep-scene.js); opt out with HaloPrototype.footstepEffects=false.
 const nativeFootstepScene=embedded?new NativeFootstepScene(scene):null;
+// The whole-film footstep build starts once a draw has passed the load gates (first picture).
+let footstepBuildReleased=false;
 window.addEventListener('pagehide',()=>nativeFootstepScene?.dispose(),{once:true});
-const effectPreparation=new EffectPreparation(renderer,()=>window.parent.dispatchEvent(new window.parent.Event('halo-animated-ready')),{prepareSources:async check=>{
+const effectPreparation=new EffectPreparation(renderer,()=>{worldTick.invalidate('effect-resources');(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).Event('halo-animated-ready'));},{prepareSources:async check=>{
  // The impact dispatch loads after the map; firing shares those exact textures.
  // Wait for that source before collecting retained shader/texture holders.
  for(;;){const loading=nativeImpactScene?.readyPromise;await loading;check();if(nativeImpactScene?.readyPromise===loading)break;}
  await mapShotSourceReady;check();
- const replay=window.parent.HALO_REPLAY;
- nativeImpactScene?.buildTimeline(replay?.events);
+ const replay=(window.HaloHost||window.parent).HALO_REPLAY;
+ nativeImpactScene?.buildTimeline(replay?.events,replay);
  nativeFiringScene?.sync(nativeImpactScene,replay?.events,replay?.tracks,data.recorderFire?.shots??null);
- nativeAttachmentScene?.sync(nativeImpactScene,replay);
+ nativeAttachmentScene?.sync(nativeImpactScene,replay);unitAttachmentScene?.sync(nativeImpactScene,replay);
  await bipedCollisionReady;check();
- nativeObjectHitScene?.sync(nativeImpactScene,replay,bipedCollision,replayOverlays.nativeShots?.data,replayOverlays.nativeShots?.weaponTags);
+ nativeObjectHitScene?.sync(nativeImpactScene,replay,bipedCollision,replayOverlays.nativeShots?.data,replayOverlays.nativeShots?.weaponTags,replayOverlays.recorderShots??null);
  await nativeFootstepScene?.loadProfiles();check();
- nativeFootstepScene?.sync(nativeImpactScene,replay,{collision:livingCollision(),eliteBundle:eliteReferencePose,airborneState:bodyAirborne});
- nativeObjectResponseScene?.sync(nativeImpactScene,replay,recordedObjectPose(replay,window.parent.HaloVisibleVehicleTimeline));
+ nativeFootstepScene?.sync(nativeImpactScene,replay,{collision:livingCollision(),eliteBundle:eliteReferencePose,airborneState:bodyAirborne,deferred:window.HaloPrototype?.deferredFootsteps!==false,hold:true});
+ nativeObjectResponseScene?.sync(nativeImpactScene,replay,recordedObjectPose(replay,(window.HaloHost||window.parent).HaloVisibleVehicleTimeline));
  const sources=[];
- for(const owner of [nativeImpactScene,nativeFiringScene,nativeAttachmentScene,nativeObjectHitScene,nativeFootstepScene,nativeObjectResponseScene]){
+ for(const owner of [nativeImpactScene,nativeFiringScene,nativeAttachmentScene,unitAttachmentScene,nativeObjectHitScene,nativeFootstepScene,nativeObjectResponseScene]){
   await owner?.prepareResources();check();const s=owner?.resourcePreparation;
   if(s)sources.push({owner:owner.constructor.name,status:s.status,layers:s.layers,planned:s.planned,created:s.created,limitedLayers:s.limitedLayers,work:s.work});
  }
@@ -738,7 +1894,9 @@ function configureMapCameraClipping(death){
  // The animated views use render_camera_build's z_far (10240, 1808AC414): the former
  // 180 culled scenery native draws, e.g. Standoff's sky-attached dishes 365-560 units out.
  camera.near=data.followCamera?(data.followCamera.near??.1):.025;
- camera.far=data.followCamera?(data.followCamera.far??250):NATIVE_CAMERA.zFar;
+ // Follow, 3rd person and free camera take the same z_far unless the parent names one: the host draws the sky parts with this
+ // projection (no sky depth range of its own), so the former 250 clipped the whole sky and distant map geometry away.
+ camera.far=data.followCamera?.far??NATIVE_CAMERA.zFar;
 }
 const particleDepth=embedded?new NativeParticleDepth(renderer,scene,camera,mapMesh):null;
 const weaponViewfinder=new WeaponViewfinder(renderer,scene,camera,mapMesh),mapViewfinders=new MapViewfinders();
@@ -756,7 +1914,7 @@ const nativeDecals=embedded?new NativeDecals(scene,(center,radius)=>{
  // Pre-lighting decal light: the object-lighting static query (already loaded for this map)
  // sampled at the decal, evaluated by the native diffuse SH routine (Halo3Probes 26ad1c).
  const playback=localWorld?.authoredPlayback;if(!playback)return null;
- const objects=playback.objects,state=objects?.status?.state,P=window.parent.Halo3Probes;
+ const objects=playback.objects,state=objects?.status?.state,P=(window.HaloHost||window.parent).Halo3Probes;
  if(!objects||state!=='loading'&&state!=='ready'||typeof P?.evaluateDiffuse!=='function')return 'unavailable';
  if(!objects.queries)return state==='ready'?'unavailable':null;
  if(typeof objects.queries.sampleSurface!=='function')return 'unavailable';
@@ -765,6 +1923,11 @@ const nativeDecals=embedded?new NativeDecals(scene,(center,radius)=>{
 },renderer):null;
 window.addEventListener('pagehide',()=>nativeDecals?.dispose(),{once:true});
 const textures=new Map(),loader=new T.TextureLoader(),texturePromises=[];let sourceModelBases={entries:{}},rifleCompass=null;
+// Additive self-illumination quads (first-person displays): H3EK self_illumination_fx calc_self_illumination_simple_with_alpha_mask_ps
+// scales the glow by the self-illum map's alpha (result.rgb *= result.a * intensity); option 8 of the self_illumination category
+// (options[6]). Source-alpha on the additive blend applies that mask (the assault rifle's display plate added its whole backlight
+// at full strength under One/One, washing the ammo counter's cyan). simple (1) and the others keep One.
+function nativeSelfIllumBlendSrc(native){return native?.options?.[6]===8?T.SrcAlphaFactor:T.OneFactor;}
 function texture(file,colorSpace=T.SRGBColorSpace,tiling=[1,1]){if(!file)return null;const key=JSON.stringify([file,colorSpace,tiling]);if(!textures.has(key)){let resolve;texturePromises.push(new Promise(r=>resolve=r));const tex=loader.load('assets/'+file,resolve,undefined,resolve);tex.colorSpace=colorSpace;tex.repeat.fromArray(tiling);tex.wrapS=tex.wrapT=T.RepeatWrapping;tex.anisotropy=renderer.capabilities.getMaxAnisotropy();textures.set(key,tex);}return textures.get(key);}
 // Exported Halo UVs retain DirectX top-origin V, matching the DDS bitmap rows.
 // Lazy weapon/arm rigs reuse these images, including the current player bodies.
@@ -790,11 +1953,13 @@ window.addEventListener('pagehide',()=>prototypeGeometry.dispose(),{once:true});
 function model(data,color=0xffffff){
  const basis=data.nativeModelBasis;
  if(basis&&basis.meshes.length!==data.meshes.length)throw Error('Authored model basis mesh count changed');
- const root=new T.Group(),bones=data.bones.map(b=>{const o=new T.Bone();o.name=b.name;o.position.fromArray(b.position);o.quaternion.fromArray(b.rotation);o.scale.fromArray(b.scale);return o;});
+ const root=new T.Group(),bones=data.bones.map(b=>{const o=new TraversalBone();o.name=b.name;o.position.fromArray(b.position);o.quaternion.fromArray(b.rotation);o.scale.fromArray(b.scale);return o;});
  data.bones.forEach((b,i)=>(b.parent<0?root:bones[b.parent]).add(bones[i]));root.updateMatrixWorld(true);const skeleton=new T.Skeleton(bones);skeleton.calculateInverses();
+ // Bones carry no drawables: leave them out of every per-frame scene walk and render (bone-traversal.js).
+ pruneBoneTraversal(root);
  const used=new Set(data.meshes.flatMap(m=>m.groups.map(g=>g.material)));data.materials.forEach((m,i)=>{if(m.preload)used.add(i);});
  const materials=data.materials.map((m,i)=>new T.MeshStandardMaterial({map:used.has(i)?modelTexture(m.baseMap?.file||m.texture,T.SRGBColorSpace,m.baseMap?.tiling):null,normalMap:used.has(i)&&m.normalMap?modelTexture(m.normalMap.file,T.NoColorSpace,m.normalMap.tiling):null,color:/^(ones|tens)$/.test(m.name)?0x144858:/visor/.test(m.name)?0xffc859:/rubber|techsuit/.test(m.name)?0x8c9399:color,metalness:/metal|visor/.test(m.name)?.45:.15,roughness:/visor/.test(m.name)?.2:.65,transparent:m.nativeShader?.blend===3,depthWrite:m.nativeShader?.blend!==3,visible:!m.unsupported,side:T.DoubleSide}));
- for(const [i,m]of data.materials.entries()){const native=m.nativeShader;if(!native)continue;const tint=native.constants.self_illum_color?.slice(0,3)||[1,1,1],gain=native.constants.self_illum_intensity?.[0]??1,map=native.selfIllum?modelTexture(native.selfIllum.file,T.SRGBColorSpace,native.selfIllum.transform.slice(0,2)):null;if(map)map.offset.set(...native.selfIllum.transform.slice(2));if(native.blend===1&&(/^(ones|tens)$/.test(m.name)||map)){materials[i].dispose();materials[i]=new T.MeshBasicMaterial({map,color:new T.Color(...tint).multiplyScalar(gain),transparent:true,blending:T.CustomBlending,blendSrc:T.OneFactor,blendDst:T.OneFactor,depthWrite:false,side:T.DoubleSide,toneMapped:false});materials[i].userData.nativeDisplay={tint,gain};}else if(map){materials[i].emissiveMap=map;materials[i].emissive.setRGB(...tint);materials[i].emissiveIntensity=gain;}}
+ for(const [i,m]of data.materials.entries()){const native=m.nativeShader;if(!native)continue;const tint=native.constants.self_illum_color?.slice(0,3)||[1,1,1],gain=native.constants.self_illum_intensity?.[0]??1,map=native.selfIllum?modelTexture(native.selfIllum.file,T.SRGBColorSpace,native.selfIllum.transform.slice(0,2)):null;if(map)map.offset.set(...native.selfIllum.transform.slice(2));if(native.blend===1&&(/^(ones|tens)$/.test(m.name)||map)){materials[i].dispose();materials[i]=new T.MeshBasicMaterial({map,color:new T.Color(...tint).multiplyScalar(gain),transparent:true,blending:T.CustomBlending,blendSrc:nativeSelfIllumBlendSrc(native),blendDst:T.OneFactor,depthWrite:false,side:T.DoubleSide,toneMapped:false});materials[i].userData.nativeDisplay={tint,gain};}else if(map){materials[i].emissiveMap=map;materials[i].emissive.setRGB(...tint);materials[i].emissiveIntensity=gain;}}
  if((!embedded||prototypeFlags.objectLighting===false)&&data.tag==='objects\\characters\\elite\\mp_elite\\mp_elite')
   data.materials.forEach((source,i)=>{if(materials[i].isMeshStandardMaterial)installEliteAlbedo(materials[i],source,T);});
  // PROTOTYPE C2: source/basis identity shares only finalized immutable buffers.
@@ -817,7 +1982,7 @@ function model(data,color=0xffffff){
   }
   // The scope binding comes from the loaded map's prepared scene (MapViewfinders).
   if(m.nativeViewfinder)mapViewfinders.register(materials,i,data.tag,m.name);
-  else if(m.nativeShader?.blend===1){const material=materials[i];material.transparent=true;material.blending=T.CustomBlending;material.blendSrc=T.OneFactor;material.blendDst=T.OneFactor;material.depthWrite=false;}
+  else if(m.nativeShader?.blend===1){const material=materials[i];material.transparent=true;material.blending=T.CustomBlending;material.blendSrc=material.userData.nativeDisplay?material.blendSrc:T.OneFactor;material.blendDst=T.OneFactor;material.depthWrite=false;}
  }
  rifleCompass?.attach(data,materials);
  for(const [index,m]of materials.entries()){
@@ -854,11 +2019,52 @@ function model(data,color=0xffffff){
  return rig;
 }
 function world(o){return o.getWorldPosition(v());}
-function marker(rig,name){return rig.data.markers.find(m=>m.name===name)?.instances[0]
- ??(name==='right_hand'&&rig.data.schema==='halo3-elite-base/v1'?rig.data.markers.find(m=>m.name==='right_hand_elite')?.instances[0]:null);}
 function markerWorld(rig,name){const m=marker(rig,name)||(name==='muzzle_flash'&&rig.data.tag?.includes('\\missile_pod\\')?marker(rig,'primary_trigger'):null);return m?rig.bones[m.bone].localToWorld(v(...m.position)):world(rig.root);}
 function label(text,color){const c=document.createElement('canvas');c.width=512;c.height=80;const x=c.getContext('2d');x.fillStyle='#08101dd9';x.roundRect(2,2,508,76,14);x.fill();x.font='500 29px system-ui';x.textAlign='center';x.fillStyle=color;x.fillText(text,256,49);const tex=new T.CanvasTexture(c),s=new T.Sprite(new T.SpriteMaterial({map:tex,depthTest:true}));s.scale.set(.72,.1125,1);return s;}
 let animationLibrary,animationState=null,data,actors=[],fp,fpGun,time=0,playing=true,view='third',azimuth=-1.05,elevation=.27,distance=1.85,drag=null;
+let playerGroundingIndex=null;
+// Actor pose data path (slice/actor-pose.js): the same module runs in the frame's sim worker over its own replay.
+// Native player motion comes from the sim worker's simulations (shipped rows, actor-pose.js) once its pose world is
+// up; HaloPrototype.simWorkerMotion=false keeps every life's simulation on this thread.
+const nativeMotionSource=()=>{const sim=(window.HaloHost||window.parent)?.HaloFrameSim;return embedded&&window.HaloPrototype?.simWorkerMotion!==false&&window.HaloPrototype?.simWorkerPoses!==false&&sim?.poses?.ready&&!sim.poses.error?'worker':'local';};
+let nativeTileArmsPass=false;const nativeTileDeathDiag=new Map();
+const actorPose=createActorPoseSystem({window,embedded,data:()=>data,mapData:()=>mapData,mapMesh:()=>mapMesh,mapCollision:()=>mapCollision,collisionSource:()=>nativeImpactScene?.mapCollision?.collision,bipedCamera:()=>bipedCamera,playerGroundingIndex:()=>playerGroundingIndex,weaponBundles:()=>weaponBundles,animationLibrary:()=>animationLibrary,actors:()=>actors,machineSupport:()=>window.HaloPrototype?.machineSupport===false?null:nativeMachineCollision(),motionSource:nativeMotionSource,tileDraw:()=>tileDraw||nativeTileArmsPass});
+const {crouchTimelineFor,bodyStance,withBodyStance,livingCollision,bodyAirborne,bodyPoseAirborne,nativeLegBase,bodyLandingBlend,groundFitTimeline,applyGroundFit,nativeLocomotion,bodyPoseHistory,bodyInputsAt,nativeBodyFacing,eliteStance,bodyUnitAction,filmOwnerSlot,nativeMotionEntry,nativeMotionPose,ownerSimMotion,ownerSimTag,withOwnerSim,nativePlayerPosition,marker,poseStandardBody}=actorPose;
+// Timeline pre-fill in idle time (actor-pose.js prefillTimelines, 11-28): the lives' grounding / facing / locomotion timelines are
+// filled ahead so a seek does not fill them from each life's start in one draw. requestIdleCallback runs only when this thread has
+// nothing else to do, so playback keeps its frames; each slice takes at most 8 ms of the idle period. Status: slicePreview.timelinePrefill.
+// A busy multi-view grid leaves almost no idle periods (11-28 Sandtrap in app: 2.5 s of slices in 140 s, 14 of 171 lives
+// still cold), so a slice also runs when no idle period came within PREFILL_STARVED_MS (requestIdleCallback timeout), with a
+// smaller budget. Only when slices run changes, not what they fill. HaloPrototype.nativeTimelinePrefillStarvedMs (0 = idle only).
+// 11-28 evening, measured in app (Sandtrap, dist 20:08): at a 50 ms timeout the starved slices cost 45 ms/s of the 3D frame
+// thread in first person and 34 ms/s in multi-view, and still ran 140 s in. A 250 ms timeout (tried 11-28 night) only postponed
+// that one-off work: after ~190 s in the grid 51-61 of 171 lives were filled (vs 131 at 50 ms), so multi-view seeks landed on
+// cold lives and lagged again (user 11-29). Kept at 50 ms.
+const PREFILL_STARVED_MS=50,PREFILL_STARVED_BUDGET=4;let timelinePrefillIdle=null,timelinePrefillStarved=0;
+function scheduleTimelinePrefill(){
+ if(timelinePrefillIdle!==null||typeof requestIdleCallback!=='function'||window.HaloPrototype?.nativeTimelinePrefill===false)return;
+ const starvedMs=Number(window.HaloPrototype?.nativeTimelinePrefillStarvedMs??PREFILL_STARVED_MS);
+ timelinePrefillIdle=requestIdleCallback(deadline=>{
+  timelinePrefillIdle=null;const starved=deadline.didTimeout===true;if(starved)timelinePrefillStarved++;
+  const budget=starved?PREFILL_STARVED_BUDGET:Math.min(8,deadline.timeRemaining()-1);if(budget<1){scheduleTimelinePrefill();return;}
+  let r;try{r=actorPose.prefillTimelines(budget,data?.clock);}catch(error){window.slicePreview.timelinePrefill={error:String(error?.message||error)};return;}
+  // Then the vehicles' wheel / steering histories (vehicle-playback.js prefillMotion, exact for the same reason).
+  // HaloPrototype.nativeVehicleMotionPrefill=false: players only.
+  // A sampler that is complete returns at once (its own done set; a new film has a new sampler).
+  let vehicles=window.slicePreview.timelinePrefill?.vehicles??null;
+  if(r.state==='complete'&&window.HaloPrototype?.nativeVehicleMotionPrefill!==false){
+   const host=window.HaloHost||window.parent,sampler=host.HaloVisibleVehicleTimeline,last=host.HALO_REPLAY?.playerInputFrames?.at(-1)?.key?.[0];
+   if(typeof sampler?.prefillMotion==='function'){try{vehicles=sampler.prefillMotion(budget,data?.clock??0,Number.isFinite(last)?last:null);}catch(error){vehicles={state:'error',error:String(error?.message||error)};}
+    if(vehicles.state==='filling')r={...r,state:'filling'};}
+  }
+  window.slicePreview.timelinePrefill={...r,...actorPose.prefillStatus(),starvedSlices:timelinePrefillStarved,vehicles};
+  // Filling: the next idle period; waiting for sources or settling: look again in half a second; complete: the next draw asks again.
+  if(r.state==='filling')scheduleTimelinePrefill();else if(r.state!=='complete'&&r.state!=='off'){timelinePrefillIdle=-1;setTimeout(()=>{timelinePrefillIdle=null;scheduleTimelinePrefill();},500);}
+ },starvedMs>0?{timeout:starvedMs}:undefined);
+}
+// The seated rider's held weapon as its animation labels (vehicle-seats.js route: the seat idle follows the rider's weapon class), or
+// null when the weapon has no loaded profile (the seat then keeps its class-'any' route).
+function seatRiderWeapon(actor){const profile=weaponBundles.get(data?.actorWeapons?.[actor.track.id]?.id)?.library?.profile;return profile?.weaponClass?{weaponClass:profile.weaponClass,weaponType:profile.weaponType??null}:null;}
 function assignReplayActors(tracks){
  // The packet puts its focus first. A POV reorder must not move an unchanged
  // body lifetime onto another rig, rebuilding armor and weapon resources.
@@ -868,6 +2074,8 @@ function assignReplayActors(tracks){
  const sameLife=(a,b)=>a===b||!!a&&!!b&&a.id!=null&&a.lifetime!=null&&a.id===b.id&&a.lifetime===b.lifetime;
  for(let i=0;i<count;i++)for(const actor of available)if(sameLife(actor.track,tracks[i])){next[i]=actor;available.delete(actor);break;}
  for(let i=0;i<count;i++)if(!next[i]){const actor=available.values().next().value;available.delete(actor);next[i]=actor;}
+ // A rig taking another lifetime (or a released one) changes the posed world; a reorder does not.
+ if(next.some((actor,i)=>!sameLife(actor.track,tracks[i]))||[...available].some(actor=>actor.track))worldTick.invalidate('actors');
  for(let i=0;i<count;i++)next[i].track=tracks[i];
  for(const actor of available){actor.track=null;next.push(actor);}
  // Preserve packet iteration order for focus/overlay/physics consumers. Keep
@@ -944,20 +2152,25 @@ function updateArmor(rig,track,clock,order){
     let next=eliteArmorModelDataCache.get(usable.key);
     if(!next){next=buildArmorModelData(rig.armorBodyBase,eliteArmorMeshSource,usable);eliteArmorModelDataCache.set(usable.key,next);}
     for(const mesh of rig.bodyMeshes)rig.root.remove(mesh);
-    rig.bodyMeshes=prototypeGeometry.acquire(next,next.nativeModelBasis,true,false).map(g=>{
-     const mesh=prototypeGeometry.createSkinnedMesh(g,rig.materials);mesh.frustumCulled=false;rig.root.add(mesh);mesh.bind(rig.skeleton,new T.Matrix4());return mesh;
-    });
-    rig.data=next;rig.armorSelectionKey=usable.key;
+    const sets=rig.armorMeshSets??=new Map();let set=sets.get(usable.key);
+    if(set)for(const mesh of set.bodyMeshes)rig.root.add(mesh);
+    else{
+     set={data:next,bodyMeshes:prototypeGeometry.acquire(next,next.nativeModelBasis,true,false).map(g=>{
+      const mesh=prototypeGeometry.createSkinnedMesh(g,rig.materials);mesh.frustumCulled=false;rig.root.add(mesh);mesh.bind(rig.skeleton,new T.Matrix4());return mesh;
+     })};
+     sets.set(usable.key,set);
+    }
+    rig.bodyMeshes=set.bodyMeshes;rig.data=set.data;rig.armorSelectionKey=usable.key;
     rig.armorShield?.refresh(rig.bodyMeshes);rig.armorCamo?.refresh();prepareActorBounds(rig.root);preparePlayerNameBounds(rig.bodyMeshes);
    }
-   tintArmor(rig,track,clock,order,armorCustomization);
+   tintArmor(rig,track,clock,order,armorCustomization,(window.HaloHost||window.parent).HALO_REPLAY?.gameVariant?.teamsEnabled);
    rig.root.userData.armorGeometryStatus=selection.status;
    rig.root.userData.armorGeometryMissing=[...selection.missing,...(emblemVisible(rig.root.userData.emblemStatus)?[]:[rig.root.userData.emblemStatus])];
    rig.root.userData.armorGeometryMeshes=usable.meshIds.length;
    rig.root.userData.armorGearMeshes=0;
    return;
   }
-  tintArmor(rig,track,clock,order,armorCustomization);
+  tintArmor(rig,track,clock,order,armorCustomization,(window.HaloHost||window.parent).HALO_REPLAY?.gameVariant?.teamsEnabled);
   rig.root.userData.armorGeometryStatus='source-elite-base';
   rig.root.userData.armorGeometryMissing=['variant-selection-unavailable',...(emblemVisible(rig.root.userData.emblemStatus)?[]:[rig.root.userData.emblemStatus])];
   rig.root.userData.armorGeometryMeshes=rig.data.meshes.length;
@@ -969,12 +2182,19 @@ function updateArmor(rig,track,clock,order){
   const selection=selectArmorMeshes(resolved,armorMeshSource,armorCustomization,armorGearSource);
   const usable=selection.meshIds.length?selection:baseArmorMeshes(rig.armorBodyBase,armorMeshSource);
   if(rig.armorSelectionKey!==usable.key){
-   const next=armorModelData(rig.armorBodyBase,usable);
+   // Mesh sets are kept per armor selection: the shared first-person arms rig follows another player on every
+   // multi-view tile draw, and re-skinning its body meshes each time cost more than the draw itself.
    for(const mesh of rig.bodyMeshes)rig.root.remove(mesh);
-   rig.bodyMeshes=prototypeGeometry.acquire(next,next.nativeModelBasis,true,coalesceSpartanBody(next)).map(g=>{
-    const mesh=prototypeGeometry.createSkinnedMesh(g,rig.materials);mesh.frustumCulled=false;rig.root.add(mesh);mesh.bind(rig.skeleton,new T.Matrix4());return mesh;
-   });
-   rig.data=next;rig.armorSelectionKey=usable.key;
+   const sets=rig.armorMeshSets??=new Map();let set=sets.get(usable.key);
+   if(set)for(const mesh of set.bodyMeshes)rig.root.add(mesh);
+   else{
+    const next=armorModelData(rig.armorBodyBase,usable);
+    set={data:next,bodyMeshes:prototypeGeometry.acquire(next,next.nativeModelBasis,true,coalesceSpartanBody(next)).map(g=>{
+     const mesh=prototypeGeometry.createSkinnedMesh(g,rig.materials);mesh.frustumCulled=false;rig.root.add(mesh);mesh.bind(rig.skeleton,new T.Matrix4());return mesh;
+    })};
+    sets.set(usable.key,set);
+   }
+   rig.bodyMeshes=set.bodyMeshes;rig.data=set.data;rig.armorSelectionKey=usable.key;rig.armorSelected=usable.selected??null;rig.armorMarkerInstances=null;
    if(usable.gearMeshIds?.length&&usable.gearMarker&&armorGearSource){
     const nextGear=armorGearData(usable),gearKey=usable.gearMeshIds.join(',');
     let gear=rig.armorGearRig;
@@ -995,12 +2215,31 @@ function updateArmor(rig,track,clock,order){
   rig.root.userData.armorGeometryMeshes=usable.meshIds.length;
   rig.root.userData.armorGearMeshes=usable.gearMarker?usable.gearMeshIds?.length??0:0;
  }
- tintArmor(rig,track,clock,order,armorCustomization);
+ tintArmor(rig,track,clock,order,armorCustomization,(window.HaloHost||window.parent).HALO_REPLAY?.gameVariant?.teamsEnabled);
 }
 let animationFidelityOverride=new URLSearchParams(location.search).get('nativeAnimation')==='strict'?'native-strict':null;
 function animationFidelityMode(){return animationFidelityOverride??(data?.animationFidelityMode==='native-strict'?'native-strict':'reconstruction');}
 function strictNativeAnimation(){return animationFidelityMode()==='native-strict';}
 const weaponBundles=new Map();
+// Elite players' first-person bundles (first-person-species.js): the same weapon profile with the Elite representation's hands
+// and the weapon's Elite first-person clips, as halo3.dll takes both from the player's representation. Built only for a film
+// with an Elite player; HaloPrototype.eliteFirstPerson=false keeps every player on the Spartan set.
+const eliteWeaponBundles=new Map();
+function firstPersonBundle(id,track,clock=Infinity,order=Infinity){
+ const own=eliteWeaponBundles.size&&track&&recordedAppearance(track,clock,order)?.model===1?eliteWeaponBundles.get(id):null;
+ return own??weaponBundles.get(id);
+}
+function* firstPersonBundles(){yield* weaponBundles.values();yield* eliteWeaponBundles.values();}
+let replayTrackLookup=null;
+function replayTrack(id){
+ const tracks=(window.HaloHost||window.parent).HALO_REPLAY?.tracks;if(!tracks||id==null)return null;
+ if(replayTrackLookup?.tracks!==tracks)replayTrackLookup={tracks,byId:new Map(tracks.map(t=>[t.id,t]))};
+ return replayTrackLookup.byId.get(id)??null;
+}
+// Stage 2 step 2 counters: bodies posed from the sim worker's arrays, verified against this thread, rejected and why.
+const workerPoseStats={applied:0,verified:0,mismatches:0,maxDifference:0,lastMismatch:null,rejected:{}};
+// This draw's support world key (scene collision, placed-object triangle signature), computed once per packet.
+const supportKeyCache={data:null,key:null};
 let spartanPhysics,elitePhysics=null;
 const animationBeta={schema:'mcc-animation-beta/v1',profileCount:0,baselineWorldRigs:0,worldRigs:0,firstPersonRigs:0,gunBuilds:0,firstPersonBuilds:0,buildMs:0,frameCount:0,frameMs:0,coldFrameMaxMs:0,steadySamples:0,poseMs:0,deathWorkMs:0,p95FrameMs:null,activeProfile:null,deathMode:embedded?'cached':'live',activeDeaths:0,animatedCorpses:0,fallbackCorpses:0,physicsSteps:0,ragdollCalls:0,poseCalls:0};
 const betaFrameSamples=[];
@@ -1010,7 +2249,7 @@ const betaFrameSamples=[];
 let betaCamoReady=false,betaPoseMs=0,betaCorpseMs=0,betaLiveDeaths=!embedded;
 function attachFirstPersonShield(bundle){
  if(bundle.fp&&!bundle.shieldArms&&firstPersonShieldSettings){
-  bundle.shieldArms=attachNativeShield(bundle.fp,nativeShieldMaterial(firstPersonShieldSettings,...firstPersonShieldNoise));
+  bundle.shieldArms=attachNativeShield(bundle.fp,nativeShieldMaterial(firstPersonShieldSettings,...firstPersonShieldNoise),{impact:false});
   bundle.fp.armorShield=bundle.shieldArms;
  }
 }
@@ -1055,6 +2294,36 @@ function mountOnHandMarker(rig,gun,markerName){
  gun.root.position.copy(rig.root.worldToLocal(markerWorld(rig,markerName)));
  gun.root.quaternion.copy(rig.root.getWorldQuaternion(q()).invert().multiply(bone.getWorldQuaternion(q())).multiply(q().fromArray(hand.rotation)));
  updateModelWorld(gun.root);return true;
+}
+// Weapon IK (native-weapon-ik.js): after the held weapon sits on the hand marker, the unit's hands are pulled onto the
+// weapon's markers listed by the graph's weapon ik blocks for (mode, weapon class), weighted by mixing-board fader 5.
+// graphKey: 'spartan' | 'elite'; mode: the unit's animation mode label (combat, crouch, or a seat mode such as warthog_p).
+// The unit state (+0x90) is not tracked: its blocking values are dead, flying, resurrect, exit, user animation and the
+// graph's h_ping, which the Spartan graph does not have. HaloPrototype.nativeWeaponIk=false turns it off.
+let weaponIkTable=null;
+const weaponIkStats={applied:0,skipped:0,lastMoved:null};
+function applyActorWeaponIk(actor,track,clock,{rig,gun,graphKey,mode,dual}){
+ if(window.HaloPrototype?.nativeWeaponIk===false||!weaponIkTable||!gun?.bones||!track)return 0;
+ const held=data.actorWeapons?.[track.id],library=weaponBundles.get(held?.id)?.library||actor.library||null;
+ const cls=library?.nativeWeaponClass;if(!cls){weaponIkStats.skipped++;return 0;}
+ const points=weaponIkPoints(weaponIkTable.graphs?.[graphKey],mode,cls);if(!points.length)return 0;
+ // Action channel 0: the body action as the unit plays it (unitBodyAction phase), its playback flags from the graph.
+ const rate=data.rate?.value??60,raw=data.actions?.[track.id],action=raw&&library.unitBodyAction?library.unitBodyAction(raw,rate):raw??null;
+ const label=action?bodyActionLabel(action):null;
+ const route=action?(library.nativeActionClipRoutes?.[action.bodyClip||library.profile?.thirdPersonAnimations?.[label]]||library.nativeActionRoutes?.[label]):null;
+ const flags=route?(library.nativeActionGraph?.Animations?.[route.id]?.PlaybackFlags?.value|0):0;
+ const on=!dual&&weaponIkAllowed({actionLabel:label,playbackFlags:flags});
+ const fader=actor.weaponIkFader??=new WeaponIkFader();
+ const weight=fader.update(clock/rate,on,!!(flags&PLAYBACK_DISABLE_INTERPOLATION_IN));
+ actor.weaponIk={mode,class:cls,action:label,on,weight};
+ if(!(weight>0))return 0;
+ const moved=applyWeaponIk(rig,gun,points,weight);
+ if(moved.length){
+  // The arm changed after the worker's pose: the native view reads the rig's bones instead of the worker transforms.
+  if(rig.bones?.length)nativeViewWorkerPoses.delete(rig.bones[0]);
+  weaponIkStats.applied++;weaponIkStats.lastMoved={trackId:track.id,bones:moved.map(i=>rig.bones[i]?.name),weight};
+ }
+ return moved.length;
 }
 // First-person dual wielding (native-dual-wield.js, 0x1802C4990 / 0x1802C0D20 / 0x1802320B8).
 // Slot 0 is the primary weapon's "dual" first-person clips on the hands and right gun; slot 1
@@ -1118,7 +2387,7 @@ async function prewarmRecordedFirstPerson(replay,profileTags){
  let createdProfiles=0,createdSecondary=0;
  // One retained arms/gun pair per observed primary profile, plus one left gun
  // per observed secondary profile. No actor-count multiplier or replay sampling.
- for(const id of primary){const bundle=weaponBundles.get(id);if(!bundle.fp){ensureFirstPerson(bundle);bundle.fp.root.visible=bundle.fpGun.root.visible=false;createdProfiles++;}const pause=scheduler.checkpoint('first-person-sources');if(pause)await pause;}
+ for(const id of primary)for(const bundle of [weaponBundles.get(id),eliteWeaponBundles.get(id)]){if(bundle&&!bundle.fp){ensureFirstPerson(bundle);bundle.fp.root.visible=bundle.fpGun.root.visible=false;createdProfiles++;}const pause=scheduler.checkpoint('first-person-sources');if(pause)await pause;}
  for(const id of secondary){const bundle=weaponBundles.get(id);if(!bundle.fpGunLeft){ensureFirstPersonLeft(bundle).root.visible=false;createdSecondary++;}const pause=scheduler.checkpoint('secondary-hand-sources');if(pause)await pause;}
  return {profiles:[...primary],secondaryProfiles:[...secondary],createdProfiles,createdSecondary,durationMs:performance.now()-startedAt};
 }
@@ -1156,7 +2425,7 @@ async function prewarmRecordedEnvironment(replay,environment){
 function applyFirstPersonDual(focus,clock,orient,rootPosition){
  const dual=data.firstPersonDual;
  if(!dual||dual.right?.status!=='resolved'||dual.left?.status!=='resolved'){window.slicePreview.firstPersonDual=dual?{status:'unresolved',right:dual.right?.status??null,left:dual.left?.status??null}:null;return null;}
- const right=weaponBundles.get(dual.right.profileId),left=weaponBundles.get(dual.left.profileId);
+ const right=firstPersonBundle(dual.right.profileId,focus.track,clock,data.order??Infinity),left=firstPersonBundle(dual.left.profileId,focus.track,clock,data.order??Infinity);
  if(!right||!left||right.library!==animationLibrary){window.slicePreview.firstPersonDual={status:'profile-unavailable',right:dual.right.profileId,left:dual.left.profileId};return null;}
  const rightIdle=dualClipKey(right.library,dual.right.clips.idle),leftIdle=dualClipKey(left.library,dual.left.clips.idle);
  if(!rightIdle||!leftIdle){window.slicePreview.firstPersonDual={status:'clip-unavailable',right:dual.right.clips.idle,left:dual.left.clips.idle};return null;}
@@ -1213,10 +2482,10 @@ function applyFirstPersonDual(focus,clock,orient,rootPosition){
   limitations:'clip phase/moving overlay reconstructed; variant picks use the chain head (native local LCG not in the film)'};
  return {pose:hands,selected:handStates[0]?.status==='action'?'dual '+handStates[0].label:'dual idle',frame:p0.frame,action:null,dual:true};
 }
-function activateWeapon(profile){
- const bundle=weaponBundles.get(profile?.id)||weaponBundles.values().next().value;
+function activateWeapon(profile,track=null,clock=Infinity,order=Infinity){
+ const bundle=firstPersonBundle(profile?.id,track,clock,order)||weaponBundles.values().next().value;
  if(!bundle)throw Error('Animation beta has no first-person weapon profile');
- for(const b of weaponBundles.values()){if(b.fp)b.fp.root.visible=false;if(b.fpGun)b.fpGun.root.visible=false;if(b.fpGunLeft)b.fpGunLeft.root.visible=false;b.shieldArms?.update(null);}
+ for(const b of firstPersonBundles()){if(b.fp)b.fp.root.visible=false;if(b.fpGun)b.fpGun.root.visible=false;if(b.fpGunLeft)b.fpGunLeft.root.visible=false;b.shieldArms?.update(null);}
  ensureFirstPerson(bundle);fp=bundle.fp;fpGun=bundle.fpGun;animationLibrary=bundle.library;animationBeta.activeProfile=bundle.profile.id;
 }
 const ammoTextures=Array.from({length:10},(_,i)=>texture('ammo-'+i+'.png'));
@@ -1276,11 +2545,12 @@ function pose(actor,sample,clock,dead=false){
  actor.seatAnimation=null;
  actor.nativeCaptured=null;actor.nativePoseStatus='unavailable';actor.airborne=null;actor.elitePoseState=null;
  actor.carriedCandidates=[];actor.leftGun=null;for(const g of actor.guns.values())if(g.leftHand)g.root.visible=false;
+ const partOn=window.HaloPrototype?.drawPhaseTimings===true,part=(k,t0)=>{if(!partOn)return;const ms=performance.now()-t0,p=globalThis.__h3PoseParts??(globalThis.__h3PoseParts={}),e=p[k]??(p[k]=[0,0,0]);e[0]+=ms;e[1]=Math.max(e[1],ms);e[2]++;};let partT=performance.now();
  if(embedded){const id=data.actorWeapons?.[actor.track.id]?.id;actor.gun=ensureActorGun(actor,id);for(const gun of actor.guns.values())gun.root.visible=gun===actor.gun;actor.library=weaponBundles.get(id)?.library||animationLibrary;}
  const {rig,gun,track}=actor;rig.reset();gun.reset();rig.root.position.fromArray(sample.position);
  if(embedded)updateAmmoDisplay(gun,data.actorWeapons?.[track.id]?.loaded??null);
  const aim=sample.aim?.direction??[1,0,0],yaw=Math.atan2(aim[1],aim[0]),pitch=Math.asin(Math.max(-1,Math.min(1,aim[2])));
- rig.root.rotation.set(0,0,yaw);updateModelWorld(rig.root);
+ rig.root.rotation.set(0,0,yaw);updateModelWorld(rig.root);part('gun-reset',partT);partT=performance.now();
  if(strictNativeAnimation()){
   const observed=actor.rigVariant==='spartan'?strictNativeBodySample(track,clock):{status:'unsupported-native-body-rig'};
   if(!dead&&observed.sample&&nativeCapturedPoses?.apply(rig,observed.sample)===true){
@@ -1319,19 +2589,21 @@ function pose(actor,sample,clock,dead=false){
   actor.sample=sample;actor.aim=aim;actor.speed=0;actor.reload=Infinity;
   actor.label.visible=false;actor.flash.visible=false;gun.root.visible=false;return;
  }
- if(sample.vehicleSeat&&(currentSupportAnimations()?.applySeat(actor,sample,clock,{shots:data.shots,order:data.order??Infinity})||currentVehicleSeats()?.apply(actor,sample,clock,actor.library||animationLibrary))){
+ if(sample.vehicleSeat&&(currentSupportAnimations()?.applySeat(actor,sample,clock,{shots:data.shots,order:data.order??Infinity})||currentVehicleSeats()?.apply(actor,sample,clock,actor.library||animationLibrary,seatRiderWeapon(actor)))){
   if(actor.rigVariant==='elite')actor.elitePoseState={clip:actor.seatAnimation.name,frame:actor.seatAnimation.frame,
    phaseSource:actor.seatAnimation.phaseSource,provenance:'installed-map-elite-seat-graph/film-clock-reconstruction'};
   actor.sample=sample;actor.aim=aim;actor.speed=0;actor.reload=Infinity;actor.airborne=null;actor.label.visible=false;actor.flash.visible=false;
   for(const carried of actor.guns.values())carried.root.visible=false;
   if(/AllowsWeapons/.test(sample.vehicleSeat.flags)&&data.supported.includes(track.id)){
    const hand=marker(rig,'right_hand'),bone=rig.bones[hand.bone];gun.root.position.copy(rig.root.worldToLocal(markerWorld(rig,'right_hand')));gun.root.quaternion.copy(rig.root.getWorldQuaternion(q()).invert().multiply(bone.getWorldQuaternion(q())).multiply(q().fromArray(hand.rotation)));gun.root.visible=true;updateModelWorld(gun.root);
+   // Weapon IK of the seat mode (warthog_p rifle/pistol/missile: left hand onto the weapon).
+   if(actor.seatAnimation?.label)applyActorWeaponIk(actor,track,clock,{rig,gun,graphKey:actor.rigVariant==='elite'?'elite':'spartan',mode:actor.seatAnimation.label,dual:!!dualHands(data.actorWeapons?.[track.id])});
   }
   return;
  }
  if(actor.rigVariant==='elite'){
   actor.motion=recordedMotion(track,clock,{...data.samplingOptions,order:data.order??Infinity});
-  actor.airborne=bodyAirborne(track,clock);
+  actor.airborne=withOwnerSim(track,clock,()=>bodyAirborne(track,clock));
   const localVelocity=v(...actor.motion.velocity).applyAxisAngle(axisZ,-yaw);
   const supportProfile=embedded?{...weaponBundles.get(data.actorWeapons?.[track.id]?.id)?.profile,...data.actorWeapons?.[track.id]}:data.weaponProfile;
   const supportPose=currentSupportAnimations()?.applyCarry(actor,supportProfile,{clock,order:data.order??Infinity,velocity:localVelocity,pitch,airborne:actor.airborne,action:data.actions?.[track.id],since:supportProfile?.since,shots:data.shots,locomotion:window.HaloPrototype?.nativeLocomotion!==false?nativeLocomotion:null});
@@ -1340,13 +2612,13 @@ function pose(actor,sample,clock,dead=false){
   const stance=eliteBundle===eliteReferencePose?eliteStance(track,clock,eliteBundle):null;
   actor.elitePoseState=supportPose||applyEliteAnimatedPose(rig,eliteBundle,{clock,lifeStart:track.start?.[0]??0,
    localVelocity:localVelocity.toArray(),airborne:actor.airborne,track,order:data.order??Infinity,stance,
-   historyToken:window.parent.HaloBodyAnimationSource,
-   historicalInputs:!carriedPod?t=>{if(t<track.start[0])return null;const sample=historicalBodySample(window.parent.HaloPlayback,track,t,window.parent.HALO_REPLAY.rate.value,data.samplingOptions);if(!sample?.position)return null;const motion=recordedMotion(track,t),aim=sample.aim?.direction??[1,0,0],yaw=Math.atan2(aim[1],aim[0]);return {clock:t,lifeStart:track.start[0],track,localVelocity:new T.Vector3(...motion.velocity).setZ(0).applyAxisAngle(axisZ,-yaw).toArray(),airborne:bodyAirborne(track,t),stance:eliteStance(track,t,eliteBundle),action:window.parent.HaloBodyAnimationSource?.sample(track,t).action};}:null,
+   historyToken:(window.HaloHost||window.parent).HaloBodyAnimationSource,
+   historicalInputs:!carriedPod?t=>{if(t<track.start[0])return null;const sample=historicalBodySample((window.HaloHost||window.parent).HaloPlayback,track,t,(window.HaloHost||window.parent).HALO_REPLAY.rate.value,data.samplingOptions);if(!sample?.position)return null;const motion=recordedMotion(track,t),aim=sample.aim?.direction??[1,0,0],yaw=Math.atan2(aim[1],aim[0]);return {clock:t,lifeStart:track.start[0],track,localVelocity:new T.Vector3(...motion.velocity).setZ(0).applyAxisAngle(axisZ,-yaw).toArray(),airborne:bodyAirborne(track,t),stance:eliteStance(track,t,eliteBundle),action:(window.HaloHost||window.parent).HaloBodyAnimationSource?.sample(track,t).action};}:null,
    applyAction:!carriedPod?(action,mode)=>eliteBodyActions?.apply(rig,action,{mode}):null});
   // Throw, melee, reload, fire, ready and put away on the installed Elite graph (elite-body-actions.js).
   const eliteAction=!supportPose&&!carriedPod&&!actor.elitePoseState?.historicalComposition?eliteBodyActions?.apply(rig,data.actions?.[track.id],{mode:stance?.mode==='crouch'?'crouch':'combat'}):null;
   if(eliteAction)actor.elitePoseState={...actor.elitePoseState,action:eliteAction};
-  updateModelWorld(rig.root);
+  updateModelWorld(rig.root);applyGroundFit(actor,track,clock);
   actor.nativePoseStatus=actor.elitePoseState.status;
   actor.ragdoll=null;actor.ragdollKey=null;
   for(const carried of actor.guns.values())carried.root.visible=carried===gun;
@@ -1354,6 +2626,9 @@ function pose(actor,sample,clock,dead=false){
   gun.root.position.copy(rig.root.worldToLocal(markerWorld(rig,'right_hand')));
   gun.root.quaternion.copy(rig.root.getWorldQuaternion(q()).invert().multiply(bone.getWorldQuaternion(q())).multiply(q().fromArray(hand.rotation)));
   updateModelWorld(gun.root);
+  // Weapon IK on the Elite graph's weapon ik blocks (native-weapon-ik.js).
+  if(!supportPose&&!carriedPod&&(!embedded||data.supported.includes(track.id)))
+   applyActorWeaponIk(actor,track,clock,{rig,gun,graphKey:'elite',mode:stance?.mode==='crouch'?'crouch':'combat',dual:!!dualHands(data.actorWeapons?.[track.id])});
   // Dual wielding: 0x18035CDE0 attaches the secondary weapon to unit def +0x1A0, which is
   // left_hand_elite on mp_elite (right hand right_hand_elite). The Elite graph's dual-class body
   // resources are not exported yet, so the arms keep the single-weapon pose (dualStatus).
@@ -1372,24 +2647,48 @@ function pose(actor,sample,clock,dead=false){
  }
  rig.root.scale.setScalar(1);
  const motion=recordedMotion(track,clock,{...data.samplingOptions,order:data.order??Infinity});
- actor.airborne=bodyAirborne(track,clock);
- const velocity=v(...motion.velocity);velocity.z=0;actor.motion=motion;
+ actor.airborne=withOwnerSim(track,clock,()=>bodyAirborne(track,clock));
+ const velocity=v(...motion.velocity);velocity.z=0;actor.motion=motion;part('motion-airborne',partT);partT=performance.now();
  const speed=Math.min(3,velocity.length()),localVelocity=velocity.clone().applyAxisAngle(axisZ,-yaw);
- const captured=nativeCapturedPoses?.sample(track,clock/60);
+ const captured=nativeCapturedPoses?.sample(track,clock/60);let workerPosed=false;
  const supportProfile=embedded?{...weaponBundles.get(data.actorWeapons?.[track.id]?.id)?.profile,...data.actorWeapons?.[track.id]}:data.weaponProfile;
  const supportPose=!captured&&currentSupportAnimations()?.applyCarry(actor,supportProfile,{clock,order:data.order??Infinity,velocity:localVelocity,pitch,airborne:actor.airborne,action:data.actions?.[track.id],since:supportProfile?.since,shots:data.shots,locomotion:window.HaloPrototype?.nativeLocomotion!==false?nativeLocomotion:null});
- if(captured&&nativeCapturedPoses.apply(rig,captured)===true){actor.nativePoseStatus='captured';actor.nativeCaptured={source:'observed-engine-poll-final-bones',clock:captured.frame.clock,datum:captured.frame.datum,sequence:captured.frame.sequence??null,halo3Sha256:nativeCapturedPoses.manifest.halo3Sha256??null,coherentPresentationFrame:false};}
+ part('captured-support',partT);partT=performance.now();if(captured&&nativeCapturedPoses.apply(rig,captured)===true){actor.nativePoseStatus='captured';actor.nativeCaptured={source:'observed-engine-poll-final-bones',clock:captured.frame.clock,datum:captured.frame.datum,sequence:captured.frame.sequence??null,halo3Sha256:nativeCapturedPoses.manifest.halo3Sha256??null,coherentPresentationFrame:false};}
  else if(supportPose){actor.nativePoseStatus=supportPose.status;actor.supportPose=supportPose;}
- else {actor.nativePoseStatus=nativeBodyMissReason(track,clock);const library=actor.library||animationLibrary;
-  // The body faces its native facing (native-facing.js); the aim screen turns the upper body by aim - facing.
-  const facing=nativeBodyFacing(track,clock,library);let bodyVelocity=localVelocity;actor.facing=facing;
-  if(facing){rig.root.rotation.set(0,0,facing.facing);updateModelWorld(rig.root);bodyVelocity=velocity.clone().applyAxisAngle(axisZ,-facing.facing);(data.nativeAimYaw??={})[track.id]=wrapAngle(yaw-facing.facing);}
-  else if(data.nativeAimYaw)delete data.nativeAimYaw[track.id];
-  library.withPoseStorage(actor,()=>library.applyDirect([rig],library.thirdPerson(track,clock,withBodyStance(data,track,clock,library),bodyVelocity,pitch,actor.airborne)));alignHelmet(rig,aim);}
- const handMarker=marker(rig,'right_hand'),handBone=rig.bones[handMarker.bone];
+ else {actor.nativePoseStatus=nativeBodyMissReason(track,clock);
+  // Stage 2 step 2 (docs/threading-plan.md): the frame's sim worker may have posed this body for this packet over
+  // the same code on a bone-only rig (data.workerPoses, slice/actor-pose-host.js). Its transforms replace the
+  // sampling and ground fitting here when they were computed over the same support world (scene collision and
+  // placed-object triangles). HaloPrototype.simWorkerPoses=false keeps the sampling here; simWorkerVerify (or
+  // the host's HaloSimVerify) samples here as well and compares the bone transforms.
+  // Default on since 2026-11-18 (verified exact in the app with the per-model support export; HaloPrototype.simWorkerPoses=false opts out).
+  const posed=window.HaloPrototype?.simWorkerPoses!==false?data.workerPoses?.[track.id]:null;
+  if(posed&&(supportKeyCache.data!==data||supportKeyCache.machines!==machineSupportKey())){supportKeyCache.data=data;supportKeyCache.machines=machineSupportKey();supportKeyCache.key=(nativeImpactScene?.mapCollision?.collision?'scene':'map')+'|'+(typeof mapMesh.userData.environmentTriangles==='function'?'models:'+environmentModelsSignature(replayOverlays?.environment?.models):'none')+'|m'+machineSupportTag();}
+  const support=posed?supportKeyCache.key:null;
+  if(posed&&posed.supportKey!==support)workerPoseStats.rejected.support=(workerPoseStats.rejected.support??0)+1;
+  else if(posed&&posed.transforms?.length!==(rig.bones.length+1)*TRANSFORM_STRIDE)workerPoseStats.rejected.rig=(workerPoseStats.rejected.rig??0)+1;
+  if(posed&&posed.supportKey===support&&posed.transforms?.length===(rig.bones.length+1)*TRANSFORM_STRIDE){
+   if(window.HaloPrototype?.simWorkerVerify===true||(window.HaloHost||window.parent).HaloSimVerify===true){
+    poseStandardBody(actor,track,clock,{rig,aim,yaw,pitch,velocity,localVelocity});applyGroundFit(actor,track,clock);
+    const difference=transformDifference(boneTransforms(rig),posed.transforms);
+    workerPoseStats.verified++;workerPoseStats.maxDifference=Math.max(workerPoseStats.maxDifference,difference);
+    if(!(difference<=1e-5)){workerPoseStats.mismatches++;workerPoseStats.lastMismatch={clock,trackId:track.id,difference,facing:posed.facing?.facing??null,ownFacing:actor.facing?.facing??null,groundFit:posed.groundFit?.offset??null,ownGroundFit:actor.groundFit?.offset??null};}
+   }
+   const library=actor.library||animationLibrary;withBodyStance(data,track,clock,library);
+   if(posed.aimYaw!=null)(data.nativeAimYaw??={})[track.id]=posed.aimYaw;else if(data.nativeAimYaw)delete data.nativeAimYaw[track.id];
+   (data.nativeLanding??={})[track.id]=posed.landing??null;
+   applyBoneTransforms(rig,posed.transforms);actor.facing=posed.facing??null;actor.groundFit=posed.groundFit??null;
+   if(rig.bones?.length)nativeViewWorkerPoses.set(rig.bones[0],{transforms:posed.transforms,rootParent:rig.root?.parent?.matrixWorld?.elements??null});
+   workerPosed=true;workerPoseStats.applied++;
+  }else poseStandardBody(actor,track,clock,{rig,aim,yaw,pitch,velocity,localVelocity});}
+ if(actor.nativePoseStatus==='captured')actor.groundFit=null;else if(!workerPosed)applyGroundFit(actor,track,clock);
+ part('body-and-fit',partT);partT=performance.now();const handMarker=marker(rig,'right_hand'),handBone=rig.bones[handMarker.bone];
  gun.root.position.copy(rig.root.worldToLocal(markerWorld(rig,'right_hand')));
  gun.root.quaternion.copy(rig.root.getWorldQuaternion(q()).invert().multiply(handBone.getWorldQuaternion(q())).multiply(q().fromArray(handMarker.rotation)));
  updateModelWorld(gun.root);
+ // Weapon IK onto the placed weapon (captured engine bones already carry it; carried turrets pose through support-animations.js).
+ if(actor.nativePoseStatus!=='captured'&&!supportPose&&(!embedded||data.supported.includes(track.id)))
+  applyActorWeaponIk(actor,track,clock,{rig,gun,graphKey:'spartan',mode:data.nativeBodyStance?.[track.id]?.mode==='crouch'?'crouch':'combat',dual:!!dualHands(data.actorWeapons?.[track.id])});
  // Dual wielding: the secondary-hand weapon on the unit's left_hand marker (unit def +0x1A0).
  const hands=dualHands(data.actorWeapons?.[track.id]),leftGun=hands?ensureActorLeftGun(actor,hands.secondaryId):null;
  actor.leftGun=leftGun&&mountOnHandMarker(rig,leftGun,'left_hand')?leftGun:null;
@@ -1402,7 +2701,7 @@ function pose(actor,sample,clock,dead=false){
  const age=fireAge(track,clock),reload=reloadAge(track,clock);
  actor.label.position.fromArray(sample.position).add(v(0,0,.91));actor.label.visible=view==='orbit'||track.id!==data.focusTrack;
  actor.flash.visible=age<.075;actor.flash.position.copy(markerWorld(gun,'muzzle_flash'));actor.flash.scale.setScalar(.012+.025*Math.max(0,1-age/.075));actor.flash.rotation.z=clock;
- actor.sample=sample;actor.aim=aim;actor.reload=reload;actor.speed=speed;if(embedded){actor.label.visible=false;gun.root.visible=data.supported.includes(track.id);actor.flash.visible=actor.flash.visible&&gun.root.visible;if(actor.leftGun)actor.leftGun.root.visible=gun.root.visible;}
+ part('weapons-carried',partT);actor.sample=sample;actor.aim=aim;actor.reload=reload;actor.speed=speed;if(embedded){actor.label.visible=false;gun.root.visible=data.supported.includes(track.id);actor.flash.visible=actor.flash.visible&&gun.root.visible;if(actor.leftGun)actor.leftGun.root.visible=gun.root.visible;}
  }finally{betaPoseMs+=performance.now()-betaPoseStarted;}
 }
 function bodyContact(position,radius,previous){
@@ -1414,6 +2713,43 @@ function bodyContact(position,radius,previous){
 // repeatedly reconstruct the same life from zero.
 const physicsLives=new Map();
 const preparedBodies=new Map();
+// Age tick on which a death's orbit camera phase may start, from its native corpse bake (null: no bake, the delay alone).
+// A published 300-tick prefix that is still moving at its end answers Infinity until the full bake replaces it.
+const deathOrbitStarts=new WeakMap();
+function deathOrbitStartTick(track,death,plan){
+ if(!deathCamera||!death?.key||!plan?.ragdoll||!currentPhysicsContextKey)return null;
+ const result=preparedBodies.get(JSON.stringify([track.id,track.lifetime,death.key])+':'+currentPhysicsContextKey);if(result?.backend!=='native')return null;
+ let tick=deathOrbitStarts.get(result);
+ if(tick===undefined){tick=corpseOrbitStartTick({states:result.states,bodyCount:result.bodyCount,samples:result.samples,gateTicks:plan.gateTicks??0,orbitTick:deathCamera.orbitTick(),complete:result.provenance?.bakeHorizon?.stop!=='extending'});deathOrbitStarts.set(result,tick);}
+ return tick;
+}
+// Per-map damage accelerations and biped scales (assets/melee-struck-materials.json, read from the map files).
+let deathPushBundle=null,deathUnitTags=null,deathUnitReplay=null;
+function deathPushTable(){
+ deathPushBundle??=fetch(new URL('./assets/melee-struck-materials.json',import.meta.url)).then(r=>r.ok?r.json():null).then(b=>b?.schema==='melee-struck-materials/v1'?b:null).catch(()=>null);
+ return deathPushBundle.then(b=>b?.maps?.[(window.HaloHost||window.parent).HALO_REPLAY?.map?.sha256]??null);
+}
+// The unit's definition: the living track's unit-create record; a corpse track shares its datum.
+function deathUnitTag(track){
+ const replay=(window.HaloHost||window.parent).HALO_REPLAY;
+ if(deathUnitReplay!==replay){deathUnitReplay=replay;deathUnitTags=new Map();for(const r of replay?.nativeFilmInputs?.records||[])if(r.kind==='unit-create'&&Number.isInteger(r.unitTagIndex)){if(r.trackId!=null)deathUnitTags.set('t'+r.trackId,r.unitTagIndex);if(r.datum!=null)deathUnitTags.set('d'+r.datum,r.unitTagIndex);}}
+ return deathUnitTags.get('t'+track.id)??deathUnitTags.get('d'+track.datum)??null;
+}
+// The unit's last velocity row while it lived (rows before the death key that are not copies).
+function lastLivingVelocity(datum,deathKey){
+ const compare=(a,b)=>a[0]-b[0]||a[1]-b[1];let best=null;
+ for(const t of (window.HaloHost||window.parent).HALO_REPLAY?.tracks||[]){
+  if(t.datum!==datum)continue;
+  for(const row of t.motion||[])if(!row.inherited&&compare(row.key,deathKey)<0&&row.velocity?.length===3&&row.velocity.every(Number.isFinite)&&(!best||compare(row.key,best.key)>=0))best=row;
+ }
+ return best&&deathKey[0]-best.key[0]<=3?[...best.velocity]:null;
+}
+// Corpse bakes in flight, by prepared-body key. A bake belongs to its death,
+// not to the request that started it: a seek or view change replaces the
+// request, and the next one joins the running bake instead of rebuilding its
+// inputs, while a bake that finishes after its request was replaced still
+// lands in preparedBodies.
+const corpseBakeJobs=new Map();
 // Deaths preparePhysics skipped (no bake rig for the species, or a plan for
 // another species). They can never be baked, so they must not hold playback.
 const unbakeableBodies=new Set();
@@ -1428,7 +2764,7 @@ const deathSpeciesOf=(track,key)=>recordedAppearance(track,key[0],key[1])?.model
 const deathSet=species=>species==='elite'?deathAnimations?.elite??null:deathAnimations;
 const eliteNativeCorpse=actor=>actor.rigVariant==='elite'&&!!deathAnimations?.elite;
 function corpsePlan(death){
- const replay=window.parent.HALO_REPLAY;
+ const replay=(window.HaloHost||window.parent).HALO_REPLAY;
  if(!deathAnimations||!replay)return null;
  // Playback-client ragdoll switch (corpse-ragdoll-gate.js NATIVE_RAGDOLL_SWITCH);
  // a failure there plans with the previous host-start rule instead.
@@ -1454,27 +2790,100 @@ const deathFacing=(death,fallbackAim)=>{const aim=death.sample.aim?.direction||f
 // the clip's DxDy by that facing: in Construct's keyframe-matched deaths the
 // recorded corpse velocity follows it to a median 0.3 deg (living aim: 10 deg).
 const corpseFacing=(sample,death,fallbackAim)=>{const aim=sample?.aim?.direction;return aim?Math.atan2(aim[1],aim[0]):deathFacing(death,fallbackAim);};
-// The living third-person pose at the death boundary, rebuilt from the inputs
-// the parent records for that boundary (action, native channel, weapon). This
-// is the pose the death ping's state change captures (a4ee50).
+// The living third-person pose at the death boundary: the pose the death ping's
+// state change captures (a4ee50), i.e. the unit's last living node pose in its
+// own frame. Every input is the death's own: the boundary's recorded aim,
+// motion, action, native channel and weapon, and the life's timelines (body
+// facing, leg base, motor, stance) at its last living tick. Nothing is read
+// from the per-track maps of the current frame packet: those hold the cursor
+// tick's values (the aim offset of a still-living player leaked into the gate
+// pose, so one death baked differently depending on where the cursor was).
+// halo3.dll, Cyberdyne 6eef7f40 against recording 68c0c1f3, 64 of 64 deaths on
+// the film's death tick: an animated death keeps every node's local pose (per
+// node residual median 0.9 deg, a living tick's 0.9) while the object turns as
+// a whole to the corpse's replicated facing in that tick (median 71 deg, up to
+// 180; turn = corpse facing - body facing, not - aim); an immediate ragdoll is
+// not turned (median 4 deg, its first physics step).
 const deathEntryPoseOwners=new WeakMap();
-function deathLivingPose(death){
+function deathLivingInputs(death){
  const track=death?.track;if(!track||!death.sample?.position)return null;
- const clock=death.key[0],order=death.key[1]-1,library=weaponBundles.get(death.weaponId)?.library||animationLibrary;
+ const clock=death.key[0],order=death.key[1]-1,library=weaponBundles.get(death.weaponId)?.library||animationLibrary,channel=death.nativeCharacterChannel??null;
+ // The life's timelines end with it: the last living tick holds the last motor, facing and leg decision.
+ const living=Math.max(track.start?.[0]??clock,Math.min(clock,(track.end?.[0]??Infinity)-1)),locomotion=window.HaloPrototype?.nativeLocomotion!==false;
  const aim=death.sample.aim?.direction??[1,0,0],yaw=Math.atan2(aim[1],aim[0]),pitch=Math.asin(Math.max(-1,Math.min(1,aim[2])));
- const motion=recordedMotion(track,clock,{...data.samplingOptions,order});
- const airborne=bodyAirborne(track,clock);
- const velocity=v(...motion.velocity);velocity.z=0;
- const living={...data,order,nativeCharacterChannels:{[track.id]:death.nativeCharacterChannel??null},actions:data.actions?{[track.id]:death.action??null}:data.actions};
- let owner=deathEntryPoseOwners.get(death);if(!owner)deathEntryPoseOwners.set(death,owner={});
- try{return library.withPoseStorage(owner,()=>library.thirdPerson(track,clock,withBodyStance(living,track,clock,library),velocity.applyAxisAngle(axisZ,-yaw),pitch,airborne));}
+ // Both hands (dual wield) come from the recorded inventory of the last living tick, when it still holds the death's weapon.
+ nativeLocomotion.replay();const sampled=actorPose.locomotionSource?.sample(track,living)?.weapon,weapon=sampled?.id===death.weaponId?sampled:null;
+ const facing=embedded&&locomotion&&!(library.nativeDual&&dualHands(weapon))?nativeLocomotion.facing(track,library.nativeLocomotionClipSet?.(),living):null;
+ const airborne=facing?bodyPoseAirborne(track,living):bodyAirborne(track,clock),landing=facing?bodyLandingBlend(track,living):null;
+ const velocity=v(...recordedMotion(track,clock,{...data.samplingOptions,order}).velocity);velocity.z=0;velocity.applyAxisAngle(axisZ,-(facing?.facing??yaw));
+ const stance=bodyStance(track,living,library),id=track.id;
+ // Film-wide values only (start, rate, events, shots); the per-track maps are built here.
+ const frame={start:data.start,rate:data.rate,events:data.events,shots:data.shots,order,nativeLocomotion:locomotion?nativeLocomotion:null,
+  nativeBodyStance:stance?{[id]:stance}:{},nativeAimYaw:{[id]:facing?wrapAngle(yaw-facing.facing):0},nativeLanding:{[id]:landing},
+  nativeCharacterChannels:{[id]:channel},actorWeapons:{[id]:weapon},...(data.actions?{actions:{[id]:death.action??null}}:{})};
+ // An accepted native channel is keyed to the boundary tick itself.
+ return {track,library,frame,velocity,pitch,airborne,facing,clock:channel?clock:living};
+}
+function deathLivingPose(death){
+ let owner=deathEntryPoseOwners.get(death);
+ try{const x=deathLivingInputs(death);if(!x)return null;if(!owner)deathEntryPoseOwners.set(death,owner={});
+  return x.library.withPoseStorage(owner,()=>x.library.thirdPerson(x.track,x.clock,x.frame,x.velocity,x.pitch,x.airborne));}
  catch{return null;}
+}
+// Melee strike point (halo3.dll 35A480, type 0): the attacker's "melee" marker when its model has
+// one (343D74 marker string 0xA; mp_elite does), with the marker's forward as the effect direction,
+// else the object's bounding-sphere centre (object +0x1C) = root node (pelvis) * the definition's
+// bounding offset (H3EK biped tags: mp_masterchief -0.02,0,0; mp_elite -0.05,0,0). mp_masterchief
+// has no "melee" marker, so a Spartan's puff sits at its pelvis, lower when crouched (native
+// recording: 0.309..0.359 above the origin standing, 0.180 crouched).
+// The attacker's own rig is posed at the strike tick with that tick's weapon and action, read, and
+// posed again by the actor loop that follows. The game's clear-line test from the sphere centre to
+// the marker (1FE5D4, falls back to the centre) is not run. HaloPrototype.meleeStrikePose=false
+// keeps the origin + 0.338 stand-in of native-impact-effects.js.
+const MELEE_BOUNDING_OFFSET={spartan:[-.02,0,0],elite:[-.05,0,0]},meleeStrikePoints=new Map();let meleeStrikeReplay=null;
+function resolveMeleeStrikePoints(clock,detailed){
+ const timeline=nativeImpactScene?.timeline,replay=(window.HaloHost||window.parent).HALO_REPLAY,state={strikes:0,resolved:0,marker:0,sphere:0,waiting:0,failed:0};
+ if(!embedded||!timeline?.records||!replay||window.HaloPrototype?.meleeStrikePose===false){if(window.slicePreview)window.slicePreview.meleeStrikePoints=null;return;}
+ if(meleeStrikeReplay!==replay){meleeStrikePoints.clear();meleeStrikeReplay=replay;}
+ const records=timeline.meleeStrikeRecords??=timeline.records.filter(r=>r.attackerTrackId!=null||r.markerTrackId!=null&&r.markerName&&!r.firstPersonMarker),seen=new Set(),who=r=>r.attackerTrackId??r.markerTrackId;
+ for(const record of records){
+  const named=record.attackerTrackId==null,id=(named?'m:'+record.markerName+':':'')+who(record)+':'+record.key[0]+':'+record.key[1];let found=meleeStrikePoints.get(id);
+  if(!found&&!seen.has(id)&&detailed&&clock>=record.key[0]-30&&clock<=record.key[0]+120){
+   seen.add(id);const actor=actors.find(a=>a.track?.id===who(record)&&a.rig&&a.rigVariant),track=actor?.track,tick=record.key[0];
+   if(actor&&(recordedAppearance(track,tick,record.key[1])?.model===1?'elite':'spartan')===actor.rigVariant){
+    const saved={order:data.order,actions:data.actions,weapons:data.actorWeapons};
+    try{
+     const sample=historicalBodySample((window.HaloHost||window.parent).HaloPlayback,track,tick,replay.rate.value,data.samplingOptions);
+     if(!sample?.position||sample.vehicleSeat)throw Error('no free-standing sample at the strike');
+     nativeLocomotion.replay();const sampled=actorPose.locomotionSource?.sample(track,tick)??null,action=(window.HaloHost||window.parent).HaloBodyAnimationSource?.sample(track,tick)?.action??bodyUnitAction(track,tick,sampled);
+     data.order=record.key[1];if(data.actions)data.actions={...data.actions,[track.id]:action??null};data.actorWeapons={...data.actorWeapons,[track.id]:sampled?.weapon??data.actorWeapons?.[track.id]};
+     pose(actor,sample,tick,false);actor.rig.root.updateMatrixWorld(true);
+     // An animation effect's own marker (hammer_detonation): the point only, and nothing when the rig lacks it.
+     const m=marker(actor.rig,named?record.markerName:'melee');if(named&&!m)throw Error('rig has no marker '+record.markerName);
+     const bone=m?actor.rig.bones[m.bone]:actor.rig.bones[0];
+     const point=bone.localToWorld(v(...(m?m.position:MELEE_BOUNDING_OFFSET[actor.rigVariant]))).toArray();
+     const direction=m?v(1,0,0).applyQuaternion(m.rotation?q().fromArray(m.rotation):q()).applyQuaternion(bone.getWorldQuaternion(q())).normalize().toArray():null;
+     if(!point.every(Number.isFinite)||direction&&!direction.every(Number.isFinite))throw Error('strike pose is not finite');
+     // Unit forward (unit +0x5C) is the posed body's facing; the film's objectOrientations row is the spawn's.
+     const forward=v(1,0,0).applyQuaternion(actor.rig.root.getWorldQuaternion(q())).setZ(0).normalize().toArray();
+     if(!forward.every(Number.isFinite)||!Math.hypot(...forward))throw Error('strike facing is not finite');
+     found={point,direction:direction??forward,normal:forward.map(x=>-x),source:m?'marker':'sphere',height:point[2]-sample.position[2],pointOnly:named};
+    }catch(error){found={failed:String(error?.message??error)};}
+    finally{data.order=saved.order;data.actions=saved.actions;data.actorWeapons=saved.weapons;}
+    meleeStrikePoints.set(id,found);
+   }
+  }
+  if(found?.point&&record.strikePoint!==found){record.strikePoint=found;record.position=found.point;if(!found.pointOnly){record.direction=found.direction;record.normal=found.normal;}else record.approximate=null;}
+ }
+ const ids=new Set(records.map(r=>(r.attackerTrackId==null?'m:'+r.markerName+':':'')+who(r)+':'+r.key[0]+':'+r.key[1]));state.strikes=ids.size;
+ for(const id of ids){const f=meleeStrikePoints.get(id);if(!f)state.waiting++;else if(f.failed){state.failed++;state.lastFailure=f.failed;}else{state.resolved++;state[f.source]++;}}
+ window.slicePreview.meleeStrikePoints=state;
 }
 // Death clip pose at `ageTicks` after the boundary, at the recorded corpse
 // root. Engine dead bipeds keep animating until the ragdoll gate (3d1d28).
 // For the first 0.2667 s the clip blends in from the last living pose.
 function applyDeathClip(rig,plan,ageTicks,position,yaw,death=null){
- const rate=window.parent.HALO_REPLAY?.rate?.value??60,frame=deathClipFrame(plan.clip,ageTicks,rate);
+ const rate=(window.HaloHost||window.parent).HALO_REPLAY?.rate?.value??60,frame=deathClipFrame(plan.clip,ageTicks,rate);
  rig.reset?.();rig.root.position.fromArray(position);rig.root.rotation.set(0,0,yaw);
  const set=deathSet(plan.species);if(!set)throw Error('Death animations unavailable for '+plan.species);
  let pose=set.evaluator.base(set.defaults,plan.clip.index,frame);
@@ -1491,32 +2900,26 @@ function applyDeathClip(rig,plan,ageTicks,position,yaw,death=null){
 // hosts only playback simulation type 4 outside Forge; other films keep the
 // uncorrected bake and say why. Authority (1E364) compares the corpse player's
 // machine with the film header's local machine; an unknown identity omits corrections.
-function corpseCorrectionRequest(track,death,life,species){
- const replay=window.parent.HALO_REPLAY,options=replay?.gameOptions,defaults=deathSet(species)?.defaults;
+function corpseCorrectionRequest(track,death,life,species,plan=null){
+ const replay=(window.HaloHost||window.parent).HALO_REPLAY,options=replay?.gameOptions,defaults=deathSet(species)?.defaults;
  if(!options)return {omitted:'film game options unavailable'};
  if(options.gameSimulation!==4)return {omitted:`playback simulation type ${options.gameSimulation} not hosted (type 5 needs capsule overlap 1457B8)`};
  if(options.gameEngine===5)return {omitted:'Forge special-player test not hosted'};
  if(!defaults)return {omitted:'render-model defaults unavailable'};
  let inputs;try{inputs=corpseCorrectionInputs(replay,track.datum,death.key[0],options);}catch(error){return {omitted:error.message};}
  if(!inputs)return {omitted:'corpse lifetime not found'};
- // Authority is the film machine table's answer (1E364 -> ED1CC); a missing
- // identity is never assumed to be 0.
- const authority=correctionAuthority(options,inputs.name);
- if(authority===null)return {omitted:'correction authority unresolved: film header machine identities unavailable for '+inputs.name};
- // Authority 1 (recording machine's own unit) needs the game-engine teleporter
- // list for 13FBB4; an undecoded map variant cannot prove it, and a nonempty
- // list is refused because its channel mapping (sharedStorage -> +5) is unproven.
- if(authority===1){let teleporters;try{teleporters=corpseTeleporters(replay);}catch(error){return {omitted:'authority 1: '+error.message};}
-  if(!teleporters)return {omitted:'authority 1: map variant not decoded (teleporter list for 13FBB4 unavailable)'};
-  if(teleporters.length)return {omitted:'authority 1: teleporter channel unproven (map variant sharedStorage not traced to object properties +5); '+teleporters.length+' teleporter(s) on this map'};
-  inputs={...inputs,teleporters};}
+ // Authority 1E364 of a dead unit is 0: it has no player any more (unit +0x178 / +0x2A0 are NONE from the first dead
+ // tick, measured on the MCC recording; corpse-ragdoll-gate.js replicatedCorrectionPlan), also on the recording machine.
+ const authority=0;
+ // Animation state airborne_dead / landing_dead makes predicate 58804 true for an update without a retained reason.
+ const airborneDead=plan?.deathPing===5||/airborne_dead|landing_dead/.test(plan?.clip?.name??'');
  // Root body node = first skeleton node with a PHMO body (pelvis); its
  // render-model default chain is what 1647C0 multiplies by the inverse of.
  const root=defaults.nodes.findIndex(n=>n.name==='pelvis');if(root<0)return {omitted:'pelvis node unavailable'};
  const chain=[],object=new T.Matrix4(),local=new T.Matrix4();
  for(let i=root;i>=0;i=defaults.nodes[i].parent)chain.unshift(i);
  for(const i of chain){const p=defaults.poses[i];object.multiply(local.compose(p.p,p.q,new T.Vector3(p.s,p.s,p.s)));}
- return {replicatedCorrections:{inputs,startClock:life.start[0],authority,rootNode:'pelvis',rootDefault:[...object.elements]}};
+ return {replicatedCorrections:{inputs,startClock:life.start[0],authority,airborneDead,rootNode:'pelvis',rootDefault:[...object.elements]}};
 }
 // Native bake horizon (gap #37): the corpse's recorded life after its ragdoll
 // start, so later film updates and settling are simulated (native-corpse-
@@ -1530,18 +2933,21 @@ function corpseBakeHorizon(track,life){
 // Powered ragdoll relaxation inputs for the native bake (relaxationTables in
 // native-corpse-replay.js). `rig` still holds the gate pose the bodies are built
 // from, which B25580 reads at creation. Elite graphs have no exported relaxation.
-function corpseRelaxationRequest(rig,death,plan,species){
+function corpseRelaxationRequest(rig,death,plan,species,bake=null){
  const set=deathSet(species),relax=set?.bundle?.relaxationPose;
  if(species!=='spartan')return {omitted:'relaxation_poses not exported for '+species};
  if(!relax)return {omitted:'death bundle lacks relaxation_poses'};
+ // A bake worker builds the tables itself from these inputs (native-corpse-replay.js relaxationFromInputs): the
+ // tables were tens of MB of nested arrays per corpse, built and cloned on the render thread (11-20 hitch census).
+ if(bake?.workerRelaxation===true){const living=deathLivingPose(death);return {relaxationInputs:{species,bones:rig.bones.map(b=>b.name),gateLocals:rig.bones.map(b=>rig.byName[b.name].quaternion.toArray()),living:living?{nodes:living.nodes.map(n=>n.name),q:living.poses.map(p=>[p.q.x,p.q.y,p.q.z,p.q.w]),p:living.poses.map(p=>[p.p.x,p.p.y,p.p.z]),s:living.poses.map(p=>p.s)}:null,gateTicks:plan.gateTicks,rate:(window.HaloHost||window.parent).HALO_REPLAY?.rate?.value??60}};}
  return relaxationTables({evaluator:set.evaluator,defaults:set.defaults,relax,bones:rig.bones.map(b=>b.name),gateLocal:name=>rig.byName[name].quaternion,
-  living:deathLivingPose(death),gateTicks:plan.gateTicks,rate:window.parent.HALO_REPLAY?.rate?.value??60});
+  living:deathLivingPose(death),gateTicks:plan.gateTicks,rate:(window.HaloHost||window.parent).HALO_REPLAY?.rate?.value??60});
 }
 // Recorded corpse root velocity at the ragdoll start: the newest non-inherited
 // motion row of this object between the death boundary and the start tick.
 function corpseMotionAt(datum,deathKey,startKey){
  const compare=(a,b)=>a[0]-b[0]||a[1]-b[1];let best=null;
- for(const t of window.parent.HALO_REPLAY?.tracks||[]){
+ for(const t of (window.HaloHost||window.parent).HALO_REPLAY?.tracks||[]){
   if(t.datum!==datum)continue;
   for(const row of t.motion||[])if(!row.inherited&&compare(row.key,deathKey)>=0&&compare(row.key,startKey)<=0&&row.velocity?.length===3&&row.velocity.every(Number.isFinite)&&(!best||compare(row.key,best.key)>=0))best=row;
  }
@@ -1590,7 +2996,12 @@ function physicsContextKey(){
 // character-physics origin and facing, the tick before the gate.
 function ragdollStartPlacement(track,death,plan,fallbackAim){
  const animated=plan.gateTicks>0?HaloPlayback.sampleTrack(track,death.key[0]+plan.gateTicks-1,{interpolate:true,staleAfter:Infinity}):null;
- return {origin:animated?.position||death.sample.position,facing:corpseFacing(animated,death,fallbackAim)};
+ // A ragdoll on the death tick has no animated tick: the engine does not turn
+ // it (deathLivingInputs), so its bodies are built from the last living world
+ // pose, whose root faces the body's native facing, not the aim. Elites have
+ // no native-evaluated living pose and keep the recorded aim.
+ let living=null;if(plan.gateTicks===0&&plan.species!=='elite')try{living=deathLivingInputs(death)?.facing??null;}catch{}
+ return {origin:animated?.position||death.sample.position,facing:living?living.facing:corpseFacing(animated,death,fallbackAim)};
 }
 function newPhysicsLife(rig,track,death,fallbackAim,plan){
  // Anchor deltas are measured from the first ragdoll-derived origin.
@@ -1697,16 +3108,17 @@ function cancelPreparation({retainNative=false}={}){preparationGeneration++;if(!
 let physicsBackendPending=null;
 function ensurePhysicsBackend(replay){
  return physicsBackendPending??=(async()=>{
-  const desktop=window.parent.MCCDesktop,mapSha256=replay?.map.sha256;
+  const desktop=(window.HaloHost||window.parent).MCCDesktop,mapSha256=replay?.map.sha256;
   // Every map first tries the installed engine's own corpse physics. A map
   // without native collision assets (for example multi-BSP campaign levels)
   // keeps the software reconstruction for the rest of this session.
-  let nativeConfig=desktop?.native&&mapSha256&&replay.rate.value===60&&!nativeWorldUnavailable.has(mapSha256)?{filmId:new URL(window.parent.location.href).searchParams.get('film'),tickRate:60,mapSha256}:null;
+  let nativeConfig=desktop?.native&&mapSha256&&replay.rate.value===60&&!nativeWorldUnavailable.has(mapSha256)?{filmId:new URL((window.HaloHost||window.parent).location.href).searchParams.get('film'),tickRate:60,mapSha256}:null;
   const identityFor=native=>JSON.stringify([data.nativePoseIdentity,native?NATIVE_CORPSE_VERSION:'software']);
   if(!physicsBake||physicsBakeIdentity!==identityFor(nativeConfig)){
    physicsBake?.dispose();physicsBake=null;preparedBodies.clear();unbakeableBodies.clear();mapMesh.updateMatrixWorld();
    if(nativeConfig){
-    const candidate=new NativeCorpseBakeCache(desktop.native,nativeConfig);
+    // 11-20: the bake's JS runs in a worker (native-corpse-bake-worker.js) unless HaloPrototype.corpseBakeWorker=false.
+    const candidate=window.HaloPrototype?.corpseBakeWorker===false?new NativeCorpseBakeCache(desktop.native,nativeConfig):new NativeCorpseBakeWorker(desktop.native,nativeConfig);
     try{await candidate.initialize(identityFor(nativeConfig));physicsBake=candidate;physicsBakeIdentity=identityFor(nativeConfig);}
     catch(error){candidate.dispose();nativeWorldUnavailable.set(mapSha256,error.message);nativeConfig=null;}
    }
@@ -1717,14 +3129,16 @@ function ensurePhysicsBackend(replay){
 }
 async function preparePhysics(descriptors,onProgress=()=>{},{scope='film',prepareScene=true}={}){
  if(!data?.nativePoseIdentity)throw Error('Film identity unavailable');
- const generation=++preparationGeneration,sourceIdentity=JSON.stringify(data.nativePoseIdentity),replay=window.parent.HALO_REPLAY;
+ const generation=++preparationGeneration,sourceIdentity=JSON.stringify(data.nativePoseIdentity),replay=(window.HaloHost||window.parent).HALO_REPLAY;
  // Concurrent corpse baking and GPU warmup can leave the world shader unlinked.
  // Keep overlap available for diagnostics, but serialize by default.
- const visibleOnly=scope==='window',start=performance.now(),jobs=[],overlapCorpseAndScene=prepareScene&&descriptors.length>0&&window.parent.HaloPreparationOverlap===true;let bake,jobError,done=0,contextKey=null,triangleMasks=new Map(),environmentSnapshots=new Map(),environmentClocks=new Map(),corpseJobs;
+ const visibleOnly=scope==='window',start=performance.now(),jobs=[],overlapCorpseAndScene=prepareScene&&descriptors.length>0&&(window.HaloHost||window.parent).HaloPreparationOverlap===true;let bake,jobError,done=0,contextKey=null,triangleMasks=new Map(),environmentSnapshots=new Map(),environmentClocks=new Map(),corpseJobs;
  const restoreLiveEnvironment=()=>applyEnvironmentGeometry(mapMesh,mapData,data.overlays?.environment,replayOverlays?.environment);
- const check=()=>{if(generation!==preparationGeneration||JSON.stringify(data.nativePoseIdentity)!==sourceIdentity||window.parent.HALO_REPLAY!==replay)throw Error('Playback preparation cancelled');if(jobError)throw jobError;};
+ const check=()=>{if(generation!==preparationGeneration||JSON.stringify(data.nativePoseIdentity)!==sourceIdentity||(window.HaloHost||window.parent).HALO_REPLAY!==replay)throw Error('Playback preparation cancelled');if(jobError)throw jobError;};
  const backgroundSlices=!prepareScene;
- const scheduler=new PreparationScheduler({...(backgroundSlices?{budgetMs:2,wait:()=>new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)))}:{}),check,beforeYield:restoreLiveEnvironment,onYield:state=>window.slicePreview.preparationWork=state});
+ // Background slices adapt to the frame (11-20): a frame over the 60 Hz budget gets 0.5 ms of baking, otherwise 2 ms
+ // (the look-ahead bake was 1.4 ms of a 16 ms frame in the 11-20 profile).
+ const scheduler=new PreparationScheduler({...(backgroundSlices?{budgetMs:2,wait:()=>new Promise(resolve=>{scheduler.budgetMs=(window.slicePreview.performance?.drawMs??0)>14?0.5:2;window.slicePreview.bodiesAwaitingBake?setTimeout(resolve,0):requestAnimationFrame(()=>setTimeout(resolve,0));})}:{}),check,beforeYield:restoreLiveEnvironment,onYield:state=>window.slicePreview.preparationWork=state});
  const stageTimings=[];
  const measureStage=async(stage,run)=>{
   const startMs=performance.now()-scheduler.started;
@@ -1736,7 +3150,7 @@ async function preparePhysics(descriptors,onProgress=()=>{},{scope='film',prepar
  await replayOverlays?.environment.promise;
  check();
  if(visibleOnly){await replayOverlays?.groundWeapons.promise;if(replayOverlays?.groundWeapons.error)throw Error(replayOverlays.groundWeapons.error);}
- else await replayOverlays?.groundWeapons.prepare(window.parent.HALO_REPLAY?.groundWeapons);
+ else await replayOverlays?.groundWeapons.prepare((window.HaloHost||window.parent).HALO_REPLAY?.groundWeapons);
  check();
  await replayOverlays?.vehicles.prepare();
  check();
@@ -1748,7 +3162,9 @@ async function preparePhysics(descriptors,onProgress=()=>{},{scope='film',prepar
  if(descriptors.length){
   let nativeConfig=await ensurePhysicsBackend(replay);
  check();bake=physicsBake;
- if(nativeConfig)bake.prioritize(descriptors.map(({track,death})=>JSON.stringify([track.id,track.lifetime,death.key])));
+ // Demand is what the current frame is waiting to show. Look-ahead deaths in
+ // this request queue behind it and do not make a running extension yield.
+ if(nativeConfig){const shown=new Set(missingPreparedDeaths().map(deathPreparationKey));bake.prioritize(descriptors.map(deathPreparationKey).filter(key=>shown.has(key)));}
  // Object motion changes transforms, but the BSP mask changes only when the
  // authored geometry ranges change. Keep immutable masks within this bake.
  const triangleMask=()=>{
@@ -1770,7 +3186,7 @@ async function preparePhysics(descriptors,onProgress=()=>{},{scope='film',prepar
   // Overlapping death windows query the same ordered film tick repeatedly.
   // Snapshot IDs and source mesh order remain those of the first exact query.
   if(environmentClocks.has(clock))return environmentClocks.get(clock);
-  const state=window.parent.HaloEnvironment.sample(replay.environment,clock,Infinity,replay.mapVariant,false);
+  const state=(window.HaloHost||window.parent).HaloEnvironment.sample(replay.environment,clock,Infinity,replay.mapVariant,false);
   const signature=JSON.stringify([state.replaced,state.objects.filter(o=>!o.editorMarker)]);
   if(environmentSnapshots.has(signature)){const snapshot=environmentSnapshots.get(signature);environmentClocks.set(clock,snapshot);return snapshot;}
   applyEnvironmentGeometry(mapMesh,mapData,state,replayOverlays?.environment);
@@ -1783,32 +3199,56 @@ async function preparePhysics(descriptors,onProgress=()=>{},{scope='film',prepar
   return {root,bones,data:source,byName:Object.fromEntries(bones.map(b=>[b.name,b]))};};
  const bakeRigs={spartan:bakeRig(spartanBodyData),elite:eliteBodyData&&deathAnimations?.elite?bakeRig(eliteBodyData):null};
  const progress=()=>onProgress({done:++done,total:descriptors.length,ms:performance.now()-start});
-  for(const descriptor of descriptors.slice(0,window.parent.HaloPreparationBenchmarkDeaths||descriptors.length)){
+  for(const descriptor of descriptors.slice(0,(window.HaloHost||window.parent).HaloPreparationBenchmarkDeaths||descriptors.length)){
   check();
   const {track,death}=descriptor,key=JSON.stringify([track.id,track.lifetime,death.key]),cacheKey=key+':'+(nativeConfig?contextKey:'recorded-environment');
   const species=deathSpeciesOf(track,death.key),rig=bakeRigs[species];if(!rig){unbakeableBodies.add(key);progress();continue;}
   // A corpse outside the ragdoll budget never ragdolls: nothing to bake.
   const plan=corpsePlan(death);if(!plan?.ragdoll||plan.species!==species){if(plan?.ragdoll)unbakeableBodies.add(key);progress();continue;}
-  if(!preparedBodies.has(cacheKey)){
+  // This request only reports progress; cancelling it leaves the bake running.
+  const join=job=>jobs.push(job.then(()=>{check();progress();}).catch(error=>{jobError??=error;}));
+  const running=corpseBakeJobs.get(cacheKey);
+  if(preparedBodies.has(cacheKey))progress();
+  else if(running?.bake===bake)join(running.promise);
+  else{
    const life=newPhysicsLife(rig,track,death,death.sample.aim?.direction||[1,0,0],plan);
    // Read the gate pose `rig` holds now, before any yield.
-   const relaxation=nativeConfig?corpseRelaxationRequest(rig,death,plan,species):null;
+   // Diagnostic switches (default on): HaloPrototype.corpseRelaxation=false / corpseCorrection=false bake without them.
+   const relaxation=nativeConfig?(window.HaloPrototype?.corpseRelaxation===false?{omitted:'switched off (HaloPrototype.corpseRelaxation)'}:corpseRelaxationRequest(rig,death,plan,species,bake)):null;
    const anchors=new Float64Array(903);life.anchor.toArray(anchors,0);let prior=life.anchor.toArray();
    for(let i=1;i<=300;i++){const s=HaloPlayback.sampleTrack(track,life.start[0]+i,{interpolate:true,staleAfter:Infinity});prior=s?.position||prior;anchors.set(prior,i*3);const pending=scheduler.checkpoint('corpse-anchors');if(pending)await pending;}
    const environmentFrames=[],contextIds=new Uint32Array(301);let previous;
    if(!nativeConfig)for(let i=0;i<=300;i++){const snapshot=environmentAt(life.start[0]+i);contextIds[i]=snapshot.id;if(snapshot!==previous){environmentFrames.push({tick:i,...snapshot});previous=snapshot;}const pending=scheduler.checkpoint('corpse-environment');if(pending)await pending;}
    // Attach rejection handling before the first macrotask yield. A worker can
    // fail while other descriptors are still being prepared on this thread.
-   const correction=nativeConfig?corpseCorrectionRequest(track,death,life,species):null,horizon=nativeConfig?corpseBakeHorizon(track,life):null;
-   jobs.push(bake.prepare(key,nativeConfig?contextKey:'recorded-environment',{...(horizon?{horizonTicks:horizon}:{}),...(correction?.replicatedCorrections?{replicatedCorrections:correction.replicatedCorrections}:{}),...(correction?.omitted?{replicatedCorrectionOmitted:correction.omitted}:{}),...(relaxation?.relaxation?{relaxation:relaxation.relaxation}:{}),...(relaxation?.omitted?{relaxationOmitted:relaxation.omitted}:{}),rig:life.bakeRig,profile:deathSet(species).physics,species,velocity:[0,0,0],nativeVelocity:life.initialMotion.velocity,initialMotion:life.initialMotion,recordedTranslation:true,initialState:life.ragdoll.captureState(),anchors,enabledTriangles,environmentMeshes,...(!nativeConfig?{environmentFrames}:{})}).then(result=>{check();if(!nativeConfig)result.contextIds=contextIds;preparedBodies.set(cacheKey,result);progress();
+   const correction=nativeConfig?(window.HaloPrototype?.corpseCorrection===false?{omitted:'switched off (HaloPrototype.corpseCorrection)'}:corpseCorrectionRequest(track,death,life,species,plan)):null,horizon=nativeConfig?corpseBakeHorizon(track,life):null;
+   // Killing blow's damage acceleration on a death that ragdolls on its own tick (melee 2, collision 4):
+   // special-death-impulse.js deathDamageAcceleration. HaloPrototype.deathDamageAcceleration=false turns it off.
+   const pushTable=nativeConfig&&(plan.ragdollReason===2||plan.ragdollReason===4)&&window.HaloPrototype?.deathDamageAcceleration!==false?await deathPushTable():null;
+   const deathAcceleration=pushTable&&Array.isArray(plan.damageDirection)?{direction:plan.damageDirection,acceleration:pushTable.acceleration?.[plan.damageTagIndex]??0,
+    scale:pushTable.bipedScale?.[deathUnitTag(track)]??null,flagged:plan.damageAccelerationFlagged===true,livingVelocity:lastLivingVelocity(track.datum,death.key)}:null;
+   const identity=physicsBakeIdentity,entry={bake,promise:null};
+   // Machines and hinged objects within 3 wu of the corpse's recorded path, as bodies of its world (native-corpse-replay.js
+   // machineBodyPlan). HaloPrototype.corpseMachineBodies=false bakes without them.
+   let machineBodies=null;
+   if(nativeConfig&&window.HaloPrototype?.corpseMachineBodies!==false){const collision=nativeMachineCollision();
+    if(collision)try{const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];for(let i=0;i<anchors.length;i+=3)for(let k=0;k<3;k++){lo[k]=Math.min(lo[k],anchors[i+k]-3);hi[k]=Math.max(hi[k],anchors[i+k]+3);}
+     const found=await machineBodyTimeline(collision,lo,hi,life.start[0],(horizon??300)+2,()=>scheduler.checkpoint('corpse-machines'));if(found.length)machineBodies=found;}catch(error){machineBodiesError=error.message;}}
+   entry.promise=bake.prepare(key,nativeConfig?contextKey:'recorded-environment',{...(machineBodies?{machineBodies}:{}),...(horizon?{horizonTicks:horizon}:{}),...(correction?.replicatedCorrections?{replicatedCorrections:correction.replicatedCorrections}:{}),...(correction?.omitted?{replicatedCorrectionOmitted:correction.omitted}:{}),...(relaxation?.relaxation?{relaxation:relaxation.relaxation}:{}),...(relaxation?.relaxationInputs?{relaxationInputs:relaxation.relaxationInputs}:{}),...(relaxation?.omitted?{relaxationOmitted:relaxation.omitted}:{}),...(deathAcceleration?{deathAcceleration}:{}),...(window.HaloPrototype?.corpseJointSnap===false?{jointSnap:false}:{}),...(nativeConfig&&window.HaloPrototype?.specialDeathImpulse===true&&plan.ragdollReason?{specialDeath:{type:plan.ragdollReason,direction:plan.damageDirection,hitNode:plan.damageHitNode,gateTicks:plan.gateTicks}}:{}),rig:life.bakeRig,profile:deathSet(species).physics,species,velocity:[0,0,0],nativeVelocity:life.initialMotion.velocity,initialMotion:life.initialMotion,recordedTranslation:true,initialState:life.ragdoll.captureState(),anchors,enabledTriangles,environmentMeshes,...(!nativeConfig?{environmentFrames}:{})}).then(result=>{
+    // Valid for as long as the backend that baked it is the live one.
+    if(bake!==physicsBake||identity!==physicsBakeIdentity)throw Error('Playback preparation cancelled');
+    if(!nativeConfig)result.contextIds=contextIds;preparedBodies.set(cacheKey,result);
     // The rest of the corpse's life finishes in the background; a failed or
     // cancelled extension keeps the published 300 ticks.
     result.extension?.then(full=>{if(preparedBodies.get(cacheKey)===result){preparedBodies.set(cacheKey,full);
      // A paused seek beyond the published prefix must present the completed
      // pose too; no transport tick or initial-bake progress will redraw it.
      if(actors.some(actor=>actor.track?.id===track.id&&actor.track.lifetime===track.lifetime&&actor.dead))resumePhysics();
-    }},error=>{window.slicePreview.nativeCorpseExtensionError=error.message;});}).catch(error=>{jobError??=error;}));
-  }else progress();
+    }},error=>{window.slicePreview.nativeCorpseExtensionError=error.message;});});
+   corpseBakeJobs.set(cacheKey,entry);
+   entry.promise.catch(()=>{}).finally(()=>{if(corpseBakeJobs.get(cacheKey)===entry)corpseBakeJobs.delete(cacheKey);});
+   join(entry.promise);
+  }
   const pending=scheduler.checkpoint('corpse-descriptor');if(pending)await pending;
  }
   restoreLiveEnvironment();corpseJobs=Promise.all(jobs);
@@ -1818,7 +3258,7 @@ async function preparePhysics(descriptors,onProgress=()=>{},{scope='film',prepar
  }
  if(prepareScene){
  if(!visibleOnly){
-  const markers=window.parent.HaloEnvironment.sample(replay.environment,data.clock,data.order??Infinity,replay.mapVariant,true);
+  const markers=(window.HaloHost||window.parent).HaloEnvironment.sample(replay.environment,data.clock,data.order??Infinity,replay.mapVariant,true);
   const markerStates=markers.objects.filter(object=>object.editorMarker);
   if(markers.spawnPointsFallback){const profile=replayOverlays?.environment.profile;
    for(const placement of profile?.placements||[]){const definition=profile.definitions[placement.tagIndex];
@@ -1849,9 +3289,14 @@ async function preparePhysics(descriptors,onProgress=()=>{},{scope='film',prepar
  });
  await measureStage('scene-compile',()=>compilePreparedScene(visibleOnly));
  check();
- await measureStage('particle-depth',()=>particleDepth?.prepare());
+ // Native-only (11-27): the soft-particle depth capture and the scope viewfinder capture never run in this mode (the host draws
+ // both: draw() skips particleDepth.capture / weaponViewfinder.capture and adoptSceneDepth returns null when nativeViewOnly), so
+ // their program compiles and render targets are not prepared. A capture that does run later (mirror mode, browser-drawn tiles)
+ // prepares itself on first use, as it did before this preparation existed. HaloPrototype.nativeOnlyAuxPrepare=true keeps them.
+ const auxPrepare=!nativeOnlyMode()||window.HaloPrototype?.nativeOnlyAuxPrepare===true;
+ await measureStage(auxPrepare?'particle-depth':'particle-depth-skipped',()=>auxPrepare?particleDepth?.prepare():null);
  check();
- await measureStage('weapon-viewfinder',()=>weaponViewfinder.prepare());
+ await measureStage(auxPrepare?'weapon-viewfinder':'weapon-viewfinder-skipped',()=>auxPrepare?weaponViewfinder.prepare():null);
  check();
  // Complete reflection while paused too; compileAsync only waits for linking.
  await measureStage('program-reflection',async()=>{for(const program of renderer.info.programs){program.getUniforms();program.getAttributes();const pending=scheduler.checkpoint('program-reflection');if(pending)await pending;}});
@@ -1864,13 +3309,13 @@ async function preparePhysics(descriptors,onProgress=()=>{},{scope='film',prepar
   // A map can initialize successfully but lack the requested species PHMO or
   // reject a body/constraint while baking. Only that native-job failure may
   // retry in software: cancellation and rendering failures retain their error.
-  const retryNative=error===jobError&&bake instanceof NativeCorpseBakeCache&&bake===physicsBake&&generation===preparationGeneration&&JSON.stringify(data.nativePoseIdentity)===sourceIdentity&&window.parent.HALO_REPLAY===replay;
+  const retryNative=error===jobError&&bake instanceof NativeCorpseBakeCache&&bake===physicsBake&&generation===preparationGeneration&&JSON.stringify(data.nativePoseIdentity)===sourceIdentity&&(window.HaloHost||window.parent).HALO_REPLAY===replay;
   if(bake&&bake===physicsBake&&generation===preparationGeneration)bake.cancel();
   if(retryNative){
    // Drain the cancelled native queue before replacing its backend. A seek or
    // film change during that wait must not launch stale software preparation.
    await Promise.all(jobs);
-   if(generation!==preparationGeneration||JSON.stringify(data.nativePoseIdentity)!==sourceIdentity||window.parent.HALO_REPLAY!==replay)throw Error('Playback preparation cancelled');
+   if(generation!==preparationGeneration||JSON.stringify(data.nativePoseIdentity)!==sourceIdentity||(window.HaloHost||window.parent).HALO_REPLAY!==replay)throw Error('Playback preparation cancelled');
    nativeWorldUnavailable.set(replay.map.sha256,error.message);
    bake.dispose();physicsBake=null;physicsBakeIdentity=null;preparedBodies.clear();unbakeableBodies.clear();
    currentPhysicsContextKey=null;currentPhysicsContextKeyTimer=0;preparedPhysicsFrame=null;
@@ -1881,15 +3326,17 @@ async function preparePhysics(descriptors,onProgress=()=>{},{scope='film',prepar
  finally{restoreLiveEnvironment();}
 }
 let physicsDeadline=Infinity,physicsScheduled=false,physicsChunkSteps=0,drawSequence=0,sensorSettleTimer=0;
+// Exact player name spheres of this draw (player-name-targeting.mjs playerNameSphere cache): the main view's and the tiles' label builders share them.
+const nameSphereCache={map:new WeakMap(),stamp:-1};
 // MCC samples the motion tracker every frame even while theater is paused (hud.js settleMs), so its
 // trail collapses onto the blips. When the parent stops presenting first, redraw this frame once.
 function scheduleSensorSettle(ms){
  clearTimeout(sensorSettleTimer);if(!(ms>0))return;const at=drawSequence;
- sensorSettleTimer=setTimeout(()=>{if(at!==drawSequence||window.parent?.HaloTransport?.running||window.slicePreview.pending)return;resumePhysics();},ms);
+ sensorSettleTimer=setTimeout(()=>{if(at!==drawSequence||(window.HaloHost||window.parent)?.HaloTransport?.running||window.slicePreview.pending)return;resumePhysics();},ms);
 }
 function resumePhysics(){
  if(physicsScheduled)return;physicsScheduled=true;
- setTimeout(()=>{physicsScheduled=false;try{draw();}catch(e){window.slicePreview.error=e.message;window.slicePreview.errorStack=e.stack;window.slicePreview.pending=null;window.parent.dispatchEvent(new window.parent.Event('halo-animated-ready'));}},0);
+ setTimeout(()=>{physicsScheduled=false;try{draw();}catch(e){window.slicePreview.error=e.message;window.slicePreview.errorStack=e.stack;window.slicePreview.pending=null;(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).Event('halo-animated-ready'));}},0);
 }
 function poseBody(actor,clock){
  if(actor.rigVariant==='elite'&&!deathAnimations?.elite)return false;
@@ -2068,18 +3515,25 @@ function xrayPlayerBoxes(actors,focus,camera){
   }
   if(right<=0||left>=1||bottom<=0||top>=1||!Number.isFinite(left+top+right+bottom))continue;
   const enemy=focus.track.team==null||actor.track.team==null||focus.track.team<0||actor.track.team<0||focus.track.team!==actor.track.team;
-  boxes.push({trackId:actor.track.id,enemy,rect:[Math.max(0,left),Math.max(0,top),Math.min(1,right),Math.min(1,bottom)]});
+  // center/at: the envelope's world midpoint and where it projected (stage fraction), the anchor the host moves the
+  // page's box with between state posts (app.js drawXrayOverlay, native-only view); null when the midpoint is behind the camera.
+  const mid=v(x,y,z+.46),midLocal=mid.clone().applyMatrix4(camera.matrixWorldInverse),midProjected=midLocal.z<=near?mid.clone().project(camera):null;
+  const at=midProjected&&Number.isFinite(midProjected.x+midProjected.y)?[(midProjected.x+1)/2,(1-midProjected.y)/2]:null;
+  boxes.push({trackId:actor.track.id,enemy,rect:[Math.max(0,left),Math.max(0,top),Math.min(1,right),Math.min(1,bottom)],center:at?[mid.x,mid.y,mid.z]:null,at});
  }
  return boxes;
 }
-function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now();drawSequence++;
- if(!window.parent?.HaloGraphicsRecovery?.pending)localWorld?.authoredPlayback?.collectExposureReadback(embedded?data.clock:data.start+time*60,data.pipeline?.epoch??null);
+function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now();drawSequence++;if(!tileDraw)scheduleTimelinePrefill();nativeViewWorkerPoses.clear();
+ if(!tileDraw&&!(window.HaloHost||window.parent)?.HaloGraphicsRecovery?.pending)localWorld?.authoredPlayback?.collectExposureReadback(embedded?data.clock:data.start+time*60,data.pipeline?.epoch??null);
  if(!syncPreviewViewport())return;
  const wasPending=!!window.slicePreview?.pending,strictAnimation=strictNativeAnimation();
+ // One posed world per tick: keep the presented tick's world (poses, effect timelines, lighting) when this
+ // draw is another view of exactly that tick; the view side below runs either way (slice/world-tick.js).
+ tileReuse=worldTick.decide(data,worldTickContext(strictAnimation),{tile:tileDraw,pending:wasPending,enabled:embedded&&window.HaloPrototype?.tickReuse!==false&&(!tileDraw||window.HaloPrototype?.tileReuse!==false)}).reuse;
  // v9: per-phase timing instrumentation for 60fps audit
  const _t={physicsStart:0,physicsEnd:0,poseStart:0,poseEnd:0,drawStart:0,drawEnd:0};
  _t.physicsStart=performance.now();betaPoseMs=0;betaCorpseMs=0;
- physicsDeadline=_t.physicsStart+6;physicsChunkSteps=0;if(embedded)activateWeapon(data.weaponProfile);const clock=embedded?data.clock:data.start+time*60,death=embedded&&data.mode==='death';let focus;const environmentState=nativeEnvironmentState(data.overlays?.environment,localWorld?.scene,replayOverlays?.environment,localWorld?.authoredPlayback?.objects);const detailed=data.playerModels!==false,work={poseCalls:0,ragdollCalls:0,physicsSteps:0,capsuleUpdates:0};
+ const bodyPhases=window.HaloPrototype?.drawPhaseTimings===true?{}:null,bodyMark=(k,t0)=>{if(bodyPhases)bodyPhases[k]=(bodyPhases[k]||0)+performance.now()-t0;};let bodyT0=performance.now();physicsDeadline=_t.physicsStart+6;physicsChunkSteps=0;if(embedded)activateWeapon(data.weaponProfile,replayTrack(data.focusTrack),data.clock,data.order??Infinity);const clock=embedded?data.clock:data.start+time*60,death=embedded&&data.mode==='death';let focus;const environmentState=nativeEnvironmentState(data.overlays?.environment,localWorld?.scene,replayOverlays?.environment,localWorld?.authoredPlayback?.objects);const detailed=data.playerModels!==false,work={poseCalls:0,ragdollCalls:0,physicsSteps:0,capsuleUpdates:0};
  beginDrawCallAttribution(clock);
  // Corpse detail may arrive after a seek. Present the destination camera and
  // world immediately; only the unfinished corpse mesh waits for its bake.
@@ -2088,6 +3542,7 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
   localWorld?.sync(data.visuals);
   for(const row of missingPreparedDeaths())missingBodyKeys.add(deathPreparationKey(row));
  }
+ bodyMark('prep-sync',bodyT0);
  const fallbackBody=(actor,dead=true)=>{simpleBody(actor,actor.sample,clock,dead);actor.bodyFallback=true;fallbackTracks.push(actor.track.id);work.capsuleUpdates++;};
  // Before the ragdoll gate a corpse only plays its death clip; it needs no bake yet.
  const bodyNotPrepared=actor=>{const death=data.deaths?.[actor.track.id];if(!death)return false;const plan=corpsePlan(death);if(plan&&(!plan.ragdoll||clock-death.key[0]<plan.gateTicks))return false;return missingBodyKeys.has(JSON.stringify([actor.track.id,actor.track.lifetime,death.key]));};
@@ -2097,14 +3552,19 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
    actor.ragdoll?.endPresentation();actor.ragdoll=null;actor.ragdollKey=null;actor.ragdollInitialMotion=null;actor.corpsePlan=plan;actor.bodyFallback=false;
    actor.deathClipFrame=null;actor.corpsePending=true;actor.rig.root.visible=false;actor.capsule.root.visible=false;actor.label.visible=false;
    actor.gun.root.visible=false;actor.flash.visible=false;actor.nativePoseStatus='awaiting-native-corpse-bake';};
- if(detailed&&wasPending&&preparedPhysicsFrame===data){
+ if(tileReuse){
+  // Another view of the presented tick: the actors keep the presented draw's poses; only the
+  // presented view's own-body hiding is undone (the per-view part below hides this view's).
+  focus=actors.find(a=>a.track&&a.track.id===data.focusTrack)??null;
+  for(const a of actors)if(a.track&&a.presentedVisible!==undefined){actorRoot(a).visible=a.presentedVisible;a.label.visible=a.presentedLabel;}
+ }else if(detailed&&wasPending&&preparedPhysicsFrame===data){
   // A continuation advances only unfinished physics. Actor animation and
   // sampling already belong to this exact immutable bridge frame.
   // First Person deliberately hides the focus body after posing it. Visibility
   // cannot determine whether that actor exists when this same packet resumes.
   for(const actor of actors){if(!actor.track||!actor.rig.root.visible&&!actor.bodyFallback&&!actor.corpsePending&&actor.track.id!==data.focusTrack)continue;if(actor.dead&&!strictAnimation){if(actor.rigVariant==='elite'&&!eliteNativeCorpse(actor)){if(!eliteReferencePose?.deathValues)fallbackBody(actor);}else if(bodyNotPrepared(actor))interimCorpse(actor);else{actor.corpsePending=false;actor.rig.root.visible=true;work.ragdollCalls++;if(!poseCorpse(actor,clock))fallbackBody(actor);else actor.bodyFallback=false;}}if(actor.track.id===data.focusTrack)focus=actor;}
  }else{
- applyEnvironmentGeometry(mapMesh,mapData,data.overlays?.environment,replayOverlays?.environment);
+ bodyT0=performance.now();applyEnvironmentGeometry(mapMesh,mapData,data.overlays?.environment,replayOverlays?.environment);bodyMark('environment-geometry',bodyT0);bodyT0=performance.now();
  // Reuse the collision signature during continuous playback. A seek changes
  // the recorded environment immediately, so the previous clock's signature
  // cannot certify a film-wide corpse bake at the new target.
@@ -2118,10 +3578,11 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
   currentPhysicsContextClock=clock;
  }else{currentPhysicsContextKey=null;}
  window.slicePreview.preparationKey=currentPhysicsContextKey;
+ bodyMark('context-key',bodyT0);bodyT0=performance.now();if(!strictAnimation)resolveMeleeStrikePoints(clock,detailed);bodyMark('melee-strikes',bodyT0);
  for(const actor of actors){
   actor.nativeCaptured=null;actor.nativePoseStatus='no-recorded-actor-sample';actor.carriedCandidates=[];actor.capsule.root.visible=false;actor.bodyFallback=false;actor.corpsePending=false;
   if(!actor.track){actor.rig.root.visible=false;actor.label.visible=false;actor.flash.visible=false;continue;}
-  ensureActorBodyRig(actor,clock,data.order??Infinity);updateArmor(actor.rig,actor.track,clock,data.order??Infinity);actor.rig.finalizeBodyGeometry?.(localWorld?.authoredPlayback?.objects);const isFocus=actor.track.id===data.focusTrack,s=embedded?(data.actorSamples?.[actor.track.id]??(isFocus?data.focusSample:null)):HaloPlayback.sampleTrack(actor.track,clock,{...data.samplingOptions,order:data.order??Infinity});
+  bodyT0=performance.now();ensureActorBodyRig(actor,clock,data.order??Infinity);bodyMark('rig-ensure',bodyT0);bodyT0=performance.now();updateArmor(actor.rig,actor.track,clock,data.order??Infinity);actor.rig.finalizeBodyGeometry?.(localWorld?.authoredPlayback?.objects);bodyMark('rig-armor',bodyT0);bodyT0=performance.now();const isFocus=actor.track.id===data.focusTrack,s=embedded?(data.actorSamples?.[actor.track.id]??(isFocus?data.focusSample:null)):HaloPlayback.sampleTrack(actor.track,clock,{...data.samplingOptions,order:data.order??Infinity});
   const dead=!!(embedded&&data.deadTracks?.includes(actor.track.id)),valid=!!(s?.position&&(s.status!=='stale'||embedded)&&s.status!=='saturated coordinate');
   actor.rig.root.visible=valid&&detailed;actor.label.visible=valid&&detailed;actor.flash.visible=false;if(!valid)continue;
   if(detailed){const seatProfile=currentVehicleSeats(),seatSupport=s.vehicleSeat&&!strictAnimation?
@@ -2130,37 +3591,44 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
    const unsupportedSeat=seatSupport?.supported===false;
    if(dead&&!strictAnimation&&actor.rigVariant==='elite'&&!eliteNativeCorpse(actor)&&!eliteReferencePose?.deathValues||unsupportedSeat){actor.sample=s;actor.dead=dead;fallbackBody(actor,dead);
     if(unsupportedSeat)actor.nativePoseStatus='unsupported-seat-pose:'+s.vehicleSeat.label+':'+seatSupport.reason;
-   }else{work.poseCalls++;pose(actor,s,clock,dead);actor.dead=dead;if(dead&&!strictAnimation){if(actor.rigVariant==='elite'&&!eliteNativeCorpse(actor)&&eliteReferencePose?.deathValues)actor.bodyFallback=false;else if(bodyNotPrepared(actor))interimCorpse(actor);else{work.ragdollCalls++;if(!poseCorpse(actor,clock))fallbackBody(actor);}}else{actor.ragdoll=null;actor.ragdollKey=null;}}}
+   }else{work.poseCalls++;bodyMark('sample',bodyT0);bodyT0=performance.now();pose(actor,s,clock,dead);if(bodyPhases){const ms=performance.now()-bodyT0;bodyPhases.pose=(bodyPhases.pose||0)+ms;bodyPhases.poseMax=Math.max(bodyPhases.poseMax||0,ms);bodyPhases.poseN=(bodyPhases.poseN||0)+1;}bodyT0=performance.now();actor.dead=dead;if(dead&&!strictAnimation){if(actor.rigVariant==='elite'&&!eliteNativeCorpse(actor)&&eliteReferencePose?.deathValues)actor.bodyFallback=false;else if(bodyNotPrepared(actor))interimCorpse(actor);else{work.ragdollCalls++;if(!poseCorpse(actor,clock))fallbackBody(actor);}}else{actor.ragdoll=null;actor.ragdollKey=null;}}}
   else if(strictAnimation){actor.nativePoseStatus='native-skeleton-rendering-disabled';actor.sample=s;actor.aim=s.aim?.direction??[1,0,0];actor.speed=0;actor.reload=Infinity;actor.capsule.root.visible=false;actor.gun.root.visible=false;actor.flash.visible=false;actor.label.visible=false;}
   else{simpleBody(actor,s,clock,dead);work.capsuleUpdates++;}
-  if(isFocus)focus=actor;
+  bodyMark('corpse-and-rest',bodyT0);if(isFocus)focus=actor;
  }
  preparedPhysicsFrame=data;
  }
+ // The posed world's visibility before any view hides its own body (tileReuse restores it).
+ if(!tileReuse)for(const a of actors)if(a.track){a.presentedVisible=actorRoot(a).visible;a.presentedLabel=a.label.visible;}
  // Completion invalidates paused playback too. This is detail readiness, not
  // a pending frame: transport, HUD, camera and world all use the new cursor.
- window.slicePreview.bodiesAwaitingBake=awaitingBake.length?{clock,tracks:awaitingBake}:null;
+ if(!tileReuse)window.slicePreview.bodiesAwaitingBake=awaitingBake.length?{clock,tracks:awaitingBake}:null;
  _t.physicsEnd=performance.now();_t.poseStart=_t.physicsEnd;// v9: timing
- work.physicsSteps=physicsChunkSteps;for(const key of Object.keys(bodyWorkTotals))bodyWorkTotals[key]+=work[key];window.slicePreview.bodyWork={...work,total:{...bodyWorkTotals}};
- animationBeta.poseCalls=work.poseCalls;animationBeta.ragdollCalls=work.ragdollCalls;animationBeta.physicsSteps=work.physicsSteps;
+ if(!tileReuse){work.physicsSteps=physicsChunkSteps;for(const key of Object.keys(bodyWorkTotals))bodyWorkTotals[key]+=work[key];window.slicePreview.bodyWork={...work,total:{...bodyWorkTotals}};
+ animationBeta.poseCalls=work.poseCalls;animationBeta.ragdollCalls=work.ragdollCalls;animationBeta.physicsSteps=work.physicsSteps;}
  animationBeta.activeDeaths=actors.filter(actor=>actor.track&&actor.dead&&actor.sample?.position).length;
  // Posed corpses: a ragdoll, or a death clip before the engine's ragdoll gate.
  animationBeta.animatedCorpses=actors.filter(actor=>actor.track&&actor.dead&&!actor.bodyFallback&&(actor.ragdoll||Number.isFinite(actor.deathClipFrame))&&actor.rig.root.visible).length;
  animationBeta.fallbackCorpses=actors.filter(actor=>actor.track&&actor.dead&&actor.bodyFallback).length;
- window.slicePreview.bodyFallback={clock,tracks:fallbackTracks};
- window.slicePreview.physics={backend:physicsBake instanceof NativeCorpseBakeCache?'native-authored-reconstruction':'software-reconstruction',nativeWorldUnavailable:Object.fromEntries(nativeWorldUnavailable),eliteDeath:deathAnimations?.eliteStatus??null,corpseGates:actors.filter(a=>a.track&&a.dead&&a.corpsePlan).map(a=>({trackId:a.track.id,species:a.corpsePlan.species,rig:a.rigVariant,ragdollBackend:a.ragdoll?.result?.backend??(a.ragdoll?'software':null),nativePhmo:a.ragdoll?.result?.provenance?.phmoTagName??null,gateTicks:a.corpsePlan.gateTicks,ragdoll:a.corpsePlan.ragdoll,phase:a.deathClipFrame===null||a.deathClipFrame===undefined?'ragdoll':'death-clip',clip:a.corpsePlan.clip.name,clipFrame:a.deathClipFrame??null,source:a.corpsePlan.source,evidence:a.corpsePlan.evidence})),mccTrajectoryVerified:false,chunkMs:performance.now()-drawStart,chunkSteps:physicsChunkSteps,lifeCache:physicsLives.size,preparedLives:preparedBodies.size,cacheHits:physicsCacheHits,collision:{...mapCollision.stats}};
+ if(!tileReuse)window.slicePreview.bodyFallback={clock,tracks:fallbackTracks};
+ if(!tileReuse)window.slicePreview.corpseBakes=()=>[...preparedBodies].map(([key,r])=>({key:key.slice(0,96),backend:r.backend,samples:r.samples,contacts:r.nativeContacts??null,machineBodies:r.provenance?.machineBodies??null,start:r.centers?Array.from(r.centers.slice(0,3)):null,end:r.centers?Array.from(r.centers.slice((r.samples-1)*3,r.samples*3)):null}));if(!tileReuse)window.slicePreview.physics={backend:physicsBake instanceof NativeCorpseBakeCache?'native-authored-reconstruction':'software-reconstruction',nativeWorldUnavailable:Object.fromEntries(nativeWorldUnavailable),eliteDeath:deathAnimations?.eliteStatus??null,corpseGates:actors.filter(a=>a.track&&a.dead&&a.corpsePlan).map(a=>({trackId:a.track.id,species:a.corpsePlan.species,rig:a.rigVariant,ragdollBackend:a.ragdoll?.result?.backend??(a.ragdoll?'software':null),nativePhmo:a.ragdoll?.result?.provenance?.phmoTagName??null,gateTicks:a.corpsePlan.gateTicks,ragdoll:a.corpsePlan.ragdoll,phase:a.deathClipFrame===null||a.deathClipFrame===undefined?'ragdoll':'death-clip',clip:a.corpsePlan.clip.name,clipFrame:a.deathClipFrame??null,source:a.corpsePlan.source,evidence:a.corpsePlan.evidence,bakeStop:a.ragdoll?.result?.provenance?.bakeHorizon?.stop??null,bakeSamples:a.ragdoll?.result?.samples??null,correction:a.ragdoll?.result?.provenance?.replicatedPhysicsCorrection??null,initialMotion:a.ragdoll?.result?.provenance?.initialMotion??null,anchorMode:a.ragdoll?.anchorMode??null,rootOrigin:a.ragdoll?.freeRootOrigin??null,recordedOrigin:a.sample?.position??null})),mccTrajectoryVerified:false,chunkMs:performance.now()-drawStart,chunkSteps:physicsChunkSteps,lifeCache:physicsLives.size,preparedLives:preparedBodies.size,cacheHits:physicsCacheHits,collision:{...mapCollision.stats}};
  window.slicePreview.pending=null;
  _t.poseEnd=performance.now();// v9: timing
  const drawPhase=window.HaloPrototype?.drawPhaseTimings===true?new DrawPhaseTimings({clock,frameId:data.frameTraceId,requestId:data.frameTraceRequestId}):null;
+ // GPU time of this draw (drawPhaseTimings only): the token resolves on a later draw; tile records and the presented
+ // draw's timings carry it (gate: gpu.ms next to the CPU phases).
+ // Native-only mode issues no GL draws: the GPU timer's queries (a GPU_DISJOINT getParameter and a query pair per draw) would
+ // time nothing and are skipped (HaloPrototype.nativeOnlyGpuTimer=true keeps them).
+ if(drawPhase&&!(nativeOnlyMode()&&!tileDraw&&window.HaloPrototype?.nativeOnlyGpuTimer!==true)){gpuTimer??=new GpuTimer(renderer.getContext?.());gpuTimer.poll();drawPhase.gpu=gpuTimer.begin();window.slicePreview.gpuTimer=gpuTimer.stats;}
  if(drawPhase)window.slicePreview.pendingDrawPhaseTimings=null;
  if(!focus){if(embedded)throw Error('Selected player is missing from the animated frame');return;}
  const ammo={...sampleAmmo(data.ammo,clock),infiniteReserve:!!data.ammo?.infiniteReserve},inspection=$('clip').value!=='recorded';
  updateArmor(fp,focus.track,clock,data.order??Infinity);fp.finalizeBodyGeometry?.(localWorld?.authoredPlayback?.objects);
- updateAmmoDisplay(fpGun,inspection?null:ammo.loaded);updateAmmoDisplay(focus.gun,inspection?null:ammo.loaded);
- $('ammo').hidden=true;$('ammo-count').textContent=inspection?'--':ammo.loaded===null?'--':String(ammo.loaded).padStart(2,'0');
- $('ammo-detail').textContent=inspection?'CLIP INSPECTION':ammo.reloading?'RELOADING / ESTIMATED':'MAGAZINE / ESTIMATED';
- const inputTimeline=Number.isInteger(focus.track.slot)?playerTimeline(window.parent.HALO_REPLAY.playerInputFrames||[],focus.track):null;
- const playerFrame=inputTimeline?.frame(clock,data.order??Infinity)??{clock,tick:Math.floor(clock),fraction:clock-Math.floor(clock),order:data.order??Infinity,trackId:focus.track.id,lifetime:focus.track.lifetime};
+ updateAmmoDisplay(fpGun,inspection?null:ammo.loaded);updateAmmoDisplay(focus.gun,inspection?null:ammo.loaded);drawPhase?.mark('setup-fp-armor-ammo');
+ {const ammoElement=$('ammo');if(!ammoElement.hidden)ammoElement.hidden=true;}setText($('ammo-count'),inspection?'--':ammo.loaded===null?'--':String(ammo.loaded).padStart(2,'0'));
+ setText($('ammo-detail'),inspection?'CLIP INSPECTION':ammo.reloading?'RELOADING / ESTIMATED':'MAGAZINE / ESTIMATED');
+ const inputTimeline=Number.isInteger(focus.track.slot)?playerTimeline((window.HaloHost||window.parent).HALO_REPLAY.playerInputFrames||[],focus.track):null;
+ const playerFrame=inputTimeline?.frame(clock,data.order??Infinity)??{clock,tick:Math.floor(clock),fraction:clock-Math.floor(clock),order:data.order??Infinity,trackId:focus.track.id,lifetime:focus.track.lifetime};drawPhase?.mark('setup-input-timeline');
  // first_person_camera 17D7A0 -> F7694 reads player_control facing;
  // E444C -> F786C copies the selected output user's film command into +514.
  // Mounted/dead/orbit cameras retain their own native direction rules.
@@ -2182,7 +3650,8 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  const seated=!!focus.sample.vehicleSeat,carriedTurret=data.weaponProfile?.presentation==='carried-turret'&&!seated&&!death;
  const carriedCamera=carriedTurret&&view==='first'&&!data.orbitCamera&&!data.followCamera;
  let carriedCameraState=null;
- for(const b of weaponBundles.values())if(b.fpGunLeft)b.fpGunLeft.root.visible=false;window.slicePreview.firstPersonDual=null;
+ for(const b of firstPersonBundles())if(b.fpGunLeft)b.fpGunLeft.root.visible=false;window.slicePreview.firstPersonDual=null;
+ fpVisibilityWhy={strict:strictAnimation,view,weaponSupported:data.weaponSupported??null,seated,carriedTurret,death:!!death,fidelity:data.animationFidelityMode??null,multiView:!!data.multiView};
  fp.root.visible=fpGun.root.visible=!strictAnimation&&view==='first'&&data.weaponSupported!==false&&!seated&&!carriedTurret;actorRoot(focus).visible=!focus.corpsePending&&(view!=='first'||carriedCamera)&&(!strictAnimation||!!focus.nativeCaptured);focus.label.visible=false;foreground.constant=100;foreground.normal.set(0,0,1);
  deathCameraState=null;
  // Seated third-person (following) camera from the same lagged film facing as first person.
@@ -2197,10 +3666,10 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  let nativeWorld=null,nativeForeground=null;const profileFov=nativeProfileHorizontalFov(data.firstPersonFovHorizontal??DEFAULT_HORIZONTAL_FOV_DEGREES);
  const applyNativeWorld=h=>{nativeWorld=nativeWorldProjection({horizontalFovRadians:h,viewport:{width:renderWidth,height:renderHeight}});camera.fov=radiansToDegrees(nativeWorld.fovY);};
  if(data.orbitCamera){
-  applyOrbitCamera(camera,data.orbitCamera,renderWidth,renderHeight,window.parent.HaloRenderer.basis);
+  applyOrbitCamera(camera,data.orbitCamera,renderWidth,renderHeight,(window.HaloHost||window.parent).HaloRenderer.basis);
  }else if(data.followCamera){
   camera.up.set(0,0,1);
-  const source=data.followCamera,basis=window.parent.HaloRenderer.basis(source),forward=v(-basis[2],-basis[5],-basis[8]);
+  const source=data.followCamera,basis=(window.HaloHost||window.parent).HaloRenderer.basis(source),forward=v(-basis[2],-basis[5],-basis[8]);
   camera.position.set(...source.center).addScaledVector(forward,-(source.safeDistance??source.distance));camera.lookAt(camera.position.clone().add(forward));camera.fov=source.fov*180/Math.PI;clip.constant=100;actorRoot(focus).visible=!focus.corpsePending&&!!(source.thirdPerson||source.freecam)&&(!strictAnimation||!!focus.nativeCaptured);
  }else if(death){
   camera.up.set(0,0,1);
@@ -2208,15 +3677,17 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
   // Native target is node 0 (pelvis) of the dead unit (216838 -> 345138), not
   // the object origin; use the posed corpse rig when it is the presented body.
   const deathNode0=focus.rig?.bones?.[0]&&!focus.bodyFallback&&!focus.corpsePending?focus.rig.bones[0].getWorldPosition(v()).toArray():null;
-  const deathRecord=data.deaths[focus.track.id],nativeDeath=nativeDeathCameraInputs(deathRecord),deathSample={death:deathRecord,track:focus.track,bodyPosition:deathNode0??focus.sample.position,killerPosition:deathRecord?.killerPosition??null,clock,
+  // Orbit phase start: the first tick after the orbit delay on which the baked corpse has settled (death-camera.js).
+  const deathRecord=data.deaths[focus.track.id],nativeDeath=nativeDeathCameraInputs(deathRecord),deathSample={death:deathRecord,track:focus.track,orbitStartTick:deathOrbitStartTick(focus.track,deathRecord,focus.corpsePlan),bodyPosition:deathNode0??focus.sample.position,killerPosition:deathRecord?.killerPosition??null,clock,
+   ...deathObserverInputs(deathRecord,focus.track,deathNode0??focus.sample.position,focus.sample.position),
    rayFraction:(origin,delta)=>{const direction=v(...delta),length=direction.length();if(!length)return null;raycaster.set(v(...origin),direction.divideScalar(length));raycaster.near=0;raycaster.far=length;const hit=raycaster.intersectObject(mapMesh)[0];return hit?hit.distance/length:null;}};
   // Origin = the dead unit's object origin (command +0x88), the recorded root.
   if(nativeDeath.status==='native')try{deathCameraState=deathCamera.sample({...deathSample,collisionWorld:nativeDeath.world,origin:focus.sample.position,fallLatch:nativeDeath.fallLatch});}
    catch(error){console.error('Native death camera failed',error);Object.assign(nativeDeath,{status:'error',reason:error.message});}
   if(nativeDeath.status!=='native')deathCameraState=deathCamera.sample(deathSample);
   deathCameraState.native={status:nativeDeath.status,reason:nativeDeath.reason??null,fall:nativeDeath.fall??null,killer:deathRecord?.killer?{source:deathRecord.killer.source,reason:deathRecord.killer.reason}:null,triangles:nativeDeath.triangles??null,worldBuildMs:nativeDeath.worldBuildMs??null,
-   unmodelled:'object collision, water planes, structure feature sweep 0x180181348, observer position/orientation channel smoothing'};
-  camera.position.fromArray(deathCameraState.position);camera.lookAt(camera.position.clone().add(v(...deathCameraState.forward)));applyNativeWorld(profileFov);clip.constant=100;
+   unmodelled:'object collision, water planes, structure feature sweep 0x180181348'};
+  camera.position.fromArray(deathCameraState.position);if(deathCameraState.up)camera.up.fromArray(deathCameraState.up);camera.lookAt(camera.position.clone().add(v(...deathCameraState.forward)));applyNativeWorld(profileFov);clip.constant=100;
  }else if(carriedCamera){
   const cameraMarker=focus.rigVariant==='spartan'?data.weaponProfile.supportCamera?.marker:null;
   carriedCameraState=supportWeaponCamera(data.weaponProfile,p.toArray(),aim.toArray(),cameraMarker&&marker(focus.rig,cameraMarker)?markerWorld(focus.rig,cameraMarker).toArray():null,(anchor,offset)=>{
@@ -2241,24 +3712,46 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
     actorRoot(focus).visible=!strictAnimation||!!focus.nativeCaptured;
    }
    camera.lookAt(camera.position.clone().add(v(...mountedCamera.orientation.forward)));
-  }else {camera.position.copy(p).add(v(0,0,firstPersonEyeHeight(focus.track,clock)));applyFirstPersonLookDown(focus,clock,aim,detailed&&!strictAnimation&&!focus.bodyFallback&&!focus.dead);camera.lookAt(camera.position.clone().add(aim));}
+  }else {const own=commandView?nativePlayerPosition(focus.track,clock,focus.sample.position):null;setFirstPersonBodyOffset(focus,clock,own,focus.sample.position);camera.position.copy(own?v(...own):p).add(v(0,0,firstPersonEyeHeight(focus.track,clock)));applyFirstPersonLookDown(focus,clock,aim,detailed&&!strictAnimation&&!focus.bodyFallback&&!focus.dead);camera.lookAt(camera.position.clone().add(aim));}
+  drawPhase?.mark('setup-camera-place');
   // The following camera's field of view is the MCC profile vehicle FOV (0x18017EC48).
-  applyNativeWorld(followingCamera?window.parent.HaloVehicleCamera.vehicleFov(data.vehicleFovHorizontal):profileFov);if(fp.root.visible)nativeForeground=nativeForegroundProjection(nativeWorld);clip.constant=100;
+  applyNativeWorld(followingCamera?(window.HaloHost||window.parent).HaloVehicleCamera.vehicleFov(data.vehicleFovHorizontal):profileFov);if(fp.root.visible)nativeForeground=nativeForegroundProjection(nativeWorld);clip.constant=100;
   fp.reset();fpGun.reset();const orient=q().setFromEuler(new T.Euler(0,-Math.asin(aim.z),yaw,'ZYX'));
   // Source animation positions are relative to its camera_control origin.
   // Both meshes use the same animation hierarchy; no hand IK or invented recoil.
   fp.root.quaternion.copy(orient);fpGun.root.quaternion.copy(orient);
   const nativeOffset=v(...animationLibrary.metadata.centeredWeaponOffset).applyQuaternion(orient);
   fp.root.position.copy(camera.position).add(nativeOffset);fpGun.root.position.copy(camera.position).add(nativeOffset);
+  // An action keyed by a film event (other players' melee, reload, fire) plays one tick after the event's film
+  // tick: halo3.dll shows clip frame f of slot 1's melee (event tick 3038, film bffc84a3) at tick 3039 + 2f.
+  // So does an action keyed by a film command edge or by a damage event (the owner's melee and throws): halo3.dll's
+  // camera ran one tick behind this clock on the owner's four command-edge melees and two damage-keyed melees of
+  // 6eef7f40 (10691, 10805, 12486, 12562, 5710, 16690). Simulated fire and inventory-keyed actions are on engine ticks.
+  const eventAction=data.actions?.[focus.track.id],shownAction=firstPersonShownAction(focus.track,clock,eventAction,data.rate?.value??60),firstPersonData={...data,firstPersonIdleStart:firstPersonEvaluator().idleStart(focus.track,clock),actions:{...data.actions,[focus.track.id]:shownAction}};
   const dualFirstPerson=!strictAnimation&&$('clip').value==='recorded'?applyFirstPersonDual(focus,clock,orient,camera.position.clone().add(nativeOffset)):null;
   if(dualFirstPerson)animationState=dualFirstPerson;
   else if(!strictAnimation)animationLibrary.withPoseStorage(fp,()=>{
    let motion=null;if($('clip').value==='recorded')try{motion=firstPersonMotionSample(focus.track,clock);}catch(e){firstPersonMotionState={status:'failed',reason:e.message};}
-   try{animationState=$('clip').value==='recorded'?animationLibrary.firstPerson(focus.track,clock,data,focus.airborne?0:focus.speed,motion,firstPersonEndedAction(focus.track,clock),tick=>singleFirstPersonSnapshot(focus.track,tick,animationLibrary)):animationLibrary.inspect($('clip').value,time);}
-   catch(e){if(!motion)throw e;firstPersonMotionState={status:'failed',reason:e.message};animationState=animationLibrary.firstPerson(focus.track,clock,data,focus.airborne?0:focus.speed);}
+   try{animationState=$('clip').value==='recorded'?animationLibrary.firstPerson(focus.track,clock,firstPersonData,focus.airborne?0:focus.speed,motion,firstPersonEndedAction(focus.track,clock),tick=>singleFirstPersonSnapshot(focus.track,tick,animationLibrary)):animationLibrary.inspect($('clip').value,time);}
+   catch(e){if(!motion)throw e;firstPersonMotionState={status:'failed',reason:e.message};animationState=animationLibrary.firstPerson(focus.track,clock,firstPersonData,focus.airborne?0:focus.speed);}
    window.slicePreview.firstPersonMotion=firstPersonMotionState;
-  animationLibrary.applyDirect([fp,fpGun],animationState.pose);});
+  animationLibrary.applyDirect([fp,fpGun],animationState.pose);drawPhase?.mark('setup-camera-fp-anim');});
   else animationState=null;
+  // camera_control: the first-person clips animate a camera node beside the arms (parent: base), and halo3.dll
+  // turns the camera by its local rotation while the unit's aim and the arms' root stay put. Film bffc84a3,
+  // slot 1's battle rifle melee at 3039: camera yaw +0.64, -2.93, 0, +0.46 deg against the unit aim = the clip's
+  // 0.64, -2.85, 0.03, 0.45 at 30 fps, applied in the camera's own frame (2.85 / cos(12.5 deg pitch) = 2.92),
+  // with pitch and roll. HaloPrototype.cameraControl=false leaves it out.
+  let cameraControlState=null;
+  if(animationState?.pose?.nodes&&window.HaloPrototype?.cameraControl!==false){
+   const index=animationState.pose.nodes.findIndex(n=>n.name==='camera_control'),turn=animationState.cameraControl!==undefined?animationState.cameraControl:index>=0?animationState.pose.poses[index]?.q:null;
+   if(turn&&1-Math.abs(turn.w)>1e-10){
+    const total=orient.clone().multiply(turn),forward=v(1,0,0).applyQuaternion(total),up=v(0,0,1).applyQuaternion(total);
+    camera.up.copy(up);camera.lookAt(camera.position.clone().add(forward));
+    cameraControlState={quaternion:turn.toArray(),degrees:2*Math.acos(Math.min(1,Math.abs(turn.w)))*180/Math.PI,selected:animationState.selected??null,actionSource:eventAction?.source??null};
+   }
+  }
+  window.slicePreview.cameraControl=cameraControlState;
   // The native firing pass owns first-person effects. The old solid mesh
   // fallback becomes a bright polygon beside the gun when a route is missing.
   if(embedded)focus.flash.visible=false;
@@ -2273,6 +3766,7 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
   camera.position.copy(center).add(offset);camera.lookAt(center);clip.constant=p.z+(view==='orbit'?1.3:1.5);
   if(view==='third'){const dir=offset.clone().normalize();foreground.normal.copy(dir).negate();foreground.constant=dir.dot(center)+.48;}
  }
+ drawPhase?.mark('setup-camera-branch');
  // Damage responses of the followed player (damage-response.js). Director perspective of the
  // native camera this view reproduces: first_person 0, following/dead 1, flying (free camera) 3;
  // viewer-only views (map overview, viewer third/orbit) have none.
@@ -2283,20 +3777,18 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  // Default on; HaloPrototype.damageResponse=false opts out.
  const damageResponseEnabled=window.HaloPrototype?.damageResponse!==false;
  let damageResponseState={active:false,reason:!damageResponseEnabled?'opt-in-unverified-against-mcc':nativePerspective===null?'no-native-perspective':null};
- const damageResponses=nativeImpactScene?.dispatch?.damageResponses??null,damageReplay=window.parent.HALO_REPLAY;
+ const damageResponses=nativeImpactScene?.dispatch?.damageResponses??null,damageReplay=(window.HaloHost||window.parent).HALO_REPLAY;
  if(damageResponseEnabled&&nativePerspective!==null&&damageResponse.tables&&directionalDamage){
   if(damageResponses?.schema!=='halo3-damage-responses/v1')damageResponseState={active:false,reason:'scene-predates-damage-response-export'};
   else if(!damageReplay?.events)damageResponseState={active:false,reason:'full-replay-events-unavailable'};
   else{
    const rate=data.rate?.value??60,key=focus.track.id+':'+focus.track.datum;
-   if(damageResponse.starts?.replay!==damageReplay||damageResponse.startsKey!==key||damageResponse.starts?.responses!==damageResponses){
-    const sampleTrack=window.parent.HaloPlayback?.sampleTrack;
-    damageResponse.starts={...damageResponseStarts({events:damageReplay.events,track:focus.track,responses:damageResponses,rate,
-     facingAt:(tick,order)=>inputTimeline?.frame(tick,order).direction??sampleTrack?.(focus.track,tick,{order,interpolate:true,staleAfter:Infinity})?.aim?.direction??null}),replay:damageReplay,responses:damageResponses};
-    damageResponse.startsKey=key;
-   }
+   damageResponse.starts=damageResponseStartsFor(focus.track,inputTimeline,damageReplay,damageResponses,rate);damageResponse.startsKey=key;
    // player_effect_globals +0x30: game seconds of this frame (0 while paused or on a backwards seek).
-   const {sample,dt}=damageResponse.playback.sample({starts:damageResponse.starts.starts,clock,order:data.order??Infinity,rate,table:directionalDamage.table,tables:damageResponse.tables,rng:damageResponse.rng},data.pipeline?.epoch??null);
+   // A tile draw (HUD turn) samples a playback of its own per player (11-27): one shared playback alternated between the main view and
+   // the tiles, so every main frame after a tile turn saw a changed history (dt 0: no shake). The tiles' flash is nativeTileScreenFlash.
+   let playback=damageResponse.playback;if(tileDraw){const player=String(focus.track.playerId);playback=damageResponse.tileDrawPlayback.get(player);if(!playback){playback=new DamageResponsePlayback();damageResponse.tileDrawPlayback.set(player,playback);}}
+   const {sample,dt}=playback.sample({starts:withLandingStart(damageResponse.starts,focus.track,clock,rate,damageResponses),clock,order:data.order??Infinity,rate,table:directionalDamage.table,tables:damageResponse.tables,rng:damageResponse.rng},data.pipeline?.epoch??null);
    // 1404DE28D: impulse/shake only for perspectives <= 2. The 14036F650 gate (game time state)
    // is not identified, so a paused frame still shows the impulse; the shake needs dt > 0.
    let cameraEffect=null;
@@ -2310,7 +3802,7 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
     // Otherwise each hit moves the camera away from its already posed weapon.
     camera.updateMatrixWorld();
     const foregroundEffect=new T.Matrix4().multiplyMatrices(camera.matrixWorld,beforeEffect);
-    for(const root of [fp.root,fpGun.root,focus.flash,...[...weaponBundles.values()].map(b=>b.fpGunLeft?.root)])
+    for(const root of [fp.root,fpGun.root,focus.flash,...[...firstPersonBundles()].map(b=>b.fpGunLeft?.root)])
      if(root?.visible){root.applyMatrix4(foregroundEffect);updateModelWorld(root);}
     cameraEffect=moved;
    }
@@ -2321,9 +3813,9 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
    damageResponse.sample=sample;
   }
  }
- if(!damageResponseState.active)damageResponse.sample=null;
+ if(!damageResponseState.active)damageResponse.sample=null;drawPhase?.mark('setup-damage-response');
  // Read by authored-lighting-playback.js for motion_blur_adjustment (1405B7F70).
- window.slicePreview.damageResponse={motionBlur:damageResponse.sample?.motionBlur??[1,1,1]};
+ window.slicePreview.damageResponse={motionBlur:damageResponse.sample?.motionBlur??[1,1,1],impulse:damageResponse.sample?.impulse??null,firing:damageResponse.starts?.firing??null,animationDamage:damageResponse.starts?.animationDamage??null,shake:damageResponse.sample?.shake??null,landing:damageResponse.starts?.landing??null,detonationDamage:damageResponse.starts?.detonationDamage??null};
  let zoomState=null;
  if(view==='first'&&!death&&!data.followCamera&&(data.nativeZoom||data.playbackZoom)){
   zoomState=(data.nativeZoom?resolveNativeZoom:resolvePlaybackZoom)({... (data.nativeZoom||data.playbackZoom),baseFovRadians:profileFov});
@@ -2336,7 +3828,7 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  configureMapCameraClipping(death);
  // Weapon marker world matrices for effect layers (weapon-marker-world.js), published after poses.
  weaponMarkers.begin(++weaponMarkerFrame);
- const fpLeftGun=[...weaponBundles.values()].find(b=>b.fpGunLeft?.root.visible)?.fpGunLeft??null;
+ const fpLeftGun=[...firstPersonBundles()].find(b=>b.fpGunLeft?.root.visible)?.fpGunLeft??null;
  const publishWeapons=(actor,mode,gun,left)=>{
   const state=data.actorWeapons?.[actor.track.id]??null,hands=dualHands(state);
   if(gun?.root.visible){gun.root.updateMatrixWorld(true);weaponMarkers.publish(actor.track.id,mode,gun,state);}
@@ -2348,7 +3840,8 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  for(const a of actors)if(a.track&&(actorRoot(a).visible||a===focus&&fp.root.visible))publishWeapons(a,'third',a.gun,a.leftGun);
  window.slicePreview.weaponMarkerFrame=weaponMarkerFrame;
  window.slicePreview.weaponMarkerWorld=(trackId,markerName,cameraMode,frame,identity)=>weaponMarkers.weaponMarkerWorld(trackId,markerName,cameraMode,frame,identity);
- if(data.orbitCamera)applyOrbitCamera(camera,data.orbitCamera,renderWidth,renderHeight,window.parent.HaloRenderer.basis);else{camera.isPerspectiveCamera=true;camera.isOrthographicCamera=false;camera.updateProjectionMatrix();}
+ nativeViewOrbitSeq=data.orbitCamera?data.orbitCamera.cameraSeq??0:null;
+ if(data.orbitCamera)applyOrbitCamera(camera,data.orbitCamera,renderWidth,renderHeight,(window.HaloHost||window.parent).HaloRenderer.basis);else{camera.isPerspectiveCamera=true;camera.isOrthographicCamera=false;camera.updateProjectionMatrix();}
  stage.classList.toggle('first-person',view==='first');
  const candidates=actors.filter(a=>a!==focus&&actorRoot(a).visible).map(a=>({id:a.track.id,team:a.track.team,dead:a.dead,points:[.4,.6,.72].map(z=>[a.sample.position[0],a.sample.position[1],a.sample.position[2]+z])}));
  const targetStart=performance.now();
@@ -2358,15 +3851,16 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  if(view==='first'&&data.weaponSupported!==false&&!inspection){
   if(window.HaloPrototype?.nativeCrosshair!==false){
    try{
-    const replay=window.parent.HALO_REPLAY,modes=window.parent.HaloGameModeState,modeData=modes?.forReplay?.(replay)??null;
+    const replay=(window.HaloHost||window.parent).HALO_REPLAY,modes=(window.HaloHost||window.parent).HaloGameModeState,modeData=modes?.forReplay?.(replay)??null;
     const live=t=>t.start[0]<=clock&&(!t.end||clock<t.end[0]);
     const hostile=modes?.hostile?(a,b)=>modes.hostile(replay,modeData,a,b,{clock,order:data.order??Infinity,teamOfPlayer:slot=>replay.tracks.find(t=>t.slot===slot&&live(t))?.team??null}):null;
     target=nativeCrosshairState({frames:replay?.playerInputFrames,track:focus.track,clock,order:data.order??Infinity,tracks:replay?.tracks??[],hostile});
     if(needsCrosshairReconstruction(replay,focus.track,target)){
+     const aimLimits=fullAutoaimLimits(data.weaponProfile?.targeting,zoomState?.magnification);
      const enemy=enemyUnderAim(camera.position.toArray(),aim.toArray(),focus.track.team,candidates,(origin,point,d)=>{
       const from=v(...origin),direction=v(...point).sub(from).normalize();raycaster.set(from,direction);raycaster.far=Math.max(0,d-.025);
       return raycaster.intersectObject(mapMesh,true).length>0||!!replayOverlays?.environment.models?.group&&raycaster.intersectObject(replayOverlays.environment.models.group,true).length>0;
-     },data.weaponProfile?.targeting?.range??17,data.weaponProfile?.targeting?.angle??3,hostile);
+     },aimLimits.range,aimLimits.angle,hostile);
      target={...target,...enemy,state:enemy?'enemy':'normal',value:enemy?1:0,source:'reconstructed remote targeting',exactParity:false};
     }
    }catch(e){target={state:'unresolved',reason:e.message};}
@@ -2389,24 +3883,34 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  // Arrow pass gate 140953B70: the watched user's director perspective is first person.
  let directionalDamageState={active:false,reason:'not-first-person-perspective'};hud.directionalDamage=null;hud.directionalDamageBlobs=null;
  if(directionalDamage&&view==='first'&&!death&&!inspection&&!data.orbitCamera&&!data.followCamera&&!vehicleHudThirdPerson){
-  const replay=window.parent.HALO_REPLAY,rate=data.rate?.value??60;
+  const replay=(window.HaloHost||window.parent).HALO_REPLAY,rate=data.rate?.value??60;
   if(!directionalDamage.map)directionalDamageState={active:false,reason:'map-not-in-directional-damage-table'};
   else if(!replay?.events)directionalDamageState={active:false,reason:'full-replay-events-unavailable'};
   else{
    const startsKey=focus.track.id+':'+focus.track.datum;
-   if(directionalDamage.replay!==replay||directionalDamage.startsKey!==startsKey){
-    directionalDamage.starts=directionalDamageStarts({events:replay.events,track:focus.track,map:directionalDamage.map,rate});
-    directionalDamage.replay=replay;directionalDamage.startsKey=startsKey;directionalDamage.memory.clear();directionalDamage.blobMemory.clear();directionalDamage.last=null;
-   }
+   // Per viewer (each user's CHUD keeps its own slots): the main view and the multi-view tile HUD draws alternate viewers every
+   // presentation; one shared entry rescanned the film's events and wiped the side hysteresis on each switch (11-24 profile).
+   if(directionalDamage.replay!==replay){directionalDamage.replay=replay;directionalDamage.viewers.clear();}
+   let viewer=directionalDamage.viewers.get(startsKey);
+   if(!viewer){viewer={starts:directionalDamageStarts({events:replay.events,track:focus.track,map:directionalDamage.map,rate}),memory:new Map(),blobMemory:new Map(),last:null};directionalDamage.viewers.set(startsKey,viewer);}
+   directionalDamage.starts=viewer.starts;directionalDamage.startsKey=startsKey;directionalDamage.memory=viewer.memory;directionalDamage.blobMemory=viewer.blobMemory;
    // Game time is whole ticks (36F600); side hysteresis restarts on a backwards seek.
-   const now=Math.floor(clock);if(directionalDamage.last!==null&&now<directionalDamage.last){directionalDamage.memory.clear();directionalDamage.blobMemory.clear();}directionalDamage.last=now;
+   const now=Math.floor(clock);if(viewer.last!==null&&now<viewer.last){viewer.memory.clear();viewer.blobMemory.clear();}viewer.last=now;
    camera.updateMatrixWorld();const e=camera.matrixWorld.elements;
+   // The attacker's weapon muzzle (barrel 0 marker instances averaged) on this frame's published third-person weapon.
+   const weaponState=data.weaponState??null;
+   const muzzle=applyAttackerMuzzleDirections(directionalDamage.starts.starts,now,{cameraPosition:[e[12],e[13],e[14]],muzzleOf:(datum,key)=>{
+    const attacker=replay.tracks?.find(t=>t.datum===datum&&(!Array.isArray(t.start)||t.start[0]<=key[0])&&(!Array.isArray(t.end)||key[0]<t.end[0]));if(!attacker)return null;
+    const tag=weaponMarkers.resolve(attacker.id,'third',null)?.identity?.weaponTagIndex;if(!Number.isInteger(tag))return null;
+    const barrel=weaponState?.weapons?.[tag]?.fire?.barrels?.[0],name=barrel?.markerName||weaponState?.strings?.['0xD4'];if(!name)return null;
+    const at=weaponMarkers.weaponMarkerInstances(attacker.id,name,'third',weaponMarkerFrame);if(!at.length)return null;
+    const p=[0,0,0];for(const m of at){p[0]+=m.elements[12];p[1]+=m.elements[13];p[2]+=m.elements[14];}return p.map(x=>x/at.length);}});
    const arrows=sampleDirectionalArrows({starts:directionalDamage.starts.starts,table:directionalDamage.table,now,order:data.order??Infinity,
     forward:[-e[8],-e[9],-e[10]],up:[e[4],e[5],e[6]],desiredForward:aim.toArray(),memory:directionalDamage.memory});
    hud.directionalDamage=arrows;
    // Blob pass 1409ABCA0: same slots, render-camera projection, curved-HUD frame.
    // Placement (glow centre = data + W/2,H/2) is code-derived from both binaries, capture-pending.
-   const hudRect=hud.stage.getBoundingClientRect();let blobs=null;
+   const hudRect=hudStageRect();let blobs=null;
    if(window.HaloHudProjection.frame&&hud.directionalBlobs){
     blobs=sampleDirectionalBlobs({starts:directionalDamage.starts.starts,table:directionalDamage.table,now,order:data.order??Infinity,
      forward:[-e[8],-e[9],-e[10]],up:[e[4],e[5],e[6]],right:[e[0],e[1],e[2]],projection:camera.projectionMatrix.elements,
@@ -2415,27 +3919,28 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
     hud.directionalDamageBlobs=blobs;
    }
    directionalDamageState={active:arrows.length>0||!!blobs?.live,reason:arrows.length||blobs?.live?null:'no-live-slot',arrows,blobs,starts:directionalDamage.starts.starts.length,unsupported:[...directionalDamage.starts.unsupported,...(blobs?.unsupported??[])],
-    parity:{blobPass:!!blobs,blobPlacement:'code-derived-capture-pending',attackerWeaponPosition:!arrows.some(a=>a.directionStandIn),crosshairAnchor:'viewer-reticle-640-360'}};
+    muzzle,parity:{blobPass:!!blobs,blobPlacement:'code-derived-capture-pending',attackerWeaponPosition:!arrows.some(a=>a.directionStandIn),crosshairAnchor:'viewer-reticle-640-360'}};
   }
  }
  if(data.presentation?.playerInfo===false||data.presentation?.cleanFeed)for(const actor of actors)actor.label.visible=false;
- const hudState=hud.draw(vehicleHudThirdPerson?{...data,vehicleHudThirdPerson}:data,focus.track,clock,ammo,view==='first'||vehicleHudThirdPerson,inspection,target,interactionVisible);
- scheduleSensorSettle(hudState?.motionTracker?.settleMs);
+ // A tile's first-person capture (multi-view arms) needs no HUD compose unless the tile HUD is on (1.2 ms a turn).
+ const hudState=tileDraw&&tileFpCapture&&window.HaloPrototype?.nativeTileHud===false?null:hud.draw(vehicleHudThirdPerson?{...data,vehicleHudThirdPerson}:data,focus.track,clock,ammo,view==='first'||vehicleHudThirdPerson||(data.mode==='death'&&!data.orbitCamera&&!data.followCamera&&!tileDraw?'dead':false),inspection,target,interactionVisible);
+ if(!tileDraw)scheduleSensorSettle(hudState?.motionTracker?.settleMs);
  drawPhase?.mark('setup-targeting-hud');
- const scoreboardScreenState=nativeScoreboard.draw(inspection?null:data.nativeScoreboard);
+ const scoreboardScreenState=tileDraw?{drawn:false,reason:'tile-draw'}:nativeScoreboard.draw(inspection?null:data.nativeScoreboard);
  // observer_camera_list_screen: visible while a player is followed (also during his death camera).
  // The camera-list bar belongs to MCC's theater UI (shown with the theater controls), not to the
  // rendered game frame: native first-person frames (e.g. Cyberdyne tick 3606) do not show it, and
  // the viewer has no theater-UI visibility state to drive it. Opt-in only.
- const observerNameplateState=observerNameplate.draw(window.HaloPrototype?.observerNameplate!==true||inspection||data.orbitCamera||data.followCamera?.freecam?null:data.observerNameplate);
+ const observerNameplateState=tileDraw?{drawn:false,reason:'tile-draw'}:(()=>{const recorded=nativeOnlyMode();const st=observerNameplate.draw(window.HaloPrototype?.observerNameplate!==true||inspection||data.orbitCamera||data.followCamera?.freecam?null:data.observerNameplate,recorded?observerNameplateLayer.recorder:null);observerNameplateLayer.screenSize=st.screenSize??null;observerNameplateLayer.visible=recorded&&st.visible===true;chudCompositor().setLayer('nameplate',observerNameplateLayer.visible?observerNameplateLayer:null);return st;})();
  // render_screen_flashes (14167A1E9) defaults on and render_disable_screen_effects_not_first_person
  // (143F85D7B) off, so the flash shows in every native perspective of the watched user.
- const damageScreenFlash={...presentDamageScreenFlash(damageResponse.sample?.screenFlash??null),damageResponse:damageResponseState};
- $('action').textContent=view==='first'&&animationState?'Original clip / '+animationState.selected:focus.reload<1.9?'Battle Rifle \u00b7 reload pose':fireAge(focus.track,clock)<.2?'Battle Rifle \u00b7 recorded fire':'Battle Rifle \u00b7 '+(focus.speed>.15?'moving':'holding');
- $('seek').value=time;$('time').textContent=time.toFixed(2)+' / 10.00 s';$('crosshair').style.display=view==='first'?'block':'none';
+ const damageScreenFlash={...(tileDraw?{active:false,reason:'tile-draw',flash:null,layers:[]}:presentDamageScreenFlash(damageResponse.sample?.screenFlash??null)),damageResponse:damageResponseState};
+ setText($('action'),view==='first'&&animationState?'Original clip / '+animationState.selected:focus.reload<1.9?'Battle Rifle \u00b7 reload pose':fireAge(focus.track,clock)<.2?'Battle Rifle \u00b7 recorded fire':'Battle Rifle \u00b7 '+(focus.speed>.15?'moving':'holding'));
+ {const seek=$('seek'),seekValue=String(time);if(seek.value!==seekValue)seek.value=seekValue;}setText($('time'),time.toFixed(2)+' / 10.00 s');{const crosshair=$('crosshair'),display=view==='first'?'block':'none';if(crosshair.style.display!==display)crosshair.style.display=display;}
  localWorld?.sync(data.visuals);
  if(window.HaloPrototype?.sentinelForegroundMaterials===true){
-  sentinelForeground??=new SentinelForegroundMaterials(renderer,camera,scene,()=>{if(window.slicePreview?.ready)window.parent.dispatchEvent(new window.parent.Event('halo-animated-ready'));},()=>!!localWorld?.authoredPlayback?.objects);
+  sentinelForeground??=new SentinelForegroundMaterials(renderer,camera,scene,()=>{worldTick.invalidate('sentinel-materials');if(window.slicePreview?.ready)(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).Event('halo-animated-ready'));},()=>!!localWorld?.authoredPlayback?.objects);
   sentinelForeground.sync(localWorld?.scene,{gun:fpGun,arms:fp},localWorld?.authoredPlayback?.world);
   sentinelForeground.updateColors();
  }else if(sentinelForeground){sentinelForeground.dispose();sentinelForeground=null;}
@@ -2444,13 +3949,18 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  hud.syncMapSources(localWorld?.scene);mapViewfinders.sync(localWorld?.scene);replayOverlays?.objectives?.syncPalette(localWorld?.scene);
  equipmentScene?.sync(localWorld?.scene);
  drawPhase?.mark('setup-scene-sync');
- const equipmentState=equipmentScene?.update(data.equipment,clock,data.order??Infinity,data.rate?.value??60);
+ const equipmentState=tileReuse&&sharedUpdates?sharedUpdates.equipment:equipmentScene?.update(data.equipment,clock,data.order??Infinity,data.rate?.value??60);
+ if(!tileReuse)(sharedUpdates??={}).equipment=equipmentState;
  window.slicePreview.equipment=equipmentState;
  if(localWorld?.scene){localWorld.scene.equipmentLights=equipmentState?.lights??null;localWorld.scene.setEquipmentLights?.(equipmentState?.lights??null);}
  drawPhase?.mark('setup-equipment');
  // Recorded projectile impact events 5/6 only (native-impact-effects.js). Old caches: no-op.
- nativeImpactScene?.sync(localWorld?.scene,window.parent.HALO_REPLAY?.events);
- shieldCollapse.setScreenEffectCatalog(nativeImpactScene?.screenCatalog??null);
+ {const blastReplay=(window.HaloHost||window.parent).HALO_REPLAY,blastRate=data.rate?.value??60,body=animationDamageBlasts(blastReplay,blastRate,true),first=window.HaloPrototype?.firstPersonAnimationEffects===false?null:firstPersonEffectBlasts(blastReplay,blastRate);
+  const shieldBreaks=window.HaloPrototype?.shieldBreakEffects===false?null:shieldBreakBlastList(blastReplay,nativeImpactScene?.dispatch);
+  if(effectBlastSet.body!==body||effectBlastSet.first!==first||effectBlastSet.shieldBreaks!==shieldBreaks)effectBlastSet={body,first,shieldBreaks,list:[...(body||[]),...(first||[]).map(b=>({...b,firstPerson:true})),...(shieldBreaks||[])].sort((a,b)=>a.key[0]-b.key[0])};
+  nativeImpactScene?.setAnimationBlasts?.(effectBlastSet.list);}
+ nativeImpactScene?.sync(localWorld?.scene,(window.HaloHost||window.parent).HALO_REPLAY?.events);
+ shieldCollapse.setScreenEffectCatalog(nativeImpactScene?.screenCatalog??null);shieldCollapse.setNativeLayers(window.HaloPrototype?.shieldCollapseNativeBounds===false?null:nativeImpactScene?.dispatch??null);
  // Type 6 object impacts: object datum = event participant 0, node = payload node.
  // Node index -> name uses the same biped collision node table as weapon_fire shot
  // records (both index object+0x138). Only presented detailed biped rigs resolve.
@@ -2459,7 +3969,7 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
   const inside=(t,corpse)=>(t.start[0]<key[0]||t.start[0]===key[0]&&t.start[1]<=key[1])&&(corpse||!t.end||key[0]<t.end[0]||key[0]===t.end[0]&&key[1]<t.end[1]);
   const a=actors.find(x=>x.track&&x.track.datum===datum&&inside(x.track,x.dead)&&x.rig.root.visible);
   if(!a){
-   const parent=window.parent,vehicle=parent.HaloVisibleVehicleTimeline?.sample(key[0],key[1])?.instances.find(v=>v.datum===datum);
+   const parent=(window.HaloHost||window.parent),vehicle=parent.HaloVisibleVehicleTimeline?.sample(key[0],key[1])?.instances.find(v=>v.datum===datum);
    const definition=vehicle&&parent.HaloInteractionAssets?.vehicles.find(v=>v.id===vehicle.tagIndex),model=definition&&parent.HaloInteractionAssets.models.find(m=>m.id===definition.model.id);
    const node=model&&parent.HaloVehiclePlayback.nodePose(model,nodeIndex,new Set(),vehicle.nodePose);
    if(!node)return null;
@@ -2478,27 +3988,50 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
   const matrix=impactObjectNodeWorld(attachment.parentDatum,attachment.node,[sampleClock,sampleOrder]);
   if(!matrix)return null;
   const world=new T.Matrix4().fromArray(matrix),position=new T.Vector3(...offset).applyMatrix4(world).toArray();
-  const local=attachment.orientation&&window.parent.HaloQuantization?.orientation(attachment.orientation);
+  const local=attachment.orientation&&(window.HaloHost||window.parent).HaloQuantization?.orientation(attachment.orientation);
   if(!local)return position;
   world.multiply(new T.Matrix4().makeBasis(new T.Vector3(...local.forward),new T.Vector3(...local.left),new T.Vector3(...local.up)));
   return {position,orientation:Object.fromEntries(['forward','left','up'].map((axis,i)=>[axis,new T.Vector3().setFromMatrixColumn(world,i).normalize().toArray()]))};
  };
- window.slicePreview.nativeImpactEffects=strictAnimation?nativeImpactScene?.hide()??null:nativeImpactScene?.update(clock,data.order??Infinity,{objectNodeWorld:impactObjectNodeWorld})??null;
- window.slicePreview.nativeDecals=strictAnimation?nativeDecals?.hide()??null:nativeDecals?.update(nativeImpactScene,clock,data.order??Infinity)??null;
+ if(replayOverlays)replayOverlays.explosions.surfacesElsewhere=!!(nativeImpactScene?.timeline&&nativeImpactScene.detonationParticles&&nativeImpactScene.state.status==='ready');
+ const firstPersonEffectOwner=(view==='first'&&!death&&!inspection&&!data.orbitCamera&&!data.followCamera&&fp.root.visible)?focus.track.id:null;
+ // View-independent effect state of this tick (tileReuse keeps the presented draw's).
+ // A unit's effect at its own marker stays on that marker (the game's attached effect; engine recording, Assembly 1877-1890: the
+ // shield depleted flare moves with the struck player). While the unit's rig is presented, its particle systems, lens flare and light take
+ // this frame's marker (record.attached); otherwise the point posed at creation. HaloPrototype.attachedEffectMarkers=false: off.
+ {const tl=nativeImpactScene?.timeline;if(tl?.records){const list=tl.attachedMarkerRecords??=tl.records.filter(r=>r.slot==='animation-effect'&&r.markerName&&r.markerTrackId!=null),on=window.HaloPrototype?.attachedEffectMarkers!==false;
+  for(const r of list){if(r.key[0]>clock)break;if(clock-r.key[0]>180||!on){r.attached=null;continue;}
+   const actor=actors.find(a=>a.track?.id===r.markerTrackId&&a.rig),m=actor&&!actor.dead&&actor.rig.root.visible?marker(actor.rig,r.markerName):null;
+   if(!m){r.attached=null;continue;}
+   const bone=actor.rig.bones[m.bone],point=bone.localToWorld(v(...m.position)).toArray(),direction=v(1,0,0).applyQuaternion(m.rotation?q().fromArray(m.rotation):q()).applyQuaternion(bone.getWorldQuaternion(q())).normalize().toArray();
+   const matrix=new T.Matrix4().compose(v(...m.position),m.rotation?q().fromArray(m.rotation):q(),v(1,1,1)).premultiply(bone.matrixWorld).toArray();
+   r.attached=point.every(Number.isFinite)&&direction.every(Number.isFinite)&&matrix.every(Number.isFinite)?{clock,point,direction,matrix}:null;}}}
+ if(!tileReuse)window.slicePreview.nativeImpactEffects=strictAnimation?nativeImpactScene?.hide()??null:nativeImpactScene?.update(clock,data.order??Infinity,{objectNodeWorld:impactObjectNodeWorld,firstPersonTrackId:firstPersonEffectOwner,markerWorld:window.slicePreview.weaponMarkerWorld,markerFrame:weaponMarkerFrame})??null;
+ if(!tileReuse)window.slicePreview.nativeDecals=strictAnimation?nativeDecals?.hide()??null:nativeDecals?.update(nativeImpactScene,clock,data.order??Infinity)??null;
  drawPhase?.mark('setup-impact-effects');
  // Recorded damage_section_response effects and object attachment effects holding sefc parts
  // (object-screen-effects.js), posed from the recorded vehicle/equipment/environment objects.
- objectScreenEffects?.sync(nativeImpactScene?.dispatch??null,window.parent.HALO_REPLAY,nativeImpactScene?.screenCatalog??null);
- const recordedObjectPoseAt=recordedObjectPose(window.parent.HALO_REPLAY,window.parent.HaloVisibleVehicleTimeline);
- window.slicePreview.objectScreenEffects=strictAnimation?null:objectScreenEffects?.update(clock,data.order??Infinity,recordedObjectPoseAt,data.rate?.value??60)??null;
+ objectScreenEffects?.sync(nativeImpactScene?.dispatch??null,(window.HaloHost||window.parent).HALO_REPLAY,nativeImpactScene?.screenCatalog??null);
+ const recordedObjectPoseAt=recordedObjectPose((window.HaloHost||window.parent).HALO_REPLAY,(window.HaloHost||window.parent).HaloVisibleVehicleTimeline);
+ if(!tileReuse)window.slicePreview.objectScreenEffects=strictAnimation?null:objectScreenEffects?.update(clock,data.order??Infinity,recordedObjectPoseAt,data.rate?.value??60)??null;
  // Their particles (object-response-effects.js); the overlay environment's layer path stands down.
- nativeObjectResponseScene?.sync(nativeImpactScene,window.parent.HALO_REPLAY,recordedObjectPoseAt);
+ nativeObjectResponseScene?.sync(nativeImpactScene,(window.HaloHost||window.parent).HALO_REPLAY,recordedObjectPoseAt);
  if(replayOverlays?.environment)replayOverlays.environment.nativeResponseParticles=!!nativeObjectResponseScene?.dispatch;
- window.slicePreview.nativeObjectResponseEffects=strictAnimation?nativeObjectResponseScene?.hide()??null:nativeObjectResponseScene?.update(clock,data.order??Infinity)??null;
+ if(!tileReuse)window.slicePreview.nativeObjectResponseEffects=strictAnimation?nativeObjectResponseScene?.hide()??null:nativeObjectResponseScene?.update(clock,data.order??Infinity)??null;
  // Their sounds go to the replay mixer as one schedule per timeline (replay-audio.js setEffectSounds).
  const responseSounds=nativeObjectResponseScene?.effectSoundSchedule();
- if(responseSounds&&responseSounds!==pushedResponseSounds){pushedResponseSounds=responseSounds;window.parent.HaloReplayAudio?.setEffectSounds?.(responseSounds);}
- nativeFiringScene?.sync(nativeImpactScene,window.parent.HALO_REPLAY?.events,window.parent.HALO_REPLAY?.tracks,data.recorderFire?.shots??null);
+ // Sounds of the effects that unit animations create (hammer swing blast; the first-person graph's own effect for that player's view)
+ // ride the same schedule: records naming the effect, resolved against the audio scene (HaloPrototype.animationEffectSounds=false: none).
+ {const audioReplay=(window.HaloHost||window.parent).HALO_REPLAY,audioRate=data.rate?.value??60,wanted=window.HaloPrototype?.animationEffectSounds!==false;
+  const body=wanted?animationDamageBlasts(audioReplay,audioRate,true):null,first=wanted?firstPersonEffectBlasts(audioReplay,audioRate):null;
+  if(responseSounds!==pushedResponseSounds||body!==pushedBlastSounds.body||first!==pushedBlastSounds.first){
+   pushedResponseSounds=responseSounds;pushedBlastSounds={body,first};
+   const base=responseSounds??(audioReplay?.film?.sha256&&audioReplay?.map?.sha256?{schema:'halo3-effect-sound-schedule/v1',filmHash:audioReplay.film.sha256,mapHash:audioReplay.map.sha256,sounds:{},samples:{},records:[],unresolved:{}}:null);
+   const extra=[...(body||[]).map(b=>({id:'animation-effect-sound:'+b.trackId+':'+b.key[0],key:b.key,effect:b.effect,position:b.centre,trackId:b.trackId})),
+    ...(first||[]).map(b=>({id:'first-person-effect-sound:'+b.trackId+':'+b.key[0],key:b.key,effect:b.effect,position:b.centre,trackId:b.trackId,camera:'FirstPersonOnly'}))];
+   if(base&&(responseSounds||extra.length))(window.HaloHost||window.parent).HaloReplayAudio?.setEffectSounds?.(extra.length?{...base,records:[...(base.records||[]),...extra]}:base);
+  }}
+ nativeFiringScene?.sync(nativeImpactScene,(window.HaloHost||window.parent).HALO_REPLAY?.events,(window.HaloHost||window.parent).HALO_REPLAY?.tracks,data.recorderFire?.shots??null);
  // Weapon object lighting (packed lighting_constants[10]) from the presented
  // weapon rig's bound native object material; null when no probe is bound.
  const weaponParentLighting=(trackId,weaponTagIndex,weaponSlot)=>{
@@ -2510,34 +4043,85 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
   }
   return null;
  };
- const firstPersonEffectOwner=(view==='first'&&!death&&!inspection&&!data.orbitCamera&&!data.followCamera&&fp.root.visible)?focus.track.id:null;
  window.slicePreview.nativeFiringEffects=strictAnimation?nativeFiringScene?.hide()??null:nativeFiringScene?.update(clock,data.order??Infinity,{
   markerWorld:window.slicePreview.weaponMarkerWorld,markerFrame:weaponMarkerFrame,
+  markerInstances:(trackId,name,mode,frame,identity)=>weaponMarkers.weaponMarkerInstances(trackId,name,mode,frame,identity),
   firstPersonTrackId:firstPersonEffectOwner,
   zoomLevel:data.nativeViewZoom?.level,
   parentLighting:weaponParentLighting
  })??null;
  // Weapon attachment effects follow the presented weapon markers; HaloPrototype.weaponAttachmentEffects=false turns them off.
- nativeAttachmentScene?.sync(nativeImpactScene,window.parent.HALO_REPLAY);
- window.slicePreview.nativeAttachmentEffects=strictAnimation||window.HaloPrototype?.weaponAttachmentEffects===false?nativeAttachmentScene?.hide()??null:nativeAttachmentScene?.update(clock,data.order??Infinity,{
+ nativeAttachmentScene?.sync(nativeImpactScene,(window.HaloHost||window.parent).HALO_REPLAY);
+ if(!tileReuse)window.slicePreview.nativeAttachmentEffects=strictAnimation||window.HaloPrototype?.weaponAttachmentEffects===false?nativeAttachmentScene?.hide()??null:nativeAttachmentScene?.update(clock,data.order??Infinity,{
   weapons:weaponMarkers.published(),markerInstances:(trackId,name,mode,identity)=>weaponMarkers.weaponMarkerInstances(trackId,name,mode,weaponMarkerFrame,identity),
   weaponInputs:data.weaponLightingInputs,powerHistory:data.weaponPowerHistory,weaponDefinitions:localWorld?.authoredPlayback?.objects?.queries?.objectsById,
   firstPersonTrackId:firstPersonEffectOwner,zoomLevel:data.nativeViewZoom?.level,parentLighting:weaponParentLighting
  })??null;
+ // Biped attachment effects (12-02): living player bodies drawn with their armor model; the marker instances are those of
+ // the body's selected region permutations. HaloPrototype.unitAttachmentEffects=false turns them off.
+ unitAttachmentScene?.sync(nativeImpactScene,(window.HaloHost||window.parent).HALO_REPLAY);
+ if(!tileReuse){
+  const unitRig=trackId=>{const a=actors.find(x=>x.track?.id===trackId);return a&&detailed&&!a.bodyFallback&&a.rig.root.visible&&a.rig.armorSelected&&a.rig.armorBodyBase===spartanBodyBase?a.rig:null;};
+  const unitInstances=(rig,name)=>{const cache=rig.armorMarkerInstances??=new Map();let list=cache.get(name);if(!list)cache.set(name,list=modelMarkerInstances(armorMeshSource,name,rig.armorSelected));return list;};
+  window.slicePreview.unitAttachmentEffects=strictAnimation||window.HaloPrototype?.unitAttachmentEffects===false||!armorMeshSource?unitAttachmentScene?.hide()??null:unitAttachmentScene?.update(clock,data.order??Infinity,{
+   units:actors.filter(a=>a.track&&unitRig(a.track.id)).map(a=>({trackId:a.track.id,lifetime:a.track.lifetime,path:armorMeshSource.tag,start:a.track.start?.[0],stop:a.dead?data.deaths?.[a.track.id]?.key?.[0]??a.track.end?.[0]??Math.floor(clock):null})),
+   unitMarkerCount:(trackId,name)=>{const rig=unitRig(trackId);return rig?unitInstances(rig,name).length:0;},
+   unitMarkerInstances:(trackId,name)=>{const rig=unitRig(trackId);if(!rig)return [];
+        return unitInstances(rig,name).map(i=>{const bone=rig.bones[i.boneIndex];bone?.updateWorldMatrix(true,false);return bone?bone.matrixWorld.clone().multiply(new T.Matrix4().compose(new T.Vector3(...i.position),new T.Quaternion(...i.rotation).normalize(),new T.Vector3(1,1,1))):null;});},
+   // Host tiles (multi-view): the other players' tiles look at the main view's player, so its effect exists and each view that
+   // hides the body hides it (the host, particle header word 79). One view: the first-person owner has no body, no effect.
+   ...(nativeOnlyMode()&&!tileDraw&&!!data.multiViewNative&&window.HaloPrototype?.nativeTiles!==false?{firstPersonTrackId:null,mainHiddenTrackId:firstPersonEffectOwner}:{firstPersonTrackId:firstPersonEffectOwner}),
+   zoomLevel:data.nativeViewZoom?.level
+  })??null;
+ }
+ // Dynamic lens flares (11-28, slice/dynamic-lens-flares.js): weapon 'lens' attachments (source 2) and effect 'lens' parts of
+ // impact and firing effects (source 0), submitted to the main view's flare state (local-scene.js drawLensFlares).
+ if(!tileReuse&&localWorld?.scene){const flareUnresolved=new Set();let entries=[];
+  try{
+   const dispatch=nativeImpactScene?.dispatch,lensDefinitions=dispatch===localWorld.scene.dynamicLensFlareDispatch?localWorld.scene.dynamicLensFlareTable:lensDefinitionTable(dispatch),transition=globalThis.HaloNativeFunctions?.transition;
+   localWorld.scene.dynamicLensFlareDispatch=dispatch;localWorld.scene.dynamicLensFlareTable=lensDefinitions;
+   if(dispatch&&!strictAnimation&&lensDefinitions.size&&transition){
+    if(window.HaloPrototype?.weaponAttachmentEffects!==false)entries.push(...(nativeAttachmentScene?.lensSubmissions?.(clock,{weapons:weaponMarkers.published(),markerInstances:(trackId,name,mode,identity)=>weaponMarkers.weaponMarkerInstances(trackId,name,mode,weaponMarkerFrame,identity),
+     weaponInputs:data.weaponLightingInputs,powerHistory:data.weaponPowerHistory,weaponDefinitions:localWorld?.authoredPlayback?.objects?.queries?.objectsById,firstPersonTrackId:firstPersonEffectOwner},flareUnresolved)||[]));
+    entries.push(...effectLensSubmissions({scene:nativeImpactScene,clock,order:data.order??Infinity,place:(r,d,p)=>impactLensPlace(r,d,p,impactObjectNodeWorld),lensDefinitions,transition,prefix:'impact',unresolved:flareUnresolved}));
+    entries.push(...effectLensSubmissions({scene:nativeFiringScene,clock,order:data.order??Infinity,place:firingLensPlace({markerWorld:window.slicePreview.weaponMarkerWorld,markerFrame:weaponMarkerFrame,firstPersonTrackId:firstPersonEffectOwner}),lensDefinitions,transition,prefix:'firing',unresolved:flareUnresolved}));
+    if(nativeObjectResponseScene?.lensPlace)entries.push(...effectLensSubmissions({scene:nativeObjectResponseScene,clock,order:data.order??Infinity,place:(r,d,p)=>nativeObjectResponseScene.lensPlace(r,d,p),lensDefinitions,transition,prefix:'response',unresolved:flareUnresolved}));
+   }
+  }catch(error){flareUnresolved.add('dynamic-lens-flares: '+error.message);entries=[];}
+  localWorld.scene.dynamicLensFlares={definitions:nativeImpactScene?.dispatch?.weaponLensFlares??null,entries,firstPersonOwner:firstPersonEffectOwner??null,zoomed:Number.isInteger(data.nativeViewZoom?.level)&&data.nativeViewZoom.level!==-1,unresolved:[...flareUnresolved]};
+ }
  drawPhase?.mark('setup-firing-effects');
  // Object hits use the presented third-person rigs; capsules and hidden rigs are not posed nodes.
  const nativeShots=replayOverlays?.nativeShots,posedRigs=new Set();
- nativeObjectHitScene?.sync(nativeImpactScene,window.parent.HALO_REPLAY,bipedCollision,nativeShots?.data,nativeShots?.weaponTags);
- window.slicePreview.nativeObjectHitEffects=strictAnimation?nativeObjectHitScene?.hide()??null:nativeObjectHitScene?.update(clock,data.order??Infinity,{
-  characterKind:(trackId,key)=>{const a=actors.find(x=>x.track?.id===trackId);return a?recordedAppearance(a.track,key[0],key[1])?.model===1?'elite':'spartan':null;},
-  nodeWorld:(trackId,name,kind)=>{const a=actors.find(x=>x.track?.id===trackId);if(!a||a.rigVariant!==kind||!detailed||a.bodyFallback||!a.rig.root.visible)return null;
+ const hitReplay=(window.HaloHost||window.parent).HALO_REPLAY;
+ nativeObjectHitScene?.sync(nativeImpactScene,hitReplay,bipedCollision,nativeShots?.data,nativeShots?.weaponTags,replayOverlays?.recorderShots??null);
+ // The struck object outlives the hit: a round that kills ends the unit's living track on the same tick and the
+ // body goes on as the corpse track of the same datum (measured in app, Guardian FDB647AF tick 21538: living
+ // track 158 ended at [21538,265000], the actor already held corpse track 164, and every killing round stayed
+ // unresolved). The effect is attached to object + node (0x1803893F4), so it follows that object's rig.
+ const hitActor=trackId=>{
+  const a=actors.find(x=>x.track?.id===trackId);if(a)return a;
+  if(objectHitTracks?.replay!==hitReplay)objectHitTracks={replay:hitReplay,byId:new Map((hitReplay?.tracks||[]).map(t=>[t.id,t]))};
+  const living=objectHitTracks.byId.get(trackId);if(!living?.end)return null;
+  return actors.find(x=>x.track&&x.dead&&x.track.datum===living.datum&&x.track.start?.[0]===living.end[0]&&x.track.start[1]===living.end[1])??null;
+ };
+ if(!tileReuse)window.slicePreview.nativeObjectHitEffects=strictAnimation?nativeObjectHitScene?.hide()??null:nativeObjectHitScene?.update(clock,data.order??Infinity,{
+  characterKind:(trackId,key)=>{const a=hitActor(trackId);return !a?null:a.track.id!==trackId?a.rigVariant:recordedAppearance(a.track,key[0],key[1])?.model===1?'elite':'spartan';},
+  // A body this view alone hides (the viewed player's own body in first person: presentedVisible, the rule viewHiddenRoots uses)
+  // is still posed and still takes its hit effects: MCC attaches the impact effect to the viewed unit too (Heretic 5264 / 5268).
+  nodeWorld:(trackId,name,kind)=>{const a=hitActor(trackId);if(!a||a.rigVariant!==kind||!detailed||a.bodyFallback||!(a.rig.root.visible||a.presentedVisible===true&&actorRoot(a)===a.rig.root))return null;
    const bone=a.rig.byName[name];if(!bone)return null;if(!posedRigs.has(a)){a.rig.root.updateMatrixWorld(true);posedRigs.add(a);}return bone.matrixWorld.elements;},
-  shieldVitality:(track,key)=>{let value=null;for(const row of track.vitality||[]){if(row.inherited||!row.shield)continue;if(row.key[0]>key[0]||row.key[0]===key[0]&&row.key[1]>key[1])break;value=row.shield.value;}return value;},
-  clipRay:nativeShots?.clipRay?(o,d,m)=>nativeShots.clipRay(new T.Vector3(...o),new T.Vector3(...d),m):null
+  // A life's shield rows start with its first change, so its first hit has no earlier row: the shield is still
+  // what the life started with, full (the rule damage-response.js uses; in app, Guardian FDB647AF tick 1077 was
+  // refused as shield-vitality-unknown for exactly that reason).
+  shieldVitality:(track,key)=>{let value=null;for(const row of track.vitality||[]){if(row.inherited||!row.shield)continue;if(row.key[0]>key[0]||row.key[0]===key[0]&&row.key[1]>key[1])break;value=row.shield.value;}return value??1;},
+  clipRay:nativeShots?.clipRay?(o,d,m)=>nativeShots.clipRay(new T.Vector3(...o),new T.Vector3(...d),m):null,
+  // Tiles share these systems and view the same body from outside: only the single view takes the foreground route.
+  ownBodyFirstPersonTrackId:nativeOnlyMode()&&!tileDraw&&!!data.multiViewNative&&window.HaloPrototype?.nativeTiles!==false?null:firstPersonEffectOwner
  })??null;
  // Footstep effects at the presented rigs' contact point markers (0x37F3D8).
- nativeFootstepScene?.sync(nativeImpactScene,window.parent.HALO_REPLAY,{collision:livingCollision(),eliteBundle:eliteReferencePose,airborneState:bodyAirborne});
- window.slicePreview.nativeFootstepEffects=strictAnimation?nativeFootstepScene?.hide()??null:nativeFootstepScene?.update(clock,data.order??Infinity,{
+ nativeFootstepScene?.sync(nativeImpactScene,(window.HaloHost||window.parent).HALO_REPLAY,{collision:livingCollision(),eliteBundle:eliteReferencePose,airborneState:bodyAirborne,deferred:window.HaloPrototype?.deferredFootsteps!==false,hold:!footstepBuildReleased});
+ if(!tileReuse)window.slicePreview.nativeFootstepEffects=strictAnimation?nativeFootstepScene?.hide()??null:nativeFootstepScene?.update(clock,data.order??Infinity,{
   markerWorld:(trackId,name)=>{const a=actors.find(x=>x.track?.id===trackId);if(!a||!detailed||a.bodyFallback||!a.rig.root.visible||!marker(a.rig,name))return null;
    if(!posedRigs.has(a)){a.rig.root.updateMatrixWorld(true);posedRigs.add(a);}return markerWorld(a.rig,name).toArray();}
  })??null;
@@ -2553,11 +4137,21 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
   let firstPersonMuzzle=null;
   const muzzleMarker=marker(fpGun,'muzzle_flash')?'muzzle_flash':marker(fpGun,'primary_trigger')?'primary_trigger':null;
   if(firstPersonLifetime&&muzzleMarker){fpGun.root.updateMatrixWorld(true);firstPersonMuzzle=markerWorld(fpGun,muzzleMarker).toArray();}
-  const overlayState=replayOverlays?.update({...data,animationFidelityMode:animationFidelityMode(),firstPersonLifetime,firstPersonMuzzle,overlays:{...data.overlays,environment:environmentState}},nativeCamera,focus.track.id,handRigs,camera);
+  // A carrier's weapon rig already draws the flag, bomb or ball it holds; the
+  // objective overlay then adds only the flag's cloth, on that rig.
+  const heldObjectives={};
+  if(detailed&&!strictAnimation)for(const a of actors){
+   if(!a.track||a.dead)continue;const kind=HELD_OBJECTIVE_KINDS[data.actorWeapons?.[a.track.id]?.id];if(!kind)continue;
+   if(a===focus&&fp.root.visible&&!inspection)heldObjectives[a.track.datum]={kind,matrix:null};
+   else if(a.gun?.root.visible&&a.rig.root.visible&&!a.bodyFallback){a.gun.root.updateWorldMatrix(true,false);heldObjectives[a.track.datum]={kind,matrix:a.gun.root.matrixWorld};}
+  }
+  // A tile's first-person capture returns before the world: the replay overlays (shots, effects, objectives; 2.5 ms a turn) are not drawn.
+  const overlayState=tileDraw&&tileFpCapture?null:replayOverlays?.update({...data,heldObjectives,animationFidelityMode:animationFidelityMode(),firstPersonLifetime,firstPersonMuzzle,overlays:{...data.overlays,environment:environmentState}},nativeCamera,focus.track.id,handRigs,camera);
  drawPhase?.mark('setup-replay-overlays');
  window.slicePreview.shieldCollapse=shieldCollapse.update(strictAnimation?[]:actors,data.shieldInputs,clock,data.order??Infinity,data.rate?.value??60,
   actor=>detailed&&actor.rig.root.visible&&marker(actor.rig,'body')?markerWorld(actor.rig,'body').toArray():null,
-  actor=>actor===focus&&view==='first'&&!inspection&&window.slicePreview.followingCamera?.status!=='native');
+  actor=>actor===focus&&view==='first'&&!inspection&&window.slicePreview.followingCamera?.status!=='native',
+  actor=>!!shieldBreakBlastCache.list&&shieldBreakBlastCache.species?.[actor.rigVariant]?.excludeParts?.includes('particles')===false&&window.HaloPrototype?.shieldBreakEffects!==false&&window.HaloPrototype?.animationEffects!==false);
  for(const actor of actors){
   const input=shieldInputForActor(actor.track&&data.shieldInputs?.[actor.track.id],actor.track,clock,data.order??Infinity,actor.dead?null:data.equipment);
   actor.rig.root.userData.nativeShieldVitality=!actor.dead&&Number.isFinite(input?.shieldVitality)?input.shieldVitality:null;
@@ -2568,34 +4162,38 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  }
  // Suppress submission only, after pose, marker, attachment and physics work.
  // Native view controls are separate from accepted camera/CHUD zoom state.
- for(const bundle of weaponBundles.values()){
+ drawPhase?.mark('setup-actor-shields');
+ for(const bundle of firstPersonBundles()){
   const track=!death&&!inspection?focus.track:null;
   bundle.camoArms?.update(null,track,clock,data.order??Infinity,data.equipment);
   bundle.camoWeapon?.update(null,track,clock,data.order??Infinity,data.equipment);
   bundle.camoWeaponLeft?.update(null,track,clock,data.order??Infinity,data.equipment);
  }
- window.slicePreview.camo=camoPass?.state??[];
+ window.slicePreview.camo=camoPass?.state??[];drawPhase?.mark('setup-fp-camo');
  const viewZoom=data.nativeViewZoom;
  const zoomRenderSuppressed=view==='first'&&!death&&!data.followCamera&&!inspection&&['recorded-view-control','review-control'].includes(viewZoom?.provenance)&&nativeZoomSuppressesFirstPersonPass(viewZoom.level);
+ if(fpVisibilityWhy)fpVisibilityWhy.zoom=zoomRenderSuppressed;
  if(zoomRenderSuppressed){fp.root.visible=false;fpGun.root.visible=false;focus.flash.visible=false;if(fpLeftGun)fpLeftGun.root.visible=false;}
  const focusShieldInput=shieldInputForActor(data.shieldInputs?.[focus.track.id],focus.track,clock,data.order??Infinity);
  const firstPersonShieldView=fp.root.visible&&!focus.dead&&!inspection&&!data.followCamera&&!data.orbitCamera;
- fp.armorShield?.update(firstPersonShieldView?focusShieldInput:null);
+ fp.armorShield?.update(firstPersonShieldView?focusShieldInput:null);drawPhase?.mark('setup-fp-shield');
  // Representation first-person body on the focus unit's posed nodes: the last native FP list entry (unsquished).
  const fpBody=firstPersonBody.update({scene,mapHash:window.HALO_MAP.sourceMapHash,rig:focus.rig,species:recordedAppearance(focus.track,clock,data.order??Infinity)?.model,
-  regions:resolveRecordedAppearance(focus.track,clock,data.order??Infinity,armorCustomization).regions,airborne:!!focus.airborne,cameraForward:camera.getWorldDirection(v()),
+  regions:resolveRecordedAppearance(focus.track,clock,data.order??Infinity,armorCustomization).regions,airborne:!!focus.airborne,cameraForward:camera.getWorldDirection(v()),offset:firstPersonBodyOffset(focus,clock),
   visible:detailed&&!strictAnimation&&!!nativeForeground&&fp.root.visible&&!focus.dead&&!focus.bodyFallback&&!death&&!inspection&&!data.followCamera&&!data.orbitCamera});
+ drawPhase?.mark('setup-fp-body');
  if(fpBody.rig){updateArmor(fpBody.rig,focus.track,clock,data.order??Infinity);if(camoPass&&!fpBody.rig.armorCamo)fpBody.rig.armorCamo=camoPass.attach(fpBody.rig);fpBody.rig.armorCamo?.update(null,focus.track,clock,data.order??Infinity,data.equipment);}
  window.slicePreview.firstPersonBody=firstPersonBody.state;
  window.slicePreview.zoomRenderState={suppressed:zoomRenderSuppressed,level:viewZoom?.level??null,provenance:viewZoom?.provenance??null};
  drawPhase?.mark('setup-shields-camo');
  window.slicePreview.localSceneTimings=localWorld?.loadTimings??null;
- window.slicePreview.machines=updateNativeMachines(localWorld?.scene??null,data.nativeDevices);
+ if(!tileReuse)window.slicePreview.machines=updateNativeMachines(localWorld?.scene??null,data.nativeDevices);
+ if(!tileReuse)window.slicePreview.scenarioObjectProbes=updateScenarioObjectProbes(localWorld?.scene??null,localWorld?.authoredPlayback?.objects??null,data.nativeDevices?.assets??null);
  drawPhase?.mark('setup-machines');
  foregroundPass.configure({scene,worldCamera:camera,worldProjection:nativeWorld,nativeModels:{hands:fp.root,weapons:fpLeftGun?.root.visible?[fpGun.root,fpLeftGun.root]:[fpGun.root],body:fpBody.body??H3EK_FIRST_PERSON_BODY_GATES[recordedAppearance(focus.track,clock,data.order??Infinity)?.model===1?'mp_elite':'mp_masterchief']},effects:[focus.flash],enabled:!!nativeForeground&&fp.root.visible});
  window.slicePreview.frameCamera=frameIdentityCamera({camera,cameraMode:data.orbitCamera?'orbit':data.followCamera?'follow':death?'death':carriedCamera?'carried':view==='first'?(seated?'mounted':'first'):view,focusObjectId:focus.track.datum??null,world:nativeWorld,foreground:nativeForeground,foregroundCamera:foregroundPass.enabled?foregroundPass.camera:null,foregroundRendered:foregroundPass.enabled,viewport:{width:renderWidth,height:renderHeight}});
  const mapEnvironment=replayOverlays?.environment.models?.ready?environmentState:{replaced:environmentState?.removed||[]};
- for(const a of actors){if(!a.track||!a.sample?.position)continue;const subject={id:'player:'+a.track.id+':'+a.track.lifetime,kind:'player',tag:a.rig.data.tag,position:[...a.sample.position],motion:a.motion?.velocity,basis:[[1,0,0],[0,1,0],[0,0,1]].map(x=>new T.Vector3(...x).applyQuaternion(a.rig.root.quaternion).toArray()),up:new T.Vector3(0,0,1).applyQuaternion(a.rig.root.quaternion).toArray(),scale:1};a.rig.root.userData.lightingSubject=subject;a.gun.root.userData.lightingSubject=subject;
+ for(const a of actors){if(!a.track||!a.sample?.position)continue;const subject={id:'player:'+a.track.id+':'+a.track.lifetime,kind:'player',tag:a.rig.data.tag,position:[...a.sample.position],motion:a.motion?.velocity,basis:[[1,0,0],[0,1,0],[0,0,1]].map(x=>new T.Vector3(...x).applyQuaternion(a.rig.root.quaternion).toArray()),up:new T.Vector3(0,0,1).applyQuaternion(a.rig.root.quaternion).toArray(),scale:1};registerLightingSubject(a.rig.root).userData.lightingSubject=subject;registerLightingSubject(a.gun.root).userData.lightingSubject=subject;
   // Each slot supplies its own native heat/charge inputs and function definition;
   // the inherited lighting subject still selects the owner's spatial probe.
    const state=data.actorWeapons?.[a.track.id],inputs=data.weaponLightingInputs?.[a.track.id],weaponDefinitions=localWorld?.authoredPlayback?.objects?.queries?.objectsById;
@@ -2605,25 +4203,74 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
    a.gun.root.userData.nativeFunctionTagIndex=state?.weaponTagIndex;
    if(a.leftGun)a.leftGun.root.userData.nativeFunctionTagIndex=state?.secondaryWeaponTagIndex;
    if(a===focus){fpGun.root.userData.nativeFunctionTagIndex=state?.weaponTagIndex;if(fpLeftGun)fpLeftGun.root.userData.nativeFunctionTagIndex=state?.secondaryWeaponTagIndex;}
-   if(a.leftGun?.root.visible){a.leftGun.root.userData.lightingSubject=subject;a.leftGun.root.userData.nativeObjectImports=leftImports;}
-  if(a===focus){fp.root.userData.lightingSubject=subject;fp.root.userData.nativeShieldVitality=a.rig.root.userData.nativeShieldVitality;fpGun.root.userData.lightingSubject=subject;fpGun.root.userData.nativeObjectImports=heatImports;if(fpLeftGun?.root.visible){fpLeftGun.root.userData.lightingSubject=subject;fpLeftGun.root.userData.nativeObjectImports=leftImports;}if(fpBody.root){fpBody.root.userData.lightingSubject=subject;fpBody.root.userData.nativeShieldVitality=a.rig.root.userData.nativeShieldVitality;}}}
+   if(a.leftGun?.root.visible){registerLightingSubject(a.leftGun.root).userData.lightingSubject=subject;a.leftGun.root.userData.nativeObjectImports=leftImports;}
+  if(a===focus&&view==='first'&&!tileDraw&&nativeOnlyMode()&&hostLightingActive())updateNativeLightingHistory(a,data.pipeline?.epoch??null,clock,{...data.samplingOptions,order:data.order??Infinity});
+  if(a===focus){registerLightingSubject(fp.root).userData.lightingSubject=subject;fp.root.userData.nativeShieldVitality=a.rig.root.userData.nativeShieldVitality;registerLightingSubject(fpGun.root).userData.lightingSubject=subject;fpGun.root.userData.nativeObjectImports=heatImports;if(fpLeftGun?.root.visible){registerLightingSubject(fpLeftGun.root).userData.lightingSubject=subject;fpLeftGun.root.userData.nativeObjectImports=leftImports;}if(fpBody.root){registerLightingSubject(fpBody.root).userData.lightingSubject=subject;fpBody.root.userData.nativeShieldVitality=a.rig.root.userData.nativeShieldVitality;}}}
  const effectTime=data.effectTime??clock/60,viewKey=JSON.stringify([focus.track.id,focus.track.lifetime,view,!!data.orbitCamera,!!data.followCamera,!!data.followCamera?.freecam,death]);
  const resolveFrameToken=localWorld?lazyExposureFrameToken(data,{clock,viewKey,controls:{clip:$('clip').value,time,zoomRenderSuppressed},poseSources:actors.filter(a=>a.track&&a.sample?.position).map(a=>[a.track.id,a.track.lifetime,a.nativePoseStatus,a.nativeCaptured,a.ragdollKey,a.ragdoll?.tick,a.rig.armorColor]),assetStates:{equipment:equipmentState?.status,lights:equipmentState?.lights,environment:replayOverlays?.environment.ready,groundWeapons:replayOverlays?.groundWeapons.ready,vehicles:replayOverlays?.vehicles.ready,objectives:replayOverlays?.objectives.ready}}):null;
  // v10: removed duplicate weaponViewfinder.capture() and particleDepth?.capture() from beforeProvisional — these were running during exposure observation AND during draw, doubling the auxiliary render pass cost per frame. The captures now only happen inside withWorldTransformTransaction() at line ~662.
   // GPU simple dynamic lights (slice/native-dynamic-lights.js): the weapons presented this frame and
   // the recorded shots. On by default; HaloPrototype.dynamicLights=false turns them off.
-   const dynamicLights=window.HaloPrototype?.dynamicLights!==false?{weapons:weaponMarkers.published(),markerWorld:(trackId,marker,mode,identity)=>weaponMarkers.weaponMarkerWorld(trackId,marker,mode,weaponMarkerFrame,identity),shots:replayOverlays?.shotInputs??window.parent.HALO_REPLAY?.shots,tracks:window.parent.HALO_REPLAY?.tracks,weaponInputs:data.weaponLightingInputs,order:data.order??Infinity,
-    effectLights:strictAnimation?null:(lights,at,order)=>nativeObjectResponseScene?.lightCandidates(lights,at,order)}:null;
-  const worldFrame={scene,worldCamera:camera,clock,viewKey,cullLighting:!data.orbitCamera,seekEpoch:data.pipeline?.epoch??null,camoPass,foregroundPass,dynamicLights,areaScreenEffects:[equipmentState,window.slicePreview.nativeImpactEffects,window.slicePreview.nativeFiringEffects,window.slicePreview.shieldCollapse,window.slicePreview.objectScreenEffects].flatMap(s=>s?.screenEffects||[]),
+   const dynamicLights=window.HaloPrototype?.dynamicLights!==false?{firstPersonTrackId:firstPersonEffectOwner,weapons:weaponMarkers.published(),markerWorld:(trackId,marker,mode,identity)=>weaponMarkers.weaponMarkerWorld(trackId,marker,mode,weaponMarkerFrame,identity),shots:replayOverlays?.shotInputs??(window.HaloHost||window.parent).HALO_REPLAY?.shots,tracks:(window.HaloHost||window.parent).HALO_REPLAY?.tracks,weaponInputs:data.weaponLightingInputs,order:data.order??Infinity,
+    // Effect-part lights of object responses and the deployed equipment's attachment lights (equipment-scene.js lightCandidates).
+    effectLights:strictAnimation?null:(lights,at,order)=>{const sets=[nativeObjectResponseScene?.lightCandidates(lights,at,order),equipmentScene?.lightCandidates(lights,at),nativeImpactScene?.animationEffectLights?.(lights,at,order),nativeImpactScene?.detonationEffectLights?.(lights,at,order)].filter(Boolean);if(sets.length<2)return sets[0];
+     return {candidates:sets.flatMap(s=>s.candidates||[]),unresolved:new Set(sets.flatMap(s=>[...(s.unresolved||[])])),cpu:sets.reduce((n,s)=>n+(s.cpu||0),0)};}}:null;
+   nativeViewDynamicInputs=dynamicLights?{weapons:dynamicLights.weapons?.length??0,shots:dynamicLights.shots?.length??0,tracks:dynamicLights.tracks?.length??0,weaponInputs:!!dynamicLights.weaponInputs,effectLights:!!dynamicLights.effectLights}:null;
+  // viewHiddenRoots: bodies the posed world shows that this view alone hides (its own third-person body in first
+  // person): other views of the tick draw them (native-world-pass.js object pass record). replayTick: this view's
+  // opaque draws are recorded once for the tiles of the tick when enough tiles reuse it to pay for the record's
+  // completion pass (about 4 ms per tick: three or more tiles, animated-beta.js multiViewTiles); a tile follows the
+  // presented view's decision. mapReplayTick: the map pass replays its cached plan whenever the grid is up.
+  if(!tileDraw)presentedReplayTick=data.multiView===true&&(data.multiViewTiles??0)>=3;
+  // Tick build reuse (11-20, native-world-pass tileCache): the presented draw with tiles pending caches its object-pass
+ // builds (unculled); a tile of that tick submits them with its own camera, skipping the roots it hides.
+ const viewHiddenRoots=actors.filter(a=>a.track&&a.presentedVisible===true&&actorRoot(a).visible===false).map(actorRoot),tileOwnerRoots=new Set(actors.filter(a=>a.track).map(actorRoot));
+ let tileCache=null;
+ if(tileDraw){if(tileReuse&&presentedTileTick&&window.HaloPrototype?.tileBuildReuse!==false)tileCache={reuse:true,tickKey:presentedTileTick,hiddenOwners:new Set(viewHiddenRoots),ownerRoots:tileOwnerRoots};}
+ else{const pending=(data.multiViewTiles??0)>0&&window.HaloPrototype?.tileBuildReuse!==false;presentedTileTick=pending?String(clock)+'|'+(data.pipeline?.epoch??''):null;if(pending)tileCache={record:true,tickKey:presentedTileTick,ownerRoots:tileOwnerRoots};
+  // Native tile views (the host draws every tile from this presentation's draw list): the list is built unculled, so a tile sees
+  // the players, vehicles and objects outside the main camera's frustum (11-25: a tile showed no mongoose or rider off the main view).
+  else if(nativeOnlyMode()&&!!data.multiViewNative&&window.HaloPrototype?.nativeTiles!==false)tileCache={unculled:true};}
+ nativeViewOnly=nativeOnlyMode()&&!tileDraw;
+ // Native tiles (multi-view drawn by the host, 11-22): the capture tags each draw with its actor and view flags; the roots this
+ // view hides (the owner's own body) are made visible for the capture so their draws reach the packet flagged hiddenMain (the host
+ // skips them in the main view and draws them in the tiles), and hidden again after the draw.
+ const nativeTileViews=nativeViewOnly&&!!data.multiViewNative&&window.HaloPrototype?.nativeTiles!==false;let nativeTileShown=null;
+ if(nativeViewObjects&&nativeViewOnly){nativeViewObjects.actorRoots=new Map(actors.filter(a=>a.track).map(a=>[actorRoot(a),a.track.id]));nativeViewObjects.heatActors=new Set(actors.filter(a=>a.track&&!a.dead).map(a=>a.track.id));nativeViewObjects.firstPersonRoots=new Set([fp?.root,fpGun?.root,fpLeftGun?.root,fpBody?.root].filter(Boolean));nativeViewObjects.viewHiddenRoots=new Set(viewHiddenRoots);}
+ if(nativeViewOnly)nativeViewBodyDiag={focus:focus?.track?.id??null,focusVisible:focus?actorRoot(focus).visible:null,focusPresented:focus?.presentedVisible??null,hiddenRoots:viewHiddenRoots.length,tileViews:nativeTileViews,bodies:actors.filter(a=>a.track).map(a=>[a.track.id,actorRoot(a).visible?1:0,a.presentedVisible?1:0,a.sample?.position?Math.round(Math.hypot(a.sample.position[0]-camera.position.x,a.sample.position[1]-camera.position.y,a.sample.position[2]-camera.position.z)*100)/100:null,a.track.playerId??null,a.dead?1:0])};
+ // Native-only (11-24): the view-hidden roots (the followed unit's own body) are always recorded, flagged hiddenMain: the main view
+ // skips them, the tiles draw them, and the host's shadow pass casts the unit's own shadow from them (2A0504).
+ if(nativeViewOnly){nativeTileShown=viewHiddenRoots.filter(r=>r.visible===false);for(const r of nativeTileShown)r.visible=true;}
+ // A tile's first-person capture (multi-view arms): the rigs are posed; record them for the host and skip the world draw.
+ // A HUD-only tile turn (host-posed arms: no per-tick FP capture) records the tile player's CHUD for the host and stops there.
+ if(tileDraw&&tileFpCapture){if(!tileHudOnly)nativeViewFpFrame(focus);nativeViewTileHudFrame(focus);if(drawPhase)tileDrawPhases=drawPhase.finish();return;}
+ const nativeHostLighting=nativeViewOnly&&hostLightingActive();if(nativeViewOnly){nativeViewSeekEpoch=data.pipeline?.epoch??null;nativeViewOrderedRoots=hostLightingRequested()?orderedLightingRoots(scene):null;}
+ let nativeViewDelta=false;
+ if(nativeViewOnly&&nativeViewObjects&&nativeViewObjects.drawCount>0&&!nativeViewObjects.open&&window.HaloPrototype?.nativeViewDelta===true){
+  const shape=nativeSceneShape(fpLeftGun,fpBody),every=Number(window.HaloPrototype?.nativeFullEvery)||4;nativeViewTicks++;
+  // data.shots / events / throwReleases are 180-tick windows: only an entry at this tick means a new effect mesh.
+  const fresh=list=>Array.isArray(list)&&list.some(e=>Math.abs((e?.clock??-1e9)-clock)<=1);
+  nativeViewDeltaWhy=shape!==nativeViewShape?'shape':nativeViewTicks>=every?'full':(fresh(data.shots)||fresh(data.throwReleases)||fresh(data.events))?'events':null;
+  nativeViewDelta=nativeViewDeltaWhy===null;
+  nativeViewShape=shape;if(!nativeViewDelta)nativeViewTicks=0;
+ }else{nativeViewShape=null;nativeViewTicks=0;nativeViewDeltaWhy='off';}
+ window.slicePreview.nativeViewDelta={delta:nativeViewDelta,why:nativeViewDeltaWhy,ticks:nativeViewTicks,last:nativeViewObjects?.lastDelta??null,deltas:nativeViewObjects?.stats?.deltas??0,records:nativeViewObjects?.stats?.records??0};
+ if(nativeViewOnly){const post=localWorld?.authoredPlayback?.post;if(post&&post.hostMeter!==nativeViewMeterPoll)post.hostMeter=nativeViewMeterPoll;}
+ const worldFrame={nativeOnly:nativeViewOnly,hostLighting:nativeHostLighting,nativeMeter:nativeViewOnly?nativeViewMeterRequest:null,nativeDelta:nativeViewDelta,nativeDeltaCapture:nativeViewDelta?()=>{updateVisibleWorldMatrices(scene,localWorld?.authoredPlayback?.world?.updated??visibleWorldUpdated);return nativeViewObjects.delta();}:null,scene,viewHiddenRoots,tileCache,replayTick:presentedReplayTick,mapReplayTick:data.multiView===true||tileDraw,worldCamera:camera,clock,viewKey,exposureHistoryKey:JSON.stringify([focus.track.playerId??focus.track.id,!!data.orbitCamera,!!data.followCamera,!!data.followCamera?.freecam]),adoptSceneDepth:frame=>frame.nativeOnly?null:particleDepth?.capture({gl:frame.gl,framebuffer:frame.buffers.ldr.framebuffer,width:frame.buffers.ldr.width,height:frame.buffers.ldr.height}),cullLighting:!data.orbitCamera&&(data.multiView!==true||window.HaloPrototype?.multiViewCullLighting===true),sharedLighting:tileReuse,seekEpoch:data.pipeline?.epoch??null,exposureHold:tileDraw,camoPass,foregroundPass,dynamicLights,areaScreenEffects:[equipmentState,window.slicePreview.nativeImpactEffects,window.slicePreview.nativeFiringEffects,window.slicePreview.shieldCollapse,window.slicePreview.objectScreenEffects].flatMap(s=>s?.screenEffects||[]),
   // 0x18028CDC0 inputs: the first-person view's owner (as for firing particles) and the
   // scenario global screen effect (scenario +0x670, extractor effects.globalScreenEffect).
   areaScreenView:{firstPersonTrackId:(view==='first'&&!death&&!inspection&&!data.orbitCamera&&!data.followCamera&&fp.root.visible)?focus.track.id:null,globalScreenEffect:localWorld?.scene?.scene?.effects?.globalScreenEffect??null},drawPhaseTimings:drawPhase,get frameToken(){return resolveFrameToken?.()??null;},beforeProvisional:()=>{
   const previous=mapMesh.visible;mapMesh.visible=false;return ()=>{mapMesh.visible=previous;};
  }};
  drawPhase?.mark('frame-setup');
- localWorld?.observeExposureTarget(nativeCamera,effectTime,mapEnvironment,worldFrame);
+ // A tile draws with the presented view's committed exposure and leaves its state untouched.
+ if(!tileDraw)localWorld?.observeExposureTarget(nativeCamera,effectTime,mapEnvironment,worldFrame);
  drawPhase?.mark('exposure-observation');
- if(localWorld&&!localWorld.ensureInitialPrepared(scene,camera,{nativeProjection:!!nativeCamera.nativeViewProjection})){
+ // A tile of the presented tick draws the presented world plus its own first-person weapon: the readiness walk
+ // over every visible object (about 1 ms) is owed once per weapon profile per scene, not per tile draw.
+ const tileGateKey=tileReuse&&localWorld?.scene?String(data.weaponProfile?.id??'')+(fpLeftGun?.root.visible?'+left':''):null;
+ if(tileGateKeys.scene!==localWorld?.scene){tileGateKeys.scene=localWorld?.scene??null;tileGateKeys.keys.clear();}
+ if(localWorld&&!(tileGateKey&&tileGateKeys.keys.has(tileGateKey))&&!localWorld.ensureInitialPrepared(scene,camera,{nativeProjection:!!nativeCamera.nativeViewProjection})){
    drawPhase?.mark('scene-materials-gate');
    if(drawPhase)window.slicePreview.pendingDrawPhaseTimings={...drawPhase.finish(),pending:'scene-materials'};
   window.slicePreview.pending={clock,reason:'scene-materials'};
@@ -2631,39 +4278,51 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
   return;
  }
   drawPhase?.mark('scene-materials-gate');
+ if(tileGateKey)tileGateKeys.keys.add(tileGateKey);
  window.slicePreview.initialPreparation=localWorld?.initialPreparation?{state:localWorld.initialPreparation.state,generation:localWorld.initialPreparation.generation,timings:localWorld.initialPreparation.timings}:null;
+ window.slicePreview.exposureStatus=localWorld?.authoredPlayback?.status??null;
  const effectsReady=effectPreparation.ensure(localWorld,equipmentScene,scene,camera);
   drawPhase?.mark('effect-resources-gate');
  window.slicePreview.effectPreparation=effectPreparation.snapshot();
   if(!effectsReady){if(drawPhase)window.slicePreview.pendingDrawPhaseTimings={...drawPhase.finish(),pending:'effect-resources'};window.slicePreview.pending={clock,reason:'effect-resources'};return;}
- if(localWorld&&!localWorld.ensureExposurePrepared(nativeCamera,effectTime,mapEnvironment,worldFrame)){
+ if(!tileDraw&&localWorld&&!localWorld.ensureExposurePrepared(nativeCamera,effectTime,mapEnvironment,worldFrame)){
    drawPhase?.mark('scene-exposure-gate');
    if(drawPhase)window.slicePreview.pendingDrawPhaseTimings={...drawPhase.finish(),pending:'scene-exposure'};
   window.slicePreview.pending={clock,reason:'scene-exposure'};return;
  }
+ if(!footstepBuildReleased){footstepBuildReleased=true;nativeFootstepScene?.sync(nativeImpactScene,(window.HaloHost||window.parent).HALO_REPLAY,{collision:livingCollision(),eliteBundle:eliteReferencePose,airborneState:bodyAirborne,deferred:window.HaloPrototype?.deferredFootsteps!==false,hold:false});}
   drawPhase?.mark('scene-exposure-gate');
  // Keep the last completed framebuffer intact while source shaders prepare.
- renderer.resetState();renderer.autoClear=false;renderer.clear();
+ renderer.resetState();renderer.autoClear=false;if(!nativeViewOnly)renderer.clear();
   drawPhase?.mark('target-clear');
  const nameBoundsCurrent=scene.matrixWorldAutoUpdate;
  withWorldTransformTransaction(scene,()=>{
   drawPhase?.mark('transform-entry');
  drawCallPhase='viewfinder';
- window.slicePreview.viewfinder=weaponViewfinder.capture({rig:fpGun,hiddenRoots:[fp.root,fpGun.root,focus.flash,...(fpBody.root?[fpBody.root]:[])],heatRoots:actors.filter(a=>a.track&&!a.dead).map(actorRoot)});
+ window.slicePreview.viewfinder=nativeViewOnly?{captured:false,reason:'native-only'}:weaponViewfinder.capture({rig:fpGun,hiddenRoots:[fp.root,fpGun.root,focus.flash,...(fpBody.root?[fpBody.root]:[])],heatRoots:actors.filter(a=>a.track&&!a.dead).map(actorRoot)});
   drawPhase?.mark('viewfinder-capture');
  drawCallPhase='particle-depth';
- foregroundPass.withWorld(()=>particleDepth?.capture());
+ // An authored world hands the particles its own opaque depth inside the draw
+ // (worldFrame.adoptSceneDepth); only the stand-in map is captured here.
+ const standInDepth=!localWorld?.scene;
+ if(standInDepth&&!nativeViewOnly)foregroundPass.withWorld(()=>particleDepth?.capture());
   drawPhase?.mark('particle-depth-capture');
    const previousMapVisible=mapMesh.visible;mapMesh.visible=false;
  drawCallPhase='world';
+ // Native 3D view: the object exporter takes the first world opaque build of THIS draw (not a readiness or warm-up render
+ // before it, nor the camouflage pass's second submission after it).
+ if(nativeViewObjects&&!tileDraw&&!nativeViewDelta)nativeViewObjects.armed=true;
  const authoredDraw=localWorld?.draw(nativeCamera,effectTime,mapEnvironment,worldFrame);
- if(!authoredDraw){mapMesh.visible=previousMapVisible;foregroundPass.render(scene,camera,passCamera=>renderVisibleWorld(renderer,scene,passCamera,visibleWorldUpdated));}
+ if(nativeViewObjects&&!tileDraw)nativeViewObjects.close();
+ if(nativeTileShown)for(const r of nativeTileShown)r.visible=false;
+ if(!authoredDraw){mapMesh.visible=previousMapVisible;if(!standInDepth)foregroundPass.withWorld(()=>particleDepth?.capture());foregroundPass.render(scene,camera,passCamera=>renderVisibleWorld(renderer,scene,passCamera,visibleWorldUpdated));}
   drawPhase?.mark('world-draw');
  },renderer);
  drawCallPhase='post-world';finishDrawCallAttribution();
   drawPhase?.mark('transform-exit');
  // In-pipeline CHUD (slice/chud-pass.js): CHUD, UI screen, then screen flash over the final composite.
- hud.compose(renderer);
+ if(nativeViewOnly)nativeViewHudFrame((window.MCCDesktop??window.HaloHost?.MCCDesktop)?.native);else hud.compose(renderer);
+ drawPhase?.mark('hud-compose');
  if(window.HaloPrototype?.framePixelBeacon===true){
   framePixelBeacon??=createFramePixelBeacon(T,renderer);
   try{window.slicePreview.framePixelBeacon=framePixelBeacon.draw({enabled:true,
@@ -2671,10 +4330,17 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
    width:renderer.domElement.width,height:renderer.domElement.height});}
   catch(error){window.slicePreview.framePixelBeacon={drawn:false,reason:'draw-error',detail:error.message};}
  }else if(framePixelBeacon){framePixelBeacon.dispose();framePixelBeacon=null;window.slicePreview.framePixelBeacon={drawn:false,reason:'disabled'};}
+ // A tile draw ends here: the caller copies its picture and drawTile restores the presented view's
+ // published state, so the presentation state below (labels, navpoints, diagnostics) is not built for it.
+ if(drawPhase?.gpu)gpuTimer.end(drawPhase.gpu);
+ if(tileDraw){if(drawPhase)tileDrawPhases=drawPhase.finish();return;}
+ // drawPhaseTimings: post-draw-state split into globalThis.__h3PostParts {part: [n, ms, max]} (11-28).
+ const pdOn=window.HaloPrototype?.drawPhaseTimings===true;let pdT=pdOn?performance.now():0;const leAcc=pdOn?{}:null,le=(k,t0)=>{if(leAcc)leAcc[k]=(leAcc[k]||0)+performance.now()-t0;},leT=()=>pdOn?performance.now():0;const pd=k=>{if(!pdOn)return;const now=performance.now(),ms=now-pdT,p=globalThis.__h3PostParts??(globalThis.__h3PostParts={}),e=p[k]??(p[k]=[0,0,0]);e[0]++;e[1]+=ms;if(ms>e[2])e[2]=ms;pdT=now;};
  window.slicePreview.characterWork={transforms:transformTransactionStats};
  window.slicePreview.frameIdentity=presentedFrameIdentity({cameraRecord:window.slicePreview.frameCamera,identity:data.nativePoseIdentity,clock,order:data.order,frameId:data.frameTraceId,graphicsSettings:{playerModels:detailed,inspection:!!inspection,worldDepth:'viewer',projection:'native-foreground-multiplier',particleBatches:window.HaloPrototype?.particleBatches!==false},foregroundState:foregroundPass.state});
  if(carriedCamera){const gun=focus.gun;window.slicePreview.supportAttachment={tag:gun.data.tag,origin:world(gun.root).toArray(),hand:markerWorld(focus.rig,'right_hand').toArray(),muzzle:markerWorld(gun,'primary_trigger').toArray()};}
  const lightingFrame=data.nativePoseIdentity?lightingFrameIdentity({identity:data.nativePoseIdentity,clock,order:data.order,camera,viewport:[renderer.domElement.width,renderer.domElement.height],actors}):null;
+ pd('identity');
  window.slicePreview.dualWield={firstPerson:window.slicePreview.firstPersonDual??null,thirdPerson:actors.filter(a=>a.track&&a.leftGun?.root.visible).map(a=>({trackId:a.track.id,leftGun:a.leftGun.data.tag,pose:(a.library||animationLibrary).dualPoses?.get(a.track.id)??null,status:a.rigVariant==='elite'?a.dualStatus:null}))};
 window.slicePreview.state={weaponVisible:fpGun.root.visible,armor:actors.filter(a=>a.track).map(a=>({trackId:a.track.id,playerId:a.track.playerId,team:a.track.team,color:a.rig.armorColor})),firstPersonArmor:fp.armorColor,camera:{mode:data.orbitCamera?'orbit':data.followCamera?(data.followCamera.freecam?'freecam':data.followCamera.thirdPerson?'third':'follow'):death?'death':carriedCamera?'third':'first',position:camera.position.toArray(),playerPosition:p.toArray(),trackId:focus.track.id,lifetime:focus.track.lifetime},visuals:localWorld?{status:localWorld.status,error:localWorld.error??null,exposure:localWorld.exposure,baked:!!localWorld.scene?.bakedEnabled,weather:localWorld.scene?.weatherDiagnostics??null,lighting:localWorld.authoredPlayback?.status??{mode:localWorld.error?'unsupported':'pending'}}:null,time,clock,view,weaponDisplay:{loaded:fpGun.displayedAmmo,tens:fpGun.displayedAmmo===null?null:Math.floor(fpGun.displayedAmmo/10),ones:fpGun.displayedAmmo===null?null:fpGun.displayedAmmo%10,flipY:ammoTextures[0].flipY},hud:hudState,scoreboardScreen:scoreboardScreenState,ammo:inspection?null:ammo,originalAnimations:true,inspection:$('clip').value!=='recorded',clip:view==='first'?animationState?.selected:null,clipFrame:view==='first'?animationState?.frame:null,focus:focus.track.name,bodies:actors.filter(a=>actorRoot(a).visible&&a.dead).map(a=>({trackId:a.track.id,position:actorRoot(a).position.toArray(),weaponVisible:a.gun.root.visible,physics:a.ragdoll?{tick:a.ragdoll.tick,...(a.ragdoll instanceof NativeCorpsePose?{presentation:{anchorMode:a.ragdoll.anchorMode,offset:a.ragdoll.presentationOffset.toArray(),freeRootOrigin:a.ragdoll.freeRootOrigin?.toArray()??null}}:{}),parts:a.ragdoll.bodies.map(b=>({name:b.def.name,position:b.position.toArray(),rotation:b.rotation.toArray()}))}:null})),visiblePlayers:actors.filter(a=>actorRoot(a).visible).length,drawCalls:renderer.info.render.calls,particleBatches:renderer.info.particleBatches,triangles:renderer.info.render.triangles,reload:focus.reload<1.9,fire:fireAge(focus.track,clock)<.2};
  window.slicePreview.state.frameTraceId=data.frameTraceId??null;
@@ -2685,7 +4351,7 @@ window.slicePreview.state={weaponVisible:fpGun.root.visible,armor:actors.filter(
  window.slicePreview.state.sentinelForeground=sentinelForeground?.status??{state:'disabled'};
  window.slicePreview.state.frameTraceRequestId=data.frameTraceRequestId??null;
  window.slicePreview.state.camera.verticalFovDegrees=camera.fov;
- window.slicePreview.state.camera.horizontalFovDegrees=view==='first'&&!death&&!data.followCamera?(window.slicePreview.followingCamera?.status==='native'?radiansToDegrees(window.parent.HaloVehicleCamera.vehicleFov(data.vehicleFovHorizontal)):data.firstPersonFovHorizontal??DEFAULT_HORIZONTAL_FOV_DEGREES):null;
+ window.slicePreview.state.camera.horizontalFovDegrees=view==='first'&&!death&&!data.followCamera?(window.slicePreview.followingCamera?.status==='native'?radiansToDegrees((window.HaloHost||window.parent).HaloVehicleCamera.vehicleFov(data.vehicleFovHorizontal)):data.firstPersonFovHorizontal??DEFAULT_HORIZONTAL_FOV_DEGREES):null;
  window.slicePreview.state.armorAppearance=actors.filter(a=>a.track).map(a=>{const selected=a.rig.root.userData.nativeAppearance;return {trackId:a.track.id,lifetime:a.track.lifetime,coverage:a.rig.root.userData.appearanceCoverage,geometryStatus:a.rig.root.userData.armorGeometryStatus??null,geometryMeshes:a.rig.root.userData.armorGeometryMeshes??null,gearMeshes:a.rig.root.userData.armorGearMeshes??null,geometryMissing:a.rig.root.userData.armorGeometryMissing??null,colorPolicy:a.rig.root.userData.nativeColorPolicy??null,source:selected?.source??null,sourceBit:selected?.sourceBit??null,key:selected?.key??null,model:selected?.model??null,channels:selected?.channels??null,armor:selected?.armor??null,regions:a.rig.root.userData.nativeArmorRegions?.map(r=>({name:r.name,selector:r.selector,selection:r.selection?.name??null,variants:r.selection?.variants??null}))??null};});
  window.slicePreview.state.firstPersonAppearance=fp.root.userData.nativeAppearance?.key??null;
  window.slicePreview.state.firstPersonMuzzle=firstPersonMuzzle;
@@ -2694,35 +4360,40 @@ window.slicePreview.state={weaponVisible:fpGun.root.visible,armor:actors.filter(
  window.slicePreview.state.lightingFrame=lightingFrame;
  // Publish label inputs from the same posed actors and camera as this image.
  // The parent must not require a capture-only stream absent from decoded movies.
+ pd('state');
  const nameTargetStart=performance.now(),nameTargeting={mode:data.orbitCamera?'orbit':data.followCamera?'follow':'first',candidates:0,broadRejected:0,exactBounds:0};
- window.slicePreview.state.playerNavpoints=null;
- if(!data.orbitCamera){
- const labelForward=camera.getWorldDirection(v()),labelEntries=[],labelCandidates=[];
- const labelOrigin=camera.position.toArray(),labelDirection=labelForward.toArray();
- const labelRangeScale=Math.max(1,Math.tan(46*Math.PI/360)/Math.tan(camera.fov*Math.PI/360));
+ // The label inputs of one viewer: the presented view's (focus, camera) below, and each multi-view tile player's with that tile's
+ // camera (nativeTileViewList: tileNavpointBuilder, 12-03: tiles showed no teammate call signs). `tile`: the viewer's own view
+ // hides no other body, so a body the presented view hides (its own first-person unit) still counts as seen; yawSigns: the
+ // edge fold's per-view yaw memory.
+ const buildNavpointFrame=(viewer,cam,{view:navView,viewerDead,yawSigns,tile=false})=>{
+ const seen=a=>actorRoot(a).visible||tile&&a.presentedVisible===true;
+ const labelForward=cam.getWorldDirection(v()),labelEntries=[],labelCandidates=[];
+ const labelOrigin=cam.position.toArray(),labelDirection=labelForward.toArray();
+ const labelRangeScale=Math.max(1,Math.tan(46*Math.PI/360)/Math.tan(cam.fov*Math.PI/360));
  const labelAngle=Math.fround(.05235987901687622);
- const navpointRules=globalThis.HaloPlayerNavpoints,navpointReplay=window.parent.HALO_REPLAY,navpointKey=[clock,data.order??Infinity];
+ const navpointRules=globalThis.HaloPlayerNavpoints,navpointReplay=(window.HaloHost||window.parent).HALO_REPLAY,navpointKey=[clock,data.order??Infinity];
  const navpointInputs=navpointRules.navpointInputIndex(navpointReplay?.playerNavpointInputs);
- // 2F2424 radius 0.8 (1802F3E9F) after the 75-degree fold 2F2804 (1802F24ED, reference = camera
+ // 2F2424 radius 0.8 (1802F3E9F) after the 75-degree fold 2F2804 (1802F24ED, reference = cam
  // forward; the per-user view angles at [tls+0xC0]+0x514 are untraced and only used within
  // 10 degrees of it). The renderer uses this only when the clamp gate holds (1802F3E4D..3E77).
  const navpointEdge=(id,world)=>{
-  const o=camera.position,delta=[world.x-o.x,world.y-o.y,world.z-o.z],forward=labelDirection;
-  const folded=navpointRules.clampDirection({direction:delta,forward,maximumAngle:Math.fround(1.3089969158172607),previousYawSign:navpointYawSigns.get(id)??0},NAVPOINT_JS_MATH);
-  navpointYawSigns.set(id,folded.yawSign);
+  const o=cam.position,delta=[world.x-o.x,world.y-o.y,world.z-o.z],forward=labelDirection;
+  const folded=navpointRules.clampDirection({direction:delta,forward,maximumAngle:Math.fround(1.3089969158172607),previousYawSign:yawSigns.get(id)??0},NAVPOINT_JS_MATH);
+  yawSigns.set(id,folded.yawSign);
   const behind=delta[0]*forward[0]+delta[1]*forward[1]+delta[2]*forward[2]<0;
-  const ndc=v(o.x+folded.direction[0],o.y+folded.direction[1],o.z+folded.direction[2]).project(camera),e=navpointRules.edgeClamp(ndc.x,ndc.y,behind);
+  const ndc=v(o.x+folded.direction[0],o.y+folded.direction[1],o.z+folded.direction[2]).project(cam),e=navpointRules.edgeClamp(ndc.x,ndc.y,behind);
   return {screen:[(e.x+1)/2,(1-e.y)/2],overflow:e.overflow,behind};
  };
- const navpointScreen=world=>{const ndc=world.clone().project(camera);return {range:world.clone().sub(camera.position).length(),screen:[(ndc.x+1)/2,(1-ndc.y)/2],onScreen:ndc.z>=-1&&ndc.z<=1&&Math.abs(ndc.x)<=1&&Math.abs(ndc.y)<=1};};
+ const navpointScreen=world=>{const ndc=world.clone().project(cam);return {range:world.clone().sub(cam.position).length(),screen:[(ndc.x+1)/2,(1-ndc.y)/2],onScreen:ndc.z>=-1&&ndc.z<=1&&Math.abs(ndc.x)<=1&&Math.abs(ndc.y)<=1};};
  const labelQuery=window.HaloPrototype?.nameTargetBroadPhase!==false?{origin:labelOrigin,stats:nameTargeting,boundsCurrent:nameBoundsCurrent,intersects:bound=>globalThis.HaloPlayerNavpoints.sphereInAimCone({
   ...bound,origin:labelOrigin,forward:labelDirection,range:Math.fround(40*Math.fround(labelRangeScale)),cosine:Math.fround(Math.cos(labelAngle)),sine:Math.fround(Math.sin(labelAngle))})}:null;
  // Engine player-entry inputs: VIP (variant engine 6) designator VIPs, replicated G+E19C via
  // HaloGameModeState; oddball carriers from the objective carrier rows (14B0C4 type 2); the
  // composed waypoint trait (HaloGameModeState.waypointTrait) for eligibility 180202548.
- const navpointModes=window.parent.HaloGameModeState,navpointEngine=navpointReplay?.gameVariant?.engineType,navpointBoard=data.scoreboard?.gameMode;
- const navpointObjective=data.overlays?.objective?.state,waypointUnresolved=new Set();
- const navpointLiveSlot=slot=>actors.some(a=>a.track?.slot===slot&&!a.dead&&(a===focus||actorRoot(a).visible));
+ const navpointModes=(window.HaloHost||window.parent).HaloGameModeState,navpointEngine=navpointReplay?.gameVariant?.engineType,navpointBoard=data.scoreboard?.gameMode;
+ const navpointObjective=data.overlays?.objectiveHud??data.overlays?.objective?.state,waypointUnresolved=new Set();
+ const navpointLiveSlot=slot=>actors.some(a=>a.track?.slot===slot&&!a.dead&&(a===viewer||seen(a)));
  // Carried objective weapons (objectives.js 'carried' markers name the carrying unit datum).
  const navpointCarrierOf=(kind,unitDatum)=>!!navpointObjective?.markers?.some(m=>m.kind===kind&&m.status==='carried'&&(m.carrierDatum??m.datum)===unitDatum);
  const navpointPlayerInputs=actor=>{
@@ -2744,22 +4415,23 @@ window.slicePreview.state={weaponVisible:fpGun.root.visible,armor:actors.filter(
  };
  const deadBySlot=new Map();
  for(const actor of actors){
-  if(!actor.track||actor===focus||!actorRoot(actor).visible||!actor.sample?.position)continue;
+  if(!actor.track||actor===viewer||!seen(actor)||!actor.sample?.position)continue;
   // 180202454..20252D: a player without a unit uses the replicated death point, else the 3 s
   // corpse fallback 1802024B1..24CC (both added below), never the live head path.
   if(actor.dead){if(actor.track.slot>=0)deadBySlot.set(actor.track.slot,actor);continue;}
   const headMarker=marker(actor.rig,'head');
-  let head;
-  if(detailed&&!actor.bodyFallback){if(!headMarker)continue;if(!prototypeFlags.navpoints)actor.rig.root.updateWorldMatrix(true,true);head=markerWorld(actor.rig,'head');}
+  let head,leM=leT();
+  if(detailed&&!actor.bodyFallback){if(!headMarker)continue;if(!prototypeFlags.navpoints)actor.rig.root.updateWorldMatrix(true,true);le('matrix',leM);leM=leT();head=markerWorld(actor.rig,'head');}
   else{const bounds=new T.Box3().setFromObject(actor.capsule.root);head=bounds.getCenter(v());head.z=bounds.max.z;}
-  head.z=Math.fround(Math.fround(head.z)+Math.fround(.05));
-  const delta=head.clone().sub(camera.position),range=delta.length(),ndc=head.clone().project(camera);
-  const enemy=focus.track.team==null||actor.track.team==null||focus.track.team<0||actor.track.team<0||focus.track.team!==actor.track.team;
-  if(!actor.dead){if(!labelQuery){nameTargeting.candidates++;nameTargeting.exactBounds++;}const sphere=playerNameSphere(actor,detailed,labelQuery);if(sphere)labelCandidates.push({id:actor.track.playerId,...sphere});}
+  head.z=Math.fround(Math.fround(head.z)+Math.fround(.05));le('head',leM);leM=leT();
+  const delta=head.clone().sub(cam.position),range=delta.length(),ndc=head.clone().project(cam);
+  const enemy=viewer.track.team==null||actor.track.team==null||viewer.track.team<0||actor.track.team<0||viewer.track.team!==actor.track.team;
+  if(!actor.dead){if(!labelQuery){nameTargeting.candidates++;nameTargeting.exactBounds++;}const sphere=playerNameSphere(actor,detailed,labelQuery,nameSphereCache.stamp===drawSequence?nameSphereCache:(nameSphereCache.stamp=drawSequence,nameSphereCache.map=new WeakMap(),nameSphereCache),localWorld?.authoredPlayback?.objects?.queries);if(sphere)labelCandidates.push({id:actor.track.playerId,...sphere});}le('name',leM);leM=leT();
   // statusByte: replicated type-11 group 6 (player +0x10398) read by the builder at 18020241E.
   labelEntries.push({playerId:actor.track.playerId,slot:actor.track.slot,trackId:actor.track.id,enemy,dead:!!actor.dead,range,screen:[(ndc.x+1)/2,(1-ndc.y)/2],onScreen:ndc.z>=-1&&ndc.z<=1&&Math.abs(ndc.x)<=1&&Math.abs(ndc.y)<=1,anchorSource:detailed&&!actor.bodyFallback?'posed-head-marker':'capsule-bounds',
-   statusByte:navpointRules.navpointInputAt(navpointInputs,actor.track.slot,navpointKey).statusByte,edge:navpointEdge('p:'+actor.track.playerId,head),world:head.toArray(),...navpointPlayerInputs(actor)});
+   statusByte:navpointRules.navpointInputAt(navpointInputs,actor.track.slot,navpointKey).statusByte,edge:navpointEdge('p:'+actor.track.playerId,head),world:head.toArray(),...navpointPlayerInputs(actor)});le('inputs',leM);
  }
+ const leD=leT();
  // Dead teammates: 180202454..202481 use the replicated death point (type-11 group 0) while its
  // countdown runs (1800FD200..FD231); otherwise 1802024B1..2024CC the dead unit (player +0x2C)
  // for 3 s after its death tick (unit +0x3A0), at 355414 + 0.05 z -- the corpse head marker as
@@ -2770,9 +4442,9 @@ window.slicePreview.state={weaponVisible:fpGun.root.visible,armor:actors.filter(
   for(const slot of new Set([...(navpointInputs?.keys()||[]),...deadBySlot.keys()])){
    const corpse=deadBySlot.get(slot)??null;
    // A live track other than the corpse's means the player has a unit again (live path above).
-   if(slot===focus.track.slot||tracks.some(t=>t.slot===slot&&(!t.end||!at(t.end,navpointKey))&&t.id!==corpse?.track.id))continue;
+   if(slot===viewer.track.slot||tracks.some(t=>t.slot===slot&&(!t.end||!at(t.end,navpointKey))&&t.id!==corpse?.track.id))continue;
    const track=corpse?.track??tracks.filter(t=>t.slot===slot).reduce((a,t)=>!a||at(a.start,t.start)?t:a,null);if(!track)continue;
-   const enemy=focus.track.team==null||track.team==null||focus.track.team<0||track.team<0||focus.track.team!==track.team;if(enemy)continue;
+   const enemy=viewer.track.team==null||track.team==null||viewer.track.team<0||track.team<0||viewer.track.team!==track.team;if(enemy)continue;
    const input=navpointInputs?navpointRules.navpointInputAt(navpointInputs,slot,navpointKey):{deathPoint:null};
    let point=null,anchorSource='replicated-death-point';
    if(input.deathPoint)point=v(...input.deathPoint.point);
@@ -2783,18 +4455,18 @@ window.slicePreview.state={weaponVisible:fpGun.root.visible,armor:actors.filter(
     else{const bounds=new T.Box3().setFromObject(corpse.capsule.root);point=bounds.getCenter(v());point.z=bounds.max.z;anchorSource='corpse-capsule-bounds';}
     point.z=Math.fround(Math.fround(point.z)+Math.fround(.05));
    }
-   labelEntries.push({playerId:track.playerId,slot,trackId:track.id,enemy:false,dead:true,...navpointScreen(point),anchorSource,edge:navpointEdge('p:'+track.playerId,point)});
+   labelEntries.push({playerId:track.playerId,slot,trackId:track.id,enemy:false,dead:true,...navpointScreen(point),anchorSource,edge:navpointEdge('p:'+track.playerId,point),world:point.toArray()});
   }
  }
  // KotH producer 1801A17B0: E+0x4 = 2 (sequence 1 chevron), E+0x8 = 8 (sequence 0 crown),
  // relation 1801A2324 over the occupancy mask G+E5D8, flags 0x40 inside / 0x41 outside the hill
  // (bit 0 = edge clamp; inside = viewed slot in the replicated occupancy mask, standing in for
  // 39959C), position hill +0x40/+0x44, z +0x48 + 0.5 x positive height (+0x10) for cylinder/box.
- const objectiveEntries=[],objectiveState=data.overlays?.objective?.state,hill=objectiveState?.hill;
+ le('dead',leD);const leO=leT();const objectiveEntries=[],objectiveState=data.overlays?.objectiveHud??data.overlays?.objective?.state,hill=objectiveState?.hill;
  if(hill&&!objectiveState.ended&&Array.isArray(hill.center)&&Array.isArray(hill.zRange)){
-  const inside=Number.isInteger(focus.track.slot)&&focus.track.slot>=0&&Number.isInteger(objectiveState.mask)&&!!(objectiveState.mask&(1<<focus.track.slot));
+  const inside=Number.isInteger(viewer.track.slot)&&viewer.track.slot>=0&&Number.isInteger(objectiveState.mask)&&!!(objectiveState.mask&(1<<viewer.track.slot));
   const point=v(hill.center[0],hill.center[1],hill.center[2]+(hill.shape==='cylinder'||hill.shape==='box'?(hill.zRange[1]-hill.center[2])*.5:0));
-  objectiveEntries.push({objective:true,datum:'koth:'+hill.hill,iconSprite:2,secondarySprite:8,relation:navpointRules.kothRelation((objectiveState.occupants||[]).map(p=>p.team),focus.track.team),flags:inside?0x40:0x41,...navpointScreen(point),edge:navpointEdge('koth:'+hill.hill,point),world:point.toArray()});
+  objectiveEntries.push({objective:true,datum:'koth:'+hill.hill,iconSprite:2,secondarySprite:8,relation:navpointRules.kothRelation((objectiveState.occupants||[]).map(p=>p.team),viewer.track.team),flags:inside?0x40:0x41,...navpointScreen(point),edge:navpointEdge('koth:'+hill.hill,point),world:point.toArray()});
  }
  // Oddball producer 18019FAC0: every uncarried ball (FEB4C entry +0xC == -1). Native position is
  // 3A2E5C = the item's bounding centre (object +0x1C); the recorded object origin stands in for it
@@ -2814,14 +4486,14 @@ window.slicePreview.state={weaponVisible:fpGun.root.visible,armor:actors.filter(
  if(objectiveProducers&&modeSample&&objectiveState&&!objectiveState.ended&&[1,7,8,9,10].includes(navpointEngine)){
   const pushResult=result=>{for(const r of result.unresolved)objectiveUnresolved.add(r);
    for(const e of result.entries){const point=v(...e.position);objectiveEntries.push({...e,...navpointScreen(point),edge:navpointEdge(e.datum,point),world:point.toArray()});}};
-  const viewerTeam=focus.track.team,viewerSlot=focus.track.slot,boundaries=modeSample.boundaries||[],markers=objectiveState.markers||[];
+  const viewerTeam=viewer.track.team,viewerSlot=viewer.track.slot,boundaries=modeSample.boundaries||[],markers=objectiveState.markers||[];
   const designatorOf=team=>navpointBoard?.designators?navpointModes.designatorIndex(navpointBoard.designators,team):null;
   const carrierActor=m=>actors.find(a=>a.track&&a.track.datum===(m.carrierDatum??m.datum))||null;
   const carriedBy=kind=>markers.filter(m=>m.kind===kind&&m.status==='carried').map(carrierActor);
   const teamCarries=kind=>team=>{const c=carriedBy(kind);return c.some(a=>!a)?null:c.some(a=>a.track.team===team);};
   // 0x19d80c..19d8b6: the viewer carries, or shares a top-level vehicle (0x346b4c) with a carrier.
-  const sideCarries=kind=>{const c=carriedBy(kind);if(c.some(a=>!a))return null;if(c.includes(focus))return true;
-   const seat=focus.sample?.vehicleSeat?.vehicleDatum;return seat!=null&&c.some(a=>a.track.team===viewerTeam&&a.sample?.vehicleSeat?.vehicleDatum===seat);};
+  const sideCarries=kind=>{const c=carriedBy(kind);if(c.some(a=>!a))return null;if(c.includes(viewer))return true;
+   const seat=viewer.sample?.vehicleSeat?.vehicleDatum;return seat!=null&&c.some(a=>a.track.team===viewerTeam&&a.sample?.vehicleSeat?.vehicleDatum===seat);};
   // Uncarried objective weapons with their replicated objective slot (weapon +0x182).
   const looseWeapons=kind=>markers.filter(m=>m.kind===kind&&m.status!=='carried').map(m=>{
    const slot=modeSample.objectiveWeaponSlots?.[m.datum];
@@ -2835,7 +4507,7 @@ window.slicePreview.state={weaponVisible:fpGun.root.visible,armor:actors.filter(
     boundaries,flags:looseWeapons('flag'),flagWeaponFlags:modeSample.ctf?.flagWeaponFlagsF844,modeBits:navpointModes.objectiveModeBitsF7E6(navpointReplay),gameStateE118:modeSample.gameStateE118}));
   }else if(navpointEngine===9){
    const a=modeSample.assault;
-   pushResult(objectiveProducers.assault({viewerTeam,viewerCarriesBomb:navpointCarrierOf('bomb',focus.track.datum),teamHasBombCarrier:teamCarries('bomb'),defensiveTeam:a?.teamF7D8??null,
+   pushResult(objectiveProducers.assault({viewerTeam,viewerCarriesBomb:navpointCarrierOf('bomb',viewer.track.datum),teamHasBombCarrier:teamCarries('bomb'),defensiveTeam:a?.teamF7D8??null,
     modeBits:navpointModes.objectiveModeBitsF7E6(navpointReplay),activeTeamMask:modeSample.activeTeamMaskG0C,teamsEnabled:!!navpointReplay?.gameVariant?.teamsEnabled,designatorOfTeam:designatorOf,
     boundaries,bombs:looseWeapons('bomb'),armedFlagsF81E:a?.slots?.map(s=>s.flagsF81E),secondsF80C:a?.slots?.map(s=>s.secondsF80C),fuseSeconds:navpointModes.wrapperInt16(navpointReplay,0x1c6),gameStateE118:modeSample.gameStateE118}));
   }else if(navpointEngine===8){
@@ -2851,18 +4523,25 @@ window.slicePreview.state={weaponVisible:fpGun.root.visible,armor:actors.filter(
    pushResult(objectiveProducers.infection({viewerZombie:typeof role?.zombie==='boolean'?role.zombie:null,boundaries}));
   }
  }
+ le('objective',leO);if(leAcc){const p=globalThis.__h3PostParts??(globalThis.__h3PostParts={});for(const k in leAcc){const e=p['label-entries:'+k]??(p['label-entries:'+k]=[0,0,0]);e[0]++;e[1]+=leAcc[k];if(leAcc[k]>e[2])e[2]=leAcc[k];leAcc[k]=0;}}
+ if(!tile)pd('label-entries');
  const labelTarget=globalThis.HaloPlayerNavpoints.selectNameTarget({origin:labelOrigin,forward:labelDirection,candidates:labelCandidates,
   rangeScale:labelRangeScale,
-  blocked(center,distance){raycaster.set(camera.position,v().fromArray(center).sub(camera.position).normalize());raycaster.far=Math.max(0,distance-.025);return raycaster.intersectObject(mapMesh).length>0;}});
- window.slicePreview.state.playerNavpoints={clock,order:data.order??Infinity,selectedPlayerId:focus.track.playerId,view:data.followCamera?'follow':'first',entries:labelEntries,objectiveEntries,waypointUnresolved:[...waypointUnresolved],objectiveUnresolved:[...objectiveUnresolved],
-  camera:{position:labelOrigin,forward:labelDirection},targetPlayerId:labelTarget?.id??null,
+  blocked(center,distance){raycaster.set(cam.position,v().fromArray(center).sub(cam.position).normalize());raycaster.far=Math.max(0,distance-.025);return raycaster.intersectObject(mapMesh).length>0;}});
+ return {clock,order:data.order??Infinity,selectedPlayerId:viewer.track.playerId,view:navView,entries:labelEntries,objectiveEntries,waypointUnresolved:[...waypointUnresolved],objectiveUnresolved:[...objectiveUnresolved],
+  camera:{position:labelOrigin,forward:labelDirection},viewerDead,targetPlayerId:viewerDead?null:labelTarget?.id??null,
   tickRate:Number.isFinite(data.rate?.value)&&data.rate.value>0?data.rate.value:null};
- }
+ };
+ window.slicePreview.state.playerNavpoints=null;
+ if(!data.orbitCamera)window.slicePreview.state.playerNavpoints=buildNavpointFrame(focus,camera,{view:data.followCamera?'follow':'first',viewerDead:data.mode==='death',yawSigns:navpointYawSigns});
+ tileNavpointBuilder=tileDraw?null:buildNavpointFrame;
+ pd('label-target');
  window.slicePreview.state.nameTargeting={...nameTargeting,ms:performance.now()-nameTargetStart};
  window.slicePreview.state.deathCamera=deathCameraState;
  window.slicePreview.state.playerModels=detailed;window.slicePreview.state.bodyWork=window.slicePreview.bodyWork;
  window.slicePreview.state.vehicleSeats=actors.filter(a=>a.track&&a.sample?.vehicleSeat).map(a=>({trackId:a.track.id,...a.sample.vehicleSeat,
   animation:a.seatAnimation??null,poseStatus:a.nativePoseStatus,representation:a.bodyFallback?'capsule':'rig'}));
+ pd('seats');
  // Explicitly opt-in, fixed-tick marker telemetry. Read evaluated actor bones
  // and the same authored bind hierarchy used by visible vehicle playback.
  const gripDebug=window.slicePreview.vehicleGripDiagnostic;
@@ -2894,11 +4573,14 @@ window.slicePreview.state={weaponVisible:fpGun.root.visible,armor:actors.filter(
    }
   }
  }
+ pd('grip');
  window.slicePreview.state.playerRepresentations=actors.filter(a=>a.track&&actorRoot(a).visible).map(a=>({trackId:a.track.id,lifetime:a.track.lifetime,dead:a.dead,kind:detailed&&!a.bodyFallback?'detailed':'capsule',position:[...a.sample.position],color:a.rig.armorColor,emblemStatus:a.rig.root.userData.emblemStatus}));
+ pd('representations');
  window.slicePreview.state.xrayBoxes=xrayPlayerBoxes(actors,focus,camera);
+ pd('xray');
  _t.drawEnd=performance.now();// v9: timing
   drawPhase?.mark('post-draw-state');
-  window.slicePreview.performance={drawMs:performance.now()-drawStart,targetMs,phaseTimings:{physicsMs:_t.physicsEnd-_t.physicsStart,poseMs:_t.poseEnd-_t.poseStart,drawMs:_t.drawEnd-_t.poseStart},...(drawPhase?{drawPhaseTimings:drawPhase.finish()}:{})};
+  window.slicePreview.performance={drawMs:performance.now()-drawStart,targetMs,phaseTimings:{physicsMs:_t.physicsEnd-_t.physicsStart,poseMs:_t.poseEnd-_t.poseStart,drawMs:_t.drawEnd-_t.poseStart},...(bodyPhases?{bodyPhases,tileReuse}:{}),...(drawPhase?{drawPhaseTimings:drawPhase.finish()}:{})};
  animationBeta.frameCount++;animationBeta.frameMs=performance.now()-drawStart;animationBeta.poseMs=betaPoseMs;animationBeta.deathWorkMs=betaCorpseMs;animationBeta.drawCalls=renderer.info.render.calls;
  if(animationBeta.frameCount<=5)animationBeta.coldFrameMaxMs=Math.max(animationBeta.coldFrameMaxMs,animationBeta.frameMs);
  else{betaFrameSamples.push(animationBeta.frameMs);if(betaFrameSamples.length>300)betaFrameSamples.shift();animationBeta.steadySamples=betaFrameSamples.length;}
@@ -2941,20 +4623,32 @@ window.slicePreview.state={weaponVisible:fpGun.root.visible,armor:actors.filter(
  // can composite it with the new map image.
  window.slicePreview.state.orbitOverlay=data.orbitCamera&&data.orbitOverlay?{...data.orbitOverlay,clock,order:data.order,camera:{...data.orbitCamera,center:[...data.orbitCamera.center]}}:null;
  window.slicePreview.state.dollyView=data.overlays?.dollyPath&&data.followCamera?.freecam?{clock,camera:renderedCamera(camera)}:null;
- if(embedded)window.parent.dispatchEvent(new window.parent.CustomEvent('halo-animated-presented',{detail:{requestId:data.frameTraceRequestId??null,frameTraceId:data.frameTraceId??null,clock}}));
- if(wasPending&&embedded)window.parent.dispatchEvent(new window.parent.Event('halo-animated-ready'));
+ if(tileDraw)return;
+ presentedSurface.presented=drawSequence;
+ presentedTick={clock,order:data.order??Infinity,epoch:data.pipeline?.epoch??null,scene:localWorld?.scene??null,detailed,strict:strictAnimation,inspection};
+ // Native 3D view: the presented camera, frame state and object draws go to the host after each presentation (test pin: the presentation lines stay adjacent).
+ if(window.HaloPrototype?.nativeView===true)nativeViewFrame(clock);
+ // The world side of this presentation is complete unless a corpse bake is still outstanding at this tick.
+ worldTick.present(data,worldTickContext(strictAnimation),{complete:awaitingBake.length===0});
+ if(embedded)(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).CustomEvent('halo-animated-presented',{detail:{requestId:data.frameTraceRequestId??null,frameTraceId:data.frameTraceId??null,clock}}));
+ if(wasPending&&embedded)(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).Event('halo-animated-ready'));
 }
 let renderWidth=0,renderHeight=0;
 function syncPreviewViewport(){
- if(window.parent?.HaloGraphicsRecovery?.pending||renderer.getContext?.()?.isContextLost?.()){
+ if((window.HaloHost||window.parent)?.HaloGraphicsRecovery?.pending||renderer.getContext?.()?.isContextLost?.()){
   if(data&&hasReplayFrame)window.slicePreview.pending={clock:embedded?data.clock:data.start+time*60,reason:'graphics-context'};
   return false;
  }
  // 3D render scale: the world canvas renders at stage size x min(devicePixelRatio,2) x scale and
  // the browser upscales it; HUD canvases keep full resolution. 1 = full resolution (default).
- const desiredRatio=Math.min(devicePixelRatio,2)*worldRenderScale();
+ // A multi-view tile can render at its cell width (drawTile options.width, device pixels): opt-in, HaloPrototype.
+ // multiViewTileScale=true. Measured 11-20: tile GPU time 3.8 -> 1.9 ms, but a tile's 16 ms is CPU, so off by default.
+ // work for every pass of the tile. The presentation restores the full size (restorePresentedView).
+ const stageClient=stageClientSize();
+ const tileScale=tileRenderWidth>0&&window.HaloPrototype?.multiViewTileScale===true?Math.min(1,Math.max(.25,tileRenderWidth/Math.max(1,stageClient.width*Math.min(devicePixelRatio,2)*worldRenderScale()))):1;
+ const desiredRatio=Math.min(devicePixelRatio,2)*worldRenderScale()*tileScale;
  if(Number.isFinite(desiredRatio)&&desiredRatio>0&&renderer.getPixelRatio()!==desiredRatio)renderer.setPixelRatio(desiredRatio);
-  const width=stage.clientWidth,height=stage.clientHeight,pixelRatio=renderer.getPixelRatio();
+  const width=stageClient.width,height=stageClient.height,pixelRatio=renderer.getPixelRatio();
  const bufferWidth=Math.floor(width*pixelRatio),bufferHeight=Math.floor(height*pixelRatio);
  // Direct preparation redraws can bypass resize() while the parent iframe is
  // display:none. Preserve its completed camera/framebuffer until a real view
@@ -2970,15 +4664,15 @@ function syncPreviewViewport(){
 }
 // HaloPrototype.renderScale overrides the host's stored '3D resolution' setting; clamped to [0.25, 1].
 function worldRenderScale(){
- let value=window.HaloPrototype?.renderScale??window.parent?.HaloPrototype?.renderScale;
- if(!Number.isFinite(value)){try{value=Number(window.parent?.localStorage?.getItem('mcc-render-scale'));}catch{value=NaN;}}
+ let value=window.HaloPrototype?.renderScale??(window.HaloHost||window.parent)?.HaloPrototype?.renderScale;
+ if(!Number.isFinite(value)){try{value=Number((window.HaloHost||window.parent)?.localStorage?.getItem('mcc-render-scale'));}catch{value=NaN;}}
  return Number.isFinite(value)&&value>0?Math.min(1,Math.max(.25,value)):1;
 }
 function resize(){if(syncPreviewViewport())draw();}window.addEventListener('resize',resize);
 function setView(value){view=value;document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===view));draw();}
 $('clip').onchange=()=>{setView('first');time=0;draw();};
 document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>setView(b.dataset.view));$('play').onclick=()=>{playing=!playing;$('play').textContent=playing?'Pause':'Play';};$('restart').onclick=()=>{time=0;draw();};$('seek').oninput=e=>{playing=false;$('play').textContent='Play';time=+e.target.value;draw();};
-renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domElement.setPointerCapture(e.pointerId);};renderer.domElement.onpointerup=()=>drag=null;renderer.domElement.onpointermove=e=>{if(!drag||view==='first')return;if(data.followCamera){window.parent.dispatchEvent(new window.parent.CustomEvent('halo-follow-camera-input',{detail:{dx:e.clientX-drag[0],dy:e.clientY-drag[1]}}));drag=[e.clientX,e.clientY];return;}azimuth-=(e.clientX-drag[0])*.006;elevation=Math.max(-.1,Math.min(1.4,elevation+(e.clientY-drag[1])*.006));drag=[e.clientX,e.clientY];draw();};renderer.domElement.addEventListener('wheel',e=>{e.preventDefault();if(data.followCamera){window.parent.dispatchEvent(new window.parent.CustomEvent('halo-follow-camera-input',{detail:{deltaY:e.deltaY}}));return;}distance=Math.max(.8,Math.min(5,distance*Math.exp(e.deltaY*.001)));draw();},{passive:false});
+renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domElement.setPointerCapture(e.pointerId);};renderer.domElement.onpointerup=()=>drag=null;renderer.domElement.onpointermove=e=>{if(!drag||view==='first')return;if(data.followCamera){(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).CustomEvent('halo-follow-camera-input',{detail:{dx:e.clientX-drag[0],dy:e.clientY-drag[1]}}));drag=[e.clientX,e.clientY];return;}azimuth-=(e.clientX-drag[0])*.006;elevation=Math.max(-.1,Math.min(1.4,elevation+(e.clientY-drag[1])*.006));drag=[e.clientX,e.clientY];draw();};renderer.domElement.addEventListener('wheel',e=>{e.preventDefault();if(data.followCamera){(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).CustomEvent('halo-follow-camera-input',{detail:{deltaY:e.deltaY}}));return;}distance=Math.max(.8,Math.min(5,distance*Math.exp(e.deltaY*.001)));draw();},{passive:false});
  const startupStartedAt=performance.now(),startupTimings=[];
  let startupStageStartedAt=startupStartedAt,startupStageName='initializing';
  const markStartupStage=(stage,details=null)=>{
@@ -2987,7 +4681,7 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
   startupStageName=stage;startupStageStartedAt=now;
   window.slicePreview.startupStage={stage,elapsedMs:now-startupStartedAt,stageTimings:startupTimings,details};
  };
- window.slicePreview={ready:false,startupStage:{stage:startupStageName,elapsedMs:0,stageTimings:startupTimings},get visualsLoading(){return localWorld?.status==='loading';},get visualsPreparation(){return localWorld?.preparationSnapshot?.(scene,camera)??null;},get canRetainFrame(){const s=this.presentedSurface;return !!s&&s.width===renderer.domElement.width&&s.height===renderer.domElement.height;},setTime(t){playing=false;time=Math.max(0,Math.min(10,t));$('play').textContent='Play';draw();},setView,state:null,
+ window.slicePreview={ready:false,startupStage:{stage:startupStageName,elapsedMs:0,stageTimings:startupTimings},get visualsLoading(){return localWorld?.status==='loading';},get visualsPreparation(){return localWorld?.preparationSnapshot?.(scene,camera)??null;},get canRetainFrame(){const s=this.presentedSurface;return !!s&&s.width===renderer.domElement.width&&s.height===renderer.domElement.height;},setTime(t){playing=false;time=Math.max(0,Math.min(10,t));$('play').textContent='Play';draw();},setView,tileDrawActive:()=>tileDraw,state:null,
   vehicleGripDiagnostic:{enabled:false,ticks:SHRINE_MONGOOSE_GRIP_TICKS,last:null,lastContext:null,records:[]}};
  window.slicePreview.animationBeta=animationBeta;
  function updateAnimationStats(){animationBeta.decodedClipMiB=animationReuseStats().uniqueBytes/1048576;}
@@ -3004,8 +4698,9 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
    await embedded.prepareCameraResources();
    window.slicePreview.cameraPreparation={state:'ready',durationMs:performance.now()-startedAt};
   }
-  const initialVisuals=window.parent.HaloAnimatedInput?.frame.visuals;
+  const initialVisuals=(window.HaloHost||window.parent).HaloAnimatedInput?.frame.visuals;
   markStartupStage('initial-visuals',{url:initialVisuals?.url??null,pending:!!initialVisuals?.pending});
+  if(window.HaloPrototype?.nativeView===true&&window.HaloPrototype?.nativeViewEarlyEnable!==false)nativeViewEnableScene((window.MCCDesktop??window.HaloHost?.MCCDesktop)?.native,{early:true});
   localWorld?.sync(initialVisuals);
   markStartupStage('hud');
   await hud.load();
@@ -3025,7 +4720,7 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
  if(sourceModelBases.schema!=='halo3-authored-model-basis/v1')throw Error('Invalid authored model bases');
  const deathCameraIndex=await load('native-death-camera.json'),deathCameraProfile=resolveDeathCameraSettings(deathCameraIndex,window.HALO_MAP.sourceMapHash);
  window.slicePreview.nativeDeathCameraStatus=deathCameraProfile;
- if(deathCameraProfile.supported)deathCamera=new DeathCamera(deathCameraProfile.settings,embedded?window.parent.HALO_REPLAY.rate.value:60);
+ if(deathCameraProfile.supported)deathCamera=new DeathCamera(deathCameraProfile.settings,embedded?(window.HaloHost||window.parent).HALO_REPLAY.rate.value:60);
  bipedCamera=resolveBipedCamera(await load('biped-camera.json'),window.HALO_MAP.sourceMapHash);
  playerGroundingIndex=await load('player-grounding.json');
  if(playerGroundingIndex.schema!=='halo3-player-grounding/v1')throw Error('Invalid player grounding profiles');
@@ -3047,14 +4742,14 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
   for(const [kind,file]of Object.entries({...registry.assets,...registry.projectileAssets})){
    const rig=model(await load(file));rig.root.userData.nativeMarkers=Object.fromEntries(rig.data.markers.map(m=>[m.name,rig.bones[m.instances[0].bone].localToWorld(new T.Vector3(...m.instances[0].position)).toArray()]));models[kind]=rig.root;
   }
-  replayOverlays.setGrenades(registry,models,window.parent.HALO_REPLAY?.map.sha256||window.HALO_MAP.sourceMapHash);
-  await replayOverlays.missilePodEffects.load(window.parent.HALO_REPLAY?.map.sha256||window.HALO_MAP.sourceMapHash);
-  await replayOverlays.projectileDetonations.load(window.parent.HALO_REPLAY?.map.sha256||window.HALO_MAP.sourceMapHash);
+  replayOverlays.setGrenades(registry,models,(window.HaloHost||window.parent).HALO_REPLAY?.map.sha256||window.HALO_MAP.sourceMapHash);
+  await replayOverlays.missilePodEffects.load((window.HaloHost||window.parent).HALO_REPLAY?.map.sha256||window.HALO_MAP.sourceMapHash);
+  await replayOverlays.projectileDetonations.load((window.HaloHost||window.parent).HALO_REPLAY?.map.sha256||window.HALO_MAP.sourceMapHash);
   // The extracted frag model is cloned into the scene only on its first throw.
   // Retain its source materials in the hidden preparation traversal instead.
   const grenadeWarmup=new T.Group();grenadeWarmup.visible=false;scene.add(grenadeWarmup);
   if(models.frag)grenadeWarmup.add(models.frag);
-  const particleIndex=await load('projectile-particles-index.json'),particleMapHash=window.parent.HALO_REPLAY?.map.sha256||window.HALO_MAP.sourceMapHash,particleProfile=particleIndex.maps[particleMapHash];
+  const particleIndex=await load('projectile-particles-index.json'),particleMapHash=(window.HaloHost||window.parent).HALO_REPLAY?.map.sha256||window.HALO_MAP.sourceMapHash,particleProfile=particleIndex.maps[particleMapHash];
   const effectAssets=particleProfile?await load(particleProfile.file):{effects:{},flights:{},warnings:[]},effectTextures={};
   if(particleProfile&&effectAssets.sourceMapHash!==particleMapHash)throw Error('Projectile particle source map mismatch');
   window.slicePreview.nativeParticleEffectStatus={supported:!!particleProfile,mapHash:particleMapHash,sourceMapHash:effectAssets.sourceMapHash||null,environmentResolved:false,surfaceEffectsResolved:false};
@@ -3065,10 +4760,10 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
   const effectEnvironmentIndex=await load('native-effect-environments.json'),effectEnvironment=effectEnvironmentIndex.maps[particleMapHash];
   replayOverlays.explosions.setEnvironmentProfile(effectEnvironment);replayOverlays.flights.setEnvironmentProfile(effectEnvironment);
   nativeImpactScene?.setEnvironmentProfile(effectEnvironment);
-  if(effectAssets.sourceMapHash)replayOverlays.explosions.setSurfaceSourceEvents(window.parent.HALO_REPLAY?.events||[],particleMapHash);
+  if(effectAssets.sourceMapHash)replayOverlays.explosions.setSurfaceSourceEvents((window.HaloHost||window.parent).HALO_REPLAY?.events||[],particleMapHash);
   window.slicePreview.nativeParticleEffectStatus.surfaceRoutesSupported=!!effectAssets.surfaces;
   window.slicePreview.nativeParticleEffectStatus.environmentResolved=!!(effectEnvironment?.complete&&effectEnvironment.allAir);
-  const shotIndex=await load('native-shot-effects-index.json'),shotMapHash=window.parent.HALO_REPLAY?.map.sha256||window.HALO_MAP.sourceMapHash,shotProfile=shotIndex.maps[shotMapHash];
+  const shotIndex=await load('native-shot-effects-index.json'),shotMapHash=(window.HaloHost||window.parent).HALO_REPLAY?.map.sha256||window.HALO_MAP.sourceMapHash,shotProfile=shotIndex.maps[shotMapHash];
   const shotAssets=shotProfile?await load(shotProfile.file):{weapons:{},projectiles:{},beams:{}},shotTextures={};
   const lightVolumeIndex=await load('projectile-light-volumes-index.json'),lightVolumeProfile=lightVolumeIndex.maps[shotMapHash];
   const lightVolumeAssets=lightVolumeProfile?await load(lightVolumeProfile.file):null,lightVolumeTextures={};
@@ -3081,21 +4776,31 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
   for(const tex of Object.values(shotTextures)){tex.wrapS=T.RepeatWrapping;tex.wrapT=T.ClampToEdgeWrapping;}
   replayOverlays.nativeShots.setAssets(shotAssets,shotTextures,replayOverlays.weaponTags,(origin,direction,maximum)=>{const ray=new T.Raycaster(origin,direction,0,maximum),hit=ray.intersectObject(mapMesh)[0];return hit?hit.distance:maximum;});
   replayOverlays.setShotFireInputs(shotFireInputs);replayOverlays.nativeShots.barrelDepth=presentedBarrelDepth;replayOverlays.nativeShots.recordedHitPoint=recordedShotHitPoint;
-  if(window.parent.HALO_REPLAY)replayOverlays.prepareShots(window.parent.HALO_REPLAY,shotAssets);
-  if(window.parent.HALO_REPLAY)replayOverlays.localProjectiles=new LocalProjectiles(window.parent.HALO_REPLAY,shotAssets,(track,clock,order)=>window.parent.HaloPlayback.sampleTrack(track,clock,{order,interpolate:true,interpolateAim:true,staleAfter:Infinity}),(a,b)=>{const origin=v(...a),delta=v(...b).sub(origin),length=delta.length();if(!length)return null;const hit=new T.Raycaster(origin,delta.divideScalar(length),0,length).intersectObject(mapMesh)[0];return hit?{position:hit.point.toArray(),normal:hit.face.normal.clone().transformDirection(hit.object.matrixWorld).toArray()}:null;},replayOverlays.lightVolumes.tags());
+  if((window.HaloHost||window.parent).HALO_REPLAY)replayOverlays.prepareShots((window.HaloHost||window.parent).HALO_REPLAY,shotAssets);
+  if((window.HaloHost||window.parent).HALO_REPLAY)replayOverlays.localProjectiles=new LocalProjectiles((window.HaloHost||window.parent).HALO_REPLAY,shotAssets,(track,clock,order)=>(window.HaloHost||window.parent).HaloPlayback.sampleTrack(track,clock,{order,interpolate:true,interpolateAim:true,staleAfter:Infinity}),(a,b)=>{const origin=v(...a),delta=v(...b).sub(origin),length=delta.length();if(!length)return null;const direction=delta.divideScalar(length);
+   // A machine stands in the map mesh at its baked pose, if at all: that surface is not where the machine is at the shot's tick
+   // (the posed test below answers for it), so a hit on it is passed through.
+   for(let pass=0,from=0;pass<6;pass++){const start=origin.clone().addScaledVector(direction,from);let hit;machineRaySkip=true;try{hit=new T.Raycaster(start,direction,0,length-from).intersectObject(mapMesh)[0];}finally{machineRaySkip=false;}if(!hit)return null;
+    const baked=nativeMachineCollision()?.bakedDistance(start.toArray(),b)??null;if(baked!==null&&Math.abs(baked-hit.distance)<.02){from+=hit.distance+.01;if(from>=length)return null;continue;}
+    return {position:hit.point.toArray(),normal:hit.face.normal.clone().transformDirection(hit.object.matrixWorld).toArray()};}
+   return null;},replayOverlays.lightVolumes.tags());
+  if(replayOverlays.localProjectiles)replayOverlays.localProjectiles.machines=(a,b,tick)=>nativeMachineCollision()?.segment(a,b,tick)??null;
   replayOverlays.localProjectiles?.setShotInputs(replayOverlays.shotInputs??[]);
+  // Rebuilt projectile bodies (spikes, plasma bolts) are created where the engine creates them: the
+  // same barrel-depth point the contrails start at, not the eye.
+  if(replayOverlays.localProjectiles)replayOverlays.localProjectiles.nativeStart=shot=>{const depth=presentedBarrelDepth(shot);return depth&&Number.isFinite(depth.depth)?contrailOrigin(shot.nativeRay,depth.depth,(o,d,m)=>replayOverlays.nativeShots.clipRay(v(...o),v(...d),m)).origin:null;};
   // The graphics/action producers must attest this exact map and native output
   // contract. Until available, existing unresolved counters remain explicit.
-  const birthLighting=window.parent.HaloNativeParticleLighting;
+  const birthLighting=(window.HaloHost||window.parent).HaloNativeParticleLighting;
   if(birthLighting?.sourceMapHash===shotMapHash&&birthLighting.nativeInitialColorValidated===true&&typeof birthLighting.sampleBirth==='function'){
    const provider=context=>birthLighting.sampleBirth({...context,mapHash:shotMapHash});
    replayOverlays.flights.setInitialColorProvider(provider);replayOverlays.explosions.setInitialColorProvider(provider);
   }
-  const beamState=window.parent.HaloNativeBeamState;
+  const beamState=(window.HaloHost||window.parent).HaloNativeBeamState;
   if(beamState?.sourceMapHash===shotMapHash&&beamState.nativeBeamStateValidated===true&&typeof beamState.sample==='function')replayOverlays.nativeShots.setBeamStateProvider(context=>beamState.sample({...context,mapHash:shotMapHash}));
   await bipedCollisionReady;
-  if(shotProfile&&window.parent.HALO_REPLAY){
-   const mapShots={shots:window.parent.HALO_REPLAY.shots||[],weapons:shotAssets.weapons,projectileAssets:bipedCollision?.projectiles??null};
+  if(shotProfile&&(window.HaloHost||window.parent).HALO_REPLAY){
+   const mapShots={shots:(window.HaloHost||window.parent).HALO_REPLAY.shots||[],weapons:shotAssets.weapons,projectileAssets:bipedCollision?.projectiles??null,machineSegment:(a,b,tick)=>nativeMachineCollision()?.segment(a,b,tick)??null};
    nativeImpactScene?.setMapShotSource(mapShots);
    // Surface impacts start at the native firing rays: the recorded shots (replay-overlays.js
    // recordedShots) and the recorder shots, except shots whose damage reached a unit (unitHit).
@@ -3117,6 +4822,10 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
   if(nativeCrouch.schema!=='native-crouch-locomotion/v1'||nativeCrouch.mapSha256!==nativeLocomotion.mapSha256||nativeCrouch.graphSha256!==nativeLocomotion.graphSha256)throw Error('Native crouch locomotion does not match the locomotion graph');
   // Dual-class body resources (native-dual-wield.js) decode against the same installed graph.
   const nativeDual=await load('native-dual-locomotion.json');
+  // Weapon IK points of the unit graphs (native-weapon-ik.js); absent from older asset archives.
+  weaponIkTable=await load('native-weapon-ik.json').then(t=>t?.schema==='native-weapon-ik/v1'&&t.mapSha256===nativeLocomotion.mapSha256?t:null).catch(()=>null);
+  // Living-hit flinch overlays (native-ping-flinch.js); absent from older asset archives.
+  const nativePing=await load('native-ping-overlays.json').catch(()=>null);
   if(nativeDual.schema!=='native-dual-locomotion/v1'||nativeDual.mapSha256!==nativeLocomotion.mapSha256||nativeDual.graphSha256!==nativeLocomotion.graphSha256)throw Error('Native dual locomotion does not match the locomotion graph');
   // Death clips decode against the same installed graph as locomotion.
   const deathBundle=await load('native-death-animations.json');
@@ -3127,9 +4836,13 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
   const directionalTable=await load('directional-damage.json');
   if(directionalTable.schema!=='halo3-directional-damage/v1')throw Error('Directional damage table required');
   directionalDamage={map:directionalTable.maps[window.HALO_MAP.sourceMapHash]??null,
-   table:Uint8Array.from(atob(directionalTable.transitionTable),c=>c.charCodeAt(0)),starts:null,startsKey:null,memory:new Map(),blobMemory:new Map(),last:null};
+   table:(r=>{const b=new Uint8Array(r.length);for(let i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b;})(atob(directionalTable.transitionTable)),starts:null,startsKey:null,memory:new Map(),blobMemory:new Map(),last:null,viewers:new Map()};
   // Periodic function table and random unit vectors used by camera shake (halo3.dll 18089DE70/18078CE10).
   damageResponse.tables=decodePlayerEffectTables(await load('player-effect-tables.json'));
+  damageResponse.firing=await load('native-firing-responses.json');
+  // Damage effects of body-clip effect events (hammer swing), merged by animation name (masterchief and dervish graphs carry the same combat:hammer:melee_lunge row).
+  {const t=await load('native-detonation-damage-effects.json').catch(()=>null);if(t?.schema==='halo3-detonation-damage-effects/v1')damageResponse.detonationDamage=t;}
+ {const t=await load('native-animation-damage-effects.json').catch(()=>null);if(t?.schema==='halo3-animation-damage-effects/v1'){const byAnimation=new Map();for(const rows of Object.values(t.graphs))for(const [name,list] of Object.entries(rows))if(!byAnimation.has(name))byAnimation.set(name,list);damageResponse.animationDamage={byAnimation,framesPerSecond:t.animationFramesPerSecond};}}
   deathAnimations={bundle:deathBundle,deathPingDamage,evaluator:new NativeBodyEvaluator(nativeLocomotion.graph,deathBundle.resources),
    defaults:{nodes:nativeLocomotion.graph.SkeletonNodes.map(n=>({name:n.Name,parent:n.ParentNodeIndex})),poses:nativeLocomotion.defaults.map(n=>({p:new T.Vector3(n.Translation.X,n.Translation.Y,n.Translation.Z),q:new T.Quaternion(n.Rotation.X,n.Rotation.Y,n.Rotation.Z,n.Rotation.W),s:n.Scale}))}};
   deathAnimations.physics=spartanPhysics;
@@ -3140,11 +4853,24 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
   deathAnimations.elite=deathAnimations.eliteStatus!=='ready'?null:{bundle:eliteDeath,deathPingDamage,physics:elitePhysics,evaluator:new NativeBodyEvaluator(eliteDeath.graph,eliteDeath.resources),
    defaults:{nodes:eliteDeath.graph.SkeletonNodes.map(n=>({name:n.Name,parent:n.ParentNodeIndex})),poses:eliteDeath.defaults.map(n=>({p:new T.Vector3(n.Translation.X,n.Translation.Y,n.Translation.Z),q:new T.Quaternion(n.Rotation.X,n.Rotation.Y,n.Rotation.Z,n.Rotation.W),s:n.Scale}))}};
   corpsePlans=null;corpsePlanReplay=null;
-  for(const profile of profiles){const [body,world,arms,firstPerson,animations]=await Promise.all(['body','world','arms','firstPerson','animations'].map(k=>load(profile.assets[k])));warmModelTextures(world);warmModelTextures(arms);warmModelTextures(firstPerson);weaponBundles.set(profile.id,{profile,body,world,arms,firstPerson,fp:null,fpGun:null,library:new OriginalAnimations(animations,profile).setNativeLocomotionBundle(nativeLocomotion).setNativeCrouchLocomotion(nativeCrouch).setNativeDualLocomotion(nativeDual)});}
+  const animationSources=new Map();
+  for(const profile of profiles){const [body,world,arms,firstPerson,animations]=await Promise.all(['body','world','arms','firstPerson','animations'].map(k=>load(profile.assets[k])));warmModelTextures(world);warmModelTextures(arms);warmModelTextures(firstPerson);weaponBundles.set(profile.id,{profile,body,world,arms,firstPerson,fp:null,fpGun:null,library:new OriginalAnimations(animations,profile).setNativeLocomotionBundle(nativeLocomotion).setNativeCrouchLocomotion(nativeCrouch).setNativeDualLocomotion(nativeDual).setNativePingOverlays(nativePing)});animationSources.set(profile.id,animations);}
   animationBeta.profileCount=weaponBundles.size;
   for(const bundle of weaponBundles.values())bundle.library.libraries=new Map([...weaponBundles].map(([id,b])=>[id,b.library]));
+  eliteWeaponBundles.clear();
+  if(embedded&&window.HaloPrototype?.eliteFirstPerson!==false&&(window.HaloHost||window.parent).HALO_REPLAY?.tracks?.some(t=>recordedAppearance(t)?.model===1))try{
+   const species=await loadSpeciesFirstPerson(load,profiles,'elite');
+   for(const [id,route] of species?.profiles??[]){
+    const base=weaponBundles.get(id),firstPerson=route.firstPerson?await load(route.firstPerson):base.firstPerson;
+    eliteWeaponBundles.set(id,{profile:base.profile,species:'elite',body:base.body,world:base.world,arms:species.hands,firstPerson,fp:null,fpGun:null,
+     library:new OriginalAnimations(speciesAnimationData(animationSources.get(id),route.clips),base.profile).setNativeLocomotionBundle(nativeLocomotion).setNativeCrouchLocomotion(nativeCrouch).setNativeDualLocomotion(nativeDual).setNativePingOverlays(nativePing)});
+   }
+   for(const bundle of eliteWeaponBundles.values())bundle.library.libraries=new Map([...weaponBundles].map(([id,b])=>[id,(eliteWeaponBundles.get(id)??b).library]));
+   window.slicePreview.eliteFirstPerson={status:species?'ready':'archive-has-no-species-index',profiles:eliteWeaponBundles.size};
+  }catch(error){eliteWeaponBundles.clear();console.error('Elite first-person assets failed',error);window.slicePreview.eliteFirstPerson={status:'failed',reason:String(error?.message??error)};}
+  animationSources.clear();
   markStartupStage('native-capture-seats');
-  const slice=embedded?window.parent.HaloAnimatedInput.frame:await fetch('slice.json').then(r=>r.json());data=slice;activateWeapon(data.weaponProfile);
+  const slice=embedded?(window.HaloHost||window.parent).HaloAnimatedInput.frame:await fetch('slice.json').then(r=>r.json());data=slice;activateWeapon(data.weaponProfile);
    const armorIndex=await load('armor-customization-index.json'),armorFile=armorIndex.maps?.[mapData.sourceMapHash];
    armorCustomization=armorFile?await load(armorFile):null;
    if(armorCustomization&&armorCustomization.sourceMapHash!==mapData.sourceMapHash)throw Error('Armor customization map mismatch');
@@ -3158,7 +4884,7 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
    }
    // MCC host emblems by XUID for the shoulder decals and the scoreboard's GUI emblems (slot 72).
    {
-    const replay=window.parent.HALO_REPLAY,identifiers=[...(replay?.players??[]).map(p=>p.identifier),...(replay?.roster??[]).map(p=>p.identifier),...(replay?.tracks??data.tracks??[]).map(t=>t.playerId)];
+    const replay=(window.HaloHost||window.parent).HALO_REPLAY,identifiers=[...(replay?.players??[]).map(p=>p.identifier),...(replay?.roster??[]).map(p=>p.identifier),...(replay?.tracks??data.tracks??[]).map(t=>t.playerId)];
     const loaded=await loadMccEmblems(identifiers);mccEmblems=loaded.entries;nativeScoreboard.setMccEmblems(mccEmblems);
     window.slicePreview.mccEmblemStatus={status:loaded.status,players:[...mccEmblems].map(([id,e])=>({id,status:e.status,reason:e.reason??null,report:e.report??null,record:e.record??null}))};
    }
@@ -3189,7 +4915,7 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
   markStartupStage('actor-models',{actors:embedded?16:data.tracks.length,weaponProfiles:weaponBundles.size});
   const campaignChiefIndex=await load('chief-campaign-model-index.json');
   const campaignChiefEntry=campaignChiefIndex.maps?.[mapData.sourceMapHash];
-  for(const bundle of weaponBundles.values())bundle.library.setNativeRouteAvailability(campaignChiefEntry?.animationRoutes??null);
+  for(const bundle of firstPersonBundles())bundle.library.setNativeRouteAvailability(campaignChiefEntry?.animationRoutes??null);
   const bodyBase=campaignChiefEntry
    ?resolveCampaignChiefMapSource(mapData.sourceMapHash,campaignChiefEntry,await load(campaignChiefEntry.body)).body
    :weaponBundles.values().next().value.body;
@@ -3251,32 +4977,32 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
   // Every recorded unit lifetime that exists at once needs a rig: living
   // players plus corpses until their recorded deletion (up to 28 in the
   // reference films, e.g. Construct 93aa65da at clock 8183).
-  const replayForPool=window.parent.HALO_REPLAY,bodyPool=Math.max(16,replayForPool&&HaloPlayback.maxConcurrentBodies?HaloPlayback.maxConcurrentBodies(replayForPool):0);
+  const replayForPool=(window.HaloHost||window.parent).HALO_REPLAY,bodyPool=Math.max(16,replayForPool&&HaloPlayback.maxConcurrentBodies?HaloPlayback.maxConcurrentBodies(replayForPool):0);
   const actorTracks=embedded?Array.from({length:bodyPool},(_,i)=>data.tracks[i]||data.tracks[0]):data.tracks;
   animationBeta.baselineWorldRigs=actorTracks.length*weaponBundles.size;
   for(const track of actorTracks){const kind=selectActorBodyKind(track,data.clock??data.start,data.order??Infinity),rig=createActorBodyRig(kind),guns=new Map();const lab=label(track.name,track.id===data.focusTrack?'#a4e2d4':'#e5edf5');scene.add(lab);const flash=new T.Mesh(new T.IcosahedronGeometry(1,0),new T.MeshBasicMaterial({color:0xffed9a}));scene.add(flash);const actor={rig,rigVariant:kind,rigVariants:new Map([[kind,{rig,shield:null,camo:null}]]),gun:null,guns,track,label:lab,flash};actor.gun=ensureActorGun(actor,data.actorWeapons?.[track.id]?.id??data.weaponProfile?.id);actors.push(actor);}
   markStartupStage('model-textures',{textures:textures.size});
   await Promise.all(texturePromises);
-  for(const bundle of weaponBundles.values())attachFirstPersonShield(bundle);
+  for(const bundle of firstPersonBundles())attachFirstPersonShield(bundle);
   markStartupStage('actor-effects-bounds');
  for(const actor of actors){const profile=actorShieldProfiles[actor.rigVariant];if(profile){actor.shield=attachNativeShield(actor.rig,nativeShieldMaterial(profile.settings,...profile.noise));actor.rig.armorShield=actor.shield;actor.rigVariants.get(actor.rigVariant).shield=actor.shield;}}
  for(const actor of actors){actor.capsule=createPlayerCapsule();scene.add(actor.capsule.root);const profile=actorShieldProfiles[actor.rigVariant];if(profile)actor.capsuleShield=attachNativeShield(actor.capsule,nativeShieldMaterial(profile.settings,...profile.noise));if(camoPass){actor.camo=camoPass.attach(actor.rig);actor.rig.armorCamo=actor.camo;actor.rigVariants.get(actor.rigVariant).camo=actor.camo;actor.capsuleCamo=camoPass.attach(actor.capsule);}}
  betaCamoReady=true;
- if(camoPass)for(const bundle of weaponBundles.values()){if(bundle.fp){bundle.camoArms=camoPass.attach(bundle.fp);bundle.camoWeapon=camoPass.attach(bundle.fpGun);}attachFirstPersonLeftCamo(bundle);}
+ if(camoPass)for(const bundle of firstPersonBundles()){if(bundle.fp){bundle.camoArms=camoPass.attach(bundle.fp);bundle.camoWeapon=camoPass.attach(bundle.fpGun);}attachFirstPersonLeftCamo(bundle);}
  // Bounds affect source-mesh submission only; roots still drive every update.
  for(const actor of actors){prepareActorBounds(actor.rig.root);prepareActorBounds(actor.capsule.root);preparePlayerNameBounds(actor.capsule.root.children.filter(mesh=>mesh.isSkinnedMesh));}
- for(const bundle of weaponBundles.values())if(bundle.fp){prepareActorBounds(bundle.fp.root);prepareActorBounds(bundle.fpGun.root);}
- if(embedded&&window.parent.HALO_REPLAY&&window.HaloPrototype?.prewarmRecordedFirstPerson!==false){
+ for(const bundle of firstPersonBundles())if(bundle.fp){prepareActorBounds(bundle.fp.root);prepareActorBounds(bundle.fpGun.root);}
+ if(embedded&&(window.HaloHost||window.parent).HALO_REPLAY&&window.HaloPrototype?.prewarmRecordedFirstPerson!==false){
   markStartupStage('first-person-source-variants');
-  window.slicePreview.firstPersonPrewarm=await prewarmRecordedFirstPerson(window.parent.HALO_REPLAY,embedded.profileTags);
+  window.slicePreview.firstPersonPrewarm=await prewarmRecordedFirstPerson((window.HaloHost||window.parent).HALO_REPLAY,embedded.profileTags);
  }
- if(embedded&&window.parent.HALO_REPLAY&&window.HaloPrototype?.prewarmRecordedEnvironment!==false){
+ if(embedded&&(window.HaloHost||window.parent).HALO_REPLAY&&window.HaloPrototype?.prewarmRecordedEnvironment!==false){
   markStartupStage('environment-source-variants');
-  window.slicePreview.environmentPrewarm=await prewarmRecordedEnvironment(window.parent.HALO_REPLAY,replayOverlays?.environment);
+  window.slicePreview.environmentPrewarm=await prewarmRecordedEnvironment((window.HaloHost||window.parent).HALO_REPLAY,replayOverlays?.environment);
  }
- if(embedded&&window.parent.HALO_REPLAY&&window.HaloPrototype?.prewarmRecordedWeapons!==false){
+ if(embedded&&(window.HaloHost||window.parent).HALO_REPLAY&&window.HaloPrototype?.prewarmRecordedWeapons!==false){
   markStartupStage('ground-weapon-source-variants');
-  const replay=window.parent.HALO_REPLAY,startedAt=performance.now();
+  const replay=(window.HaloHost||window.parent).HALO_REPLAY,startedAt=performance.now();
   await replayOverlays?.groundWeapons.prepareRecordedSources(replay.map.sha256,replay.groundWeapons?.objects||[]);
   window.slicePreview.groundWeaponPrewarm={sources:replayOverlays?.groundWeapons.templates.size??0,retainedInstances:replayOverlays?.groundWeapons.inactiveInstances.length??0,durationMs:performance.now()-startedAt};
  }
@@ -3289,7 +5015,7 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
  $('name').textContent=data.tracks.find(t=>t.id===data.focusTrack).name;$('source').textContent=`Film clock ${data.start}\u2013${data.end} \u00b7 ${(data.start/60).toFixed(1)}\u2013${(data.end/60).toFixed(1)} s \u00b7 60 Hz`;
  $('loading').remove();if(embedded){playing=false;view=data.orbitCamera?'orbit':data.followCamera?'follow':data.mode==='death'?'third':'first';time=data.clock/60;assignReplayActors(data.tracks);}
   const initialView=new URLSearchParams(location.search).get('view');if(['third','first','orbit'].includes(initialView))setView(initialView);resize();markStartupStage('initial-scene-compile');await compilePreparedScene(!!embedded);markStartupStage('complete');window.slicePreview.ready=true;
- window.slicePreview.setReplayFrame=frame=>{if(!embedded)throw Error('Not an embedded renderer');hasReplayFrame=true;data=frame;if(frame.preparationRequired&&frame.playerModels!==false&&frame.nativePoseIdentity&&!physicsBake&&!physicsBackendPending)queueMicrotask(()=>ensurePhysicsBackend(window.parent.HALO_REPLAY).catch(()=>{}));
+ window.slicePreview.setReplayFrame=frame=>{if(!embedded)throw Error('Not an embedded renderer');hasReplayFrame=true;data=frame;if(frame.preparationRequired&&frame.playerModels!==false&&frame.nativePoseIdentity&&!physicsBake&&!physicsBackendPending)queueMicrotask(()=>ensurePhysicsBackend((window.HaloHost||window.parent).HALO_REPLAY).catch(()=>{}));
   const frameMapHash=frame.nativePoseIdentity?.mapSha256??mapData.sourceMapHash;
   if(frameMapHash!==mapData.sourceMapHash)window.slicePreview.vehicleSeatResourceStatus={status:'failed',mapSha256:frameMapHash,
    reason:'Frame map does not match loaded seat/map scene; reload required'};
@@ -3298,14 +5024,73 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
     {status:'ready',mapSha256:frameMapHash,reason:null}:
     {status:'pending',mapSha256:frameMapHash,reason:'Map seat profile has not been extracted'};
   syncNativeCapturedPoses(frame.nativePoseIdentity);time=frame.clock/60;view=frame.orbitCamera?'orbit':frame.followCamera?'follow':frame.mode==='death'?'third':'first';playing=false;assignReplayActors(frame.tracks);resize();};
+ // Multi-view tile (multi-view.js): another player's first-person view of the tick already presented,
+ // drawn into the same canvas for the parent to copy. It uses the presented view's exposure state
+ // (exposureHold) and publishes no presentation event. The presented frame's data, clock and view
+ // are restored; the caller submits its own frame straight afterwards, which redraws the canvas.
+ window.slicePreview.worldTick=()=>worldTick.snapshot();window.slicePreview.objectLighting=()=>localWorld?.authoredPlayback?.objects?.status??null;
+ window.slicePreview.drawTile=(frame,options=null)=>{
+  if(!embedded||!hasReplayFrame||!data||window.slicePreview.pending||!localWorld?.scene||!localWorld.authoredPlayback?.view)return false;
+  const saved={data,time,view,nativeViewOnly};tileDraw=true;
+  // Reuse the presented tick's posed world when this tile is another view of exactly that tick.
+  // draw() asks worldTick whether this tile is another view of the presented tick (tileReuse is set there).
+  tileReuse=false;
+  // Tiles are drawn after the presented view (animated-beta.js), so the presented view's published
+  // state (slicePreview data properties, the stage class) is restored once the tile is drawn.
+  const published=Object.getOwnPropertyDescriptors(window.slicePreview),started=performance.now();let reused=false;
+  // Native-only: the host draws every view and the canvas holds no picture to put back (no restorePresentedView follows the
+  // host's arms/HUD capture turns), so the full-stage copyTexImage2D per tile turn is skipped.
+  if(!nativeOnlyMode())snapshotPresentedSurface();hud.sideLayers=false;hud.omitShield=nativeTileShieldLive();tileRenderWidth=Number(options?.width)>0?Math.round(options.width):0;tileFpCapture=options?.fpCapture===true;tileHudOnly=options?.hudOnly===true;
+  try{data=frame;time=frame.clock/60;view=frame.mode==='death'?'third':'first';assignReplayActors(frame.tracks);if(!syncPreviewViewport())return false;draw();reused=tileReuse;return !window.slicePreview.pending;}
+  catch(error){published.tileError={value:error.message,writable:true,enumerable:true,configurable:true};return false;}
+  finally{tileDraw=false;nativeViewOnly=saved.nativeViewOnly;tileFpCapture=false;tileHudOnly=false;tileReuse=false;tileRenderWidth=0;hud.sideLayers=true;hud.omitShield=false;data=saved.data;time=saved.time;view=saved.view;
+   for(const key of Object.keys(window.slicePreview))if(!(key in published))delete window.slicePreview[key];
+   for(const [key,descriptor]of Object.entries(published))if('value'in descriptor)window.slicePreview[key]=descriptor.value;
+   stage.classList.toggle('first-person',saved.view==='first');
+   const tiles=window.slicePreview.tiles,ms=performance.now()-started;
+   window.slicePreview.tiles=tiles&&tiles.clock===frame.clock?{clock:frame.clock,count:tiles.count+1,drawMs:tiles.drawMs+ms,reused:tiles.reused+(reused?1:0)}:{clock:frame.clock,count:1,drawMs:ms,reused:reused?1:0};
+   // Per-tile draw records with the phase timings (HaloPrototype.drawPhaseTimings), for the multi-view profile.
+   if(tileDrawPhases){tileDrawRecords.push({clock:frame.clock,ms,reused,phases:tileDrawPhases});if(tileDrawRecords.length>64)tileDrawRecords.shift();tileDrawPhases=null;}
+   window.slicePreview.tileDraws=tileDrawRecords;
+   window.slicePreview.pending=null;}
+ };
+ // After the caller copied the tile's picture (surfaceLayers): the presented view back on the canvas.
+ const restoreStats={count:0,ms:0};
+ // Back to the presentation's size first (a tile may have rendered at its cell size), then the saved picture.
+ window.slicePreview.restorePresentedView=()=>{const t=performance.now();tileRenderWidth=0;syncPreviewViewport();restorePresentedSurface();restoreStats.count++;restoreStats.ms+=performance.now()-t;};
+ window.slicePreview.restoreStats=restoreStats;
+ // The canvases that make up the picture just drawn, bottom first.
+ window.slicePreview.surfaceLayers=()=>[renderer.domElement,...(hud.canvas&&!hud.canvas.hidden&&hud.canvas.width>0&&hud.canvas.height>0?[hud.canvas]:[])];
  window.slicePreview.preparePhysics=preparePhysics;
+ // Stage 2 step 2: the support world the worker's poses must match (frame-boot.js ships the placed-object triangles).
+ // The support the worker needs (frame-boot.js publishSupport): the placed-object model set, exported once per
+ // model kind (actor-pose-host.js exportEnvironmentModels); the worker places the instances itself each tick.
+ window.slicePreview.environmentSupport=()=>{const hook=mapMesh.userData.environmentTriangles;return {hasTriangles:typeof hook==='function',signature:typeof hook==='function'?environmentModelsSignature(replayOverlays?.environment?.models):'none'};};
+ window.slicePreview.exportEnvironmentSupport=()=>exportEnvironmentModels(replayOverlays?.environment?.models);
+ // Device machines as player support (actor-pose.js nativeMotionEntry): the sim worker rebuilds the rows from this export.
+ window.slicePreview.machineSupportKey=()=>machineSupportKey();
+ window.slicePreview.exportMachineSupport=()=>{if(!machineSupportRows())return null;const rows=exportMachineCollision(machineScene);rows.physics=machineCollision.exportPhysics();return rows;};
+ window.slicePreview.poseWorker=workerPoseStats;
+ window.slicePreview.weaponIk=()=>({...weaponIkStats,loaded:!!weaponIkTable,actors:actors.filter(a=>a.track&&a.weaponIk).map(a=>({trackId:a.track.id,...a.weaponIk}))});
+ // Native player motion in the worker (frame-boot.js schedule/onmessage): the watched lives and the shipped rows.
+ window.slicePreview.nativeMotionTracks=()=>actorPose.nativeMotionTracks();
+ window.slicePreview.nativeMotionPoseOffsets=(trackId,from,to)=>actorPose.nativeMotionPoseOffsets(trackId,from,to);
+ window.slicePreview.acceptNativeMotion=shipment=>actorPose.acceptNativeMotion(shipment);
+ window.slicePreview.nativeMotionStats=actorPose.motionStats;
+ // Diagnostic: a life's simulated rows for ticks [from, to] (this realm's own simulation, filled to `to`), to hold against MCC's unit.
+ // Diagnostic: the player support world's triangles around a point: {map, objects} counts and the objects' bounds.
+ window.slicePreview.firstPersonNode=i=>{camera.updateMatrixWorld();const inv=camera.matrixWorld.clone().invert();for(const b of firstPersonBundles()){if(!b.fp?.root.visible)continue;const o=b.fp.bones[i];if(!o)return null;const v=new T.Vector3().setFromMatrixPosition(o.matrixWorld).applyMatrix4(inv);return {name:o.name,profile:b.profile?.id,p:[-v.z,-v.x,v.y]};}return null;};
+ window.slicePreview.supportTriangles=(center,radius)=>{const c=actorPose.livingCollision(),box=new T.Box3().setFromCenterAndSize(new T.Vector3(...center),new T.Vector3(2*radius,2*radius,2*radius));let all=0,objects=0;const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];c.tree.queryTriangles(box,()=>{all++;});const hook=c.mesh.userData.environmentTriangles;hook?.(box,(p,q,r)=>{objects++;for(const x of [p,q,r]){const v=[x.x,x.y,x.z];for(let i=0;i<3;i++){lo[i]=Math.min(lo[i],v[i]);hi[i]=Math.max(hi[i],v[i]);}}});return {hook:typeof hook==='function',map:all-objects,objects,lo,hi};};
+ window.slicePreview.nativeMotionRows=(trackId,from,to)=>{const track=(window.HaloHost||window.parent).HALO_REPLAY?.tracks?.find(t=>t.id===trackId);if(!track)return null;const entry=actorPose.nativeMotionEntry(track);if(entry.error)return {error:entry.error};const m=entry.motion,last=Math.min(to,entry.last);if(m.hosted||m.live!=null)return {error:'not readable now'};m.fill(last);const rows=[];for(let t=Math.max(from,m.begin);t<=last;t++){const s=m.stateAt(t);if(s)rows.push([t,...s.position,...s.velocity,s.airborne?1:0]);}return {rows,lunges:m.melee?.list??null};};
+ // Multi-view diagnostics (11-25 "other players' UIs blink", "jumping causes issues"): per tile HUD send and per tile camera source.
+ window.slicePreview.nativeTileHudLog=nativeTileHudLog;window.slicePreview.nativeTileHudState=nativeTileHudState;window.slicePreview.nativeTileMotionLog=nativeTileMotionLog;window.slicePreview.nativeTileArmsSkipLog=nativeTileArmsSkipLog;window.slicePreview.nativeTileArmsSentLog=nativeTileArmsSentLog;
  window.slicePreview.physicsPreparationIdentity=()=>physicsBakeIdentity;
  window.slicePreview.cancelPreparation=cancelPreparation;
  window.slicePreview.missingPreparedDeaths=missingPreparedDeaths;
  window.addEventListener('pagehide',()=>physicsBake?.dispose(),{once:true});
- if(embedded)window.parent.dispatchEvent(new window.parent.Event('halo-animated-ready'));
+ if(embedded)(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).Event('halo-animated-ready'));
  let last=performance.now();function frame(now){const dt=Math.min(.08,(now-last)/1000);last=now;if(playing)time=(time+dt*+$('speed').value)%10;draw();requestAnimationFrame(frame);}if(!embedded)requestAnimationFrame(frame);
-}catch(e){resolveMapShotSource();window.slicePreview.error=e.message;if($('loading'))$('loading').textContent='Preview could not load: '+e.message;$('error').textContent=e.stack;console.error(e);if(embedded)window.parent.dispatchEvent(new window.parent.Event('halo-animated-ready'));}
+}catch(e){resolveMapShotSource();window.slicePreview.error=e.message;if($('loading'))$('loading').textContent='Preview could not load: '+e.message;$('error').textContent=e.stack;console.error(e);if(embedded)(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).Event('halo-animated-ready'));}
 
 
 

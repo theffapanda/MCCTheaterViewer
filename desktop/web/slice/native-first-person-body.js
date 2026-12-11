@@ -24,25 +24,20 @@ import * as T from './three.module.js';
 //  customization flag (180A6723D, 28ADDC) the player's customization pairs (384C1C: mulg
 //  region order, every variant of each selection) select, per region, the permutation named
 //  by the first pair naming that region (295610). An unnamed permutation keeps permutation 0.
-export const NATIVE_FIRST_PERSON_BODY_YAW_RADIANS = -0.3490658700466156;
-export const NATIVE_FIRST_PERSON_BODY_MAX_NODES = 64;
+const NATIVE_FIRST_PERSON_BODY_YAW_RADIANS = -0.3490658700466156;
+const NATIVE_FIRST_PERSON_BODY_MAX_NODES = 64;
 const NORMALIZE_EPSILON = 0.0001; // 18084692C
-const REPRESENTATION_BY_SPECIES = Object.freeze({ 0: 2, 1: 3 });
 const SPECIES_NAMES = Object.freeze({ 0: 'spartan', 1: 'elite' });
-
-export function firstPersonBodyRepresentation(species) {
- return REPRESENTATION_BY_SPECIES[species] ?? null;
-}
 
 // 384C1C pairs from resolved customization regions (armor.js resolveRecordedAppearance):
 // mulg region order, each valid selection's variants in order.
-export function customizationPairs(regions) {
+function customizationPairs(regions) {
  if (!Array.isArray(regions)) return null;
  return regions.flatMap(region => region?.selection?.variants ?? []).map(v => [v.region, v.permutation]);
 }
 
 // 180295680 + 295610 on a halo3-armor-meshes/v1 export of the body render model.
-export function firstPersonBodyPermutations(source, pairs) {
+function firstPersonBodyPermutations(source, pairs) {
  const regions = source.regions.map(region => {
   let permutation = region.permutations[0] ?? null, rule = 'permutation-0';
   const pair = pairs?.find(([name]) => name === region.name);
@@ -58,7 +53,7 @@ export function firstPersonBodyPermutations(source, pairs) {
 }
 
 // 1802C113A..1169. cameraValue is only read when the cosine field is non-zero.
-export function firstPersonBodyGate({ bodyNodes, bodyChecksum, unitNodes, unitChecksum, dontDrawOverCameraCosine } = {}, cameraValue = null) {
+function firstPersonBodyGate({ bodyNodes, bodyChecksum, unitNodes, unitChecksum, dontDrawOverCameraCosine } = {}, cameraValue = null) {
  if (![bodyNodes, bodyChecksum, unitNodes, unitChecksum, dontDrawOverCameraCosine].every(Number.isFinite)) return { included: null, reason: 'body-gate-inputs-missing' };
  if (bodyNodes !== unitNodes || bodyChecksum !== unitChecksum) return { included: false, reason: 'render-model-node-mismatch' };
  if (dontDrawOverCameraCosine === 0) return { included: true, reason: 'cosine-gate-disabled' };
@@ -86,7 +81,7 @@ export function firstPersonBodyRebase(pelvisWorld, cameraForward, target = new T
 
 // Halo motor program from the viewer's playback airborne inference (playback-airborne.js);
 // the film does not carry the motor program, so this is the presented approximation.
-export function firstPersonBodyMotorRebases(airborne) {
+function firstPersonBodyMotorRebases(airborne) {
  return airborne ? { rebase: true, motorProgram: 'airborne', source: 'playback-derived-airborne' } : { rebase: false, motorProgram: 'ground', source: 'playback-derived-airborne' };
 }
 
@@ -132,12 +127,15 @@ export class NativeFirstPersonBody {
  //  cameraForward (THREE.Vector3), visible}. Returns {root, rig, body (partition input)}.
  update(input) {
   const result = { root: null, rig: null, body: null };
-  for (const entry of this.rigs.values()) entry.rig.root.visible = false;
+  // A rig not drawn this update stays in the scene hidden; its camo shell (attached by the caller) goes off with it.
+  for (const entry of this.rigs.values()) { if (entry.rig.root.visible) entry.rig.armorCamo?.update?.(null, null); entry.rig.root.visible = false; }
   if (!this.enabled) { this.state = { status: 'disabled' }; return result; }
   try { return this.updateUnsafe(input, result); }
   catch (error) { this.state = { status: 'failed', reason: String(error?.message ?? error) }; return { root: null, rig: null, body: null }; }
  }
- updateUnsafe({ scene, mapHash, rig, species, regions, airborne, cameraForward, visible }, result) {
+ // offset: world translation from the position the unit rig was posed at to the position the camera stands on
+ // (setFirstPersonBodyOffset in preview.js). halo3.dll takes the camera and the body's nodes from one unit position.
+ updateUnsafe({ scene, mapHash, rig, species, regions, airborne, cameraForward, visible, offset = null }, result) {
   const speciesName = SPECIES_NAMES[species];
   if (!speciesName) { this.state = { status: 'species-unresolved' }; return result; }
   if (!this.index) { this.requestIndex(); this.state = { status: this.indexError ? 'index-failed' : 'index-loading', reason: this.indexError ?? null }; return result; }
@@ -165,17 +163,20 @@ export class NativeFirstPersonBody {
   for (let i = 0; i < entry.proxies.length; i++) {
    const proxy = entry.proxies[i], node = rig.bones[i].matrixWorld;
    if (motor.rebase) proxy.matrixWorld.multiplyMatrices(this.rebase, node); else proxy.matrixWorld.copy(node);
+   if (offset) { const e = proxy.matrixWorld.elements; e[12] += offset[0]; e[13] += offset[1]; e[14] += offset[2]; }
   }
   entry.rig.root.visible = true;
   result.root = entry.rig.root; result.rig = entry.rig; result.body.root = entry.rig.root;
   this.state = { status: 'drawn', species: speciesName, tag: data.tag, gate, motor, selection: selection.regions, meshes: selection.meshIds.length };
   return result;
  }
+ // Rigs are kept per species, route file and permutation selection: a multi-view tile follows another player on
+ // every draw, and rebuilding the body rig for each player's armor cost more than the tile's own first-person pass.
+ // Every rig not drawn this update is hidden with its camo shell off (update()).
  rigFor(speciesName, route, data, selection) {
-  let entry = this.rigs.get(speciesName);
-  if (entry?.key === selection.key && entry.file === route.file) return entry;
-  // A replaced rig's camo shell (attached by the caller) must not stay active off-scene.
-  if (entry) { entry.rig.armorCamo?.update?.(null, null); entry.rig.root.removeFromParent(); this.rigs.delete(speciesName); }
+  const cacheKey = speciesName + '|' + route.file + '|' + selection.key;
+  const cached = this.rigs.get(cacheKey);
+  if (cached) return cached;
   if (!selection.meshIds.length) return null;
   const meshes = selection.meshIds.map(id => data.meshes[id]);
   if (meshes.some(mesh => !mesh)) throw Error('Selected first-person body mesh is missing');
@@ -190,8 +191,8 @@ export class NativeFirstPersonBody {
   for (const bone of rig.bones) if (bone.parent === rig.root) rig.root.remove(bone);
   rig.root.name = 'native-first-person-body:' + speciesName;
   rig.root.visible = false;
-  entry = { rig, proxies, skeleton, key: selection.key, file: route.file };
-  this.rigs.set(speciesName, entry);
+  const entry = { rig, proxies, skeleton, key: selection.key, file: route.file };
+  this.rigs.set(cacheKey, entry);
   return entry;
  }
  dispose() {

@@ -13,6 +13,8 @@ export class BodyPoseHistory {
  constructor({stateAt,evaluate,copy,blend,rate=60,seconds=Math.fround(8/30),limit=64}){
   Object.assign(this,{stateAt,evaluate,copy,blend,rate,seconds,limit});this.captures=new Map();
  }
+ // Forget the poses captured at edges from `clock` on (the inputs they were evaluated from changed).
+ rewind(clock){for(const edge of this.captures.keys())if(edge>=clock)this.captures.delete(edge);}
  at(clock){
   const pending=[];let state=this.stateAt(clock),time=clock,pose;
   if(!state)return null;

@@ -12,7 +12,7 @@ function firstRoot(a,b,c){
 // Two-sided continuous sphere/triangle contact: face, edge cylinders and vertices.
 // Test the entire motion, rather than short rays around the destination. This
 // keeps thin triangles and elevated floors collidable at arbitrary film speeds.
-export function sweepSphereTriangle(start,end,radius,triangle,staticNormal=null){
+function sweepSphereTriangle(start,end,radius,triangle,staticNormal=null){
  const motion=sweepScratch[0].copy(end).sub(start),normal=staticNormal||triangle.getNormal(sweepScratch[1]);
  if(normal.lengthSq()<.5)return null;
  // A sphere that stays farther than its radius from the triangle plane on
@@ -80,6 +80,9 @@ export class MapCollision {
   return hits.sort((a,b)=>a.time-b.time||a.faceIndex-b.faceIndex);
  }
  contact(end,radius,start=end){return this.contacts(end,radius,start)[0]||null;}
+ // Run fn with this.tick = the film tick its queries are for. A world whose environment hook supplies surfaces that move
+ // with the film (device machines, actor-pose.js livingCollision) reads it; outside such a call it is null.
+ atTick(tick,fn){const before=this.tick??null;this.tick=tick;try{return fn();}finally{this.tick=before;}}
  resolveSphere(start,end,radius){
   let position=start.clone(),target=end.clone();const normals=[];
   for(let iteration=0;iteration<8;iteration++){

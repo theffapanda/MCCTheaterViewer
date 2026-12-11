@@ -33,7 +33,7 @@
 // orderAt() is a binary search plus a bounded memo of frozen per-segment results, so
 // a presented frame does not allocate once its segment has been seen.
 const indexOf=objectId=>parseInt(objectId.slice(-4),16);
-export const EARLY_MOVER_FLAG=1<<6;
+const EARLY_MOVER_FLAG=1<<6;
 const EARLY_LIST_MAX=32;// 0x1803423F3
 const MEMO_MAX=256;
 const cmp=(a,b)=>a[0]-b[0]||a[1]-b[1];

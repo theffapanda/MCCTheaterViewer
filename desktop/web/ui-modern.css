@@ -3,8 +3,6 @@ html.ui-modern{--accent:#e7bb72;--bg:#0c1010;--panel:#111914;--line:#ffffff24;--
 
 /* Elements that only the new look shows. */
 html:not(.ui-modern) .m-only{display:none!important}
-.m-filtered{display:none!important}
-
 /* Shared controls. :where keeps these below any component rule. */
 :where(html.ui-modern) button,:where(html.ui-modern) select,:where(html.ui-modern) input[type=number]{border-radius:9px;border-color:var(--m-border);background:var(--m-raised);color:var(--text)}
 :where(html.ui-modern) button:hover:not(:disabled){background:#2c372e;border-color:#ffffff65}
@@ -32,9 +30,7 @@ html.ui-modern input[type=checkbox],html.ui-modern input[type=range]{accent-colo
 .ui-modern .option-one-ui .option-one-count{background:#3b3020;color:var(--accent);font-weight:600}
 .ui-modern .option-one-ui .option-one-panel{top:calc(100% + 8px);width:300px;padding:8px;border-color:#354239;border-radius:14px;background:#111914;box-shadow:0 18px 48px #000b}
 .ui-modern .option-one-ui .option-one-recording-panel{width:380px}
-.ui-modern .option-one-ui .option-one-section{padding:10px 10px 6px;font-size:10.5px;font-weight:600;letter-spacing:.9px;color:var(--muted)}
-.ui-modern .option-one-ui .option-one-divider{background:var(--line)}
-.ui-modern .option-one-ui .option-one-toggle-row button,.ui-modern .option-one-ui .option-one-check-row{min-height:40px;padding:8px 10px;border-radius:9px;color:var(--text);font-size:12px}
+.ui-modern .option-one-ui .option-one-section{padding:10px 10px 6px;font-size:10.5px;font-weight:600;letter-spacing:.9px;color:var(--muted)}.ui-modern .option-one-ui .option-one-toggle-row button,.ui-modern .option-one-ui .option-one-check-row{min-height:40px;padding:8px 10px;border-radius:9px;color:var(--text);font-size:12px}
 .ui-modern .option-one-ui .option-one-toggle-row button:hover,.ui-modern .option-one-ui .option-one-check-row:hover{background:#222c25}
 /* On/off rows read as switches on the right edge. */
 .ui-modern .option-one-ui .option-one-toggle-row button::before{display:none}

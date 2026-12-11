@@ -28,7 +28,7 @@ import {NativeBodyEvaluator} from './native-body-evaluator.js';
 import {nativeGraphEntry} from './native-graph-entry.mjs';
 import {nativeLocomotionClipSet,nativeLocomotionPose} from './native-locomotion.js';
 
-export const DUAL_CLASS='dual';
+const DUAL_CLASS='dual';
 const ANY='any';
 
 // 0x180358640 on recorded inventory. Returns null unless both hands hold a weapon.

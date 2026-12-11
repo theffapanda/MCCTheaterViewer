@@ -1,12 +1,13 @@
 import * as T from './three.module.js';
 import {renderParticleBatches} from './particle-batches.js';
+import {fillParticleRows} from './particle-rows.js';
 import {updateAnimatedBounds} from './animated-bounds.js';
 
 // v8: final image submission owns a synchronous, already-posed scene. Visibility
 // and material overrides may change between its passes; transforms may not.
 // Preparation/provisional renders deliberately remain outside this transaction.
 const transformTransactions=new WeakMap();
-export const transformTransactionStats={transactions:0,disabled:0,matrixUpdates:0,matrixReuses:0,boundsUpdates:0,boundsReuses:0,skeletonUpdates:0,skeletonReuses:0};
+export const transformTransactionStats={transactions:0,disabled:0,matrixUpdates:0,matrixReuses:0,boundsUpdates:0,boundsReuses:0,skeletonUpdates:0,skeletonReuses:0,effectCandidateWalks:0,effectCandidateReuses:0};
 function restoreSkeletonToken(transaction){const info=transaction.info;if(info){if(transaction.infoOwn)info.haloWorldTransformTransaction=transaction.previousInfo;else delete info.haloWorldTransformTransaction;}}
 function disableTransaction(transaction){if(!transaction.enabled)return;transaction.enabled=false;transaction.world.clear();transaction.bounds.clear();if(transaction.info)transaction.info.haloWorldTransformTransaction=null;transformTransactionStats.disabled++;
  // Later passes walk and update matrices again, exactly as without the transaction.
@@ -28,7 +29,11 @@ export function withWorldTransformTransaction(scene,submit,renderer){
  // Unknown render callbacks can alter a later pass's transforms. The packaged
  // actor/effect paths use ordinary callbacks; unusual integrations retain the
  // exact existing per-pass update behavior.
- scene.traverseVisible(object=>{if(!ordinarySubmission(object,transaction))transaction.enabled=false;});
+ // The initial matrix update below visits the same visible objects (plus referenced bones) and
+ // its updater applies the same callback check to each before reusing anything, disabling the
+ // transaction on the first unusual one. A separate preflight walk is needed only when that
+ // update will not run. HaloPrototype.transactionPreflightWalk=true restores the extra walk.
+ if(!scene.matrixWorldAutoUpdate||globalThis.window?.HaloPrototype?.transactionPreflightWalk===true)scene.traverseVisible(object=>{if(!ordinarySubmission(object,transaction))transaction.enabled=false;});
  if(info)info.haloWorldTransformTransaction=transaction.enabled?transaction.palette:null;
  transformTransactions.set(scene,transaction);transformTransactionStats.transactions++;if(!transaction.enabled)transformTransactionStats.disabled++;
  // Transforms are frozen for the whole submission, so update every visible matrix and skin bound
@@ -88,17 +93,42 @@ export function updateVisibleWorldMatrices(scene,updated=new Set()){
  scene.traverseVisible(object=>{updateWorld(object);if(object.isSkinnedMesh)updateSkinBounds(object,updateWorld);else if(object.updateMatrixWorld!==T.Object3D.prototype.updateMatrixWorld&&!object.isCamera)object.updateMatrixWorld(true);});
 }
 const effectFrustum=new T.Frustum(),effectProjection=new T.Matrix4(),effectSphere=new T.Sphere();
-export function renderVisibleWorld(renderer,scene,camera,updated,{particleBatches=true,radianceProfile,drawPhaseTimings=null}={}){
+// The effect-bounded drawables (dynamic-effect-geometry.js effectSphere) of one world transform
+// transaction. Every pass of the transaction used to find them with its own full visible walk
+// (six to nine per first-person frame). Passes only hide and restore objects between submits, so
+// the objects the first pass's walk finds are the objects every later pass's walk would find;
+// each pass still tests its own camera's frustum and skips objects another pass has hidden. A
+// candidate under an ancestor a pass hid is hidden and restored to its own visible state, which
+// is what it was. HaloPrototype.effectCullWalk=true restores the per-pass walk.
+function effectCullCandidates(scene){
+ const transaction=transformTransactions.get(scene);
+ if(!transaction?.enabled||globalThis.window?.HaloPrototype?.effectCullWalk===true)return null;
+ let candidates=transaction.effectCandidates;
+ if(candidates){transformTransactionStats.effectCandidateReuses++;return candidates;}
+ candidates=transaction.effectCandidates=[];
+ scene.traverseVisible(object=>{if(object.geometry?.userData.effectSphere)candidates.push(object);});
+ transformTransactionStats.effectCandidateWalks++;
+ return candidates;
+}
+// renderList(list,camera): called on three's render list after its sort and before the particle batch rewrite
+// (object-pass-replay: the record render empties the transparent lists, a replayed view empties the opaque one).
+// effectCull=false skips the effect-sphere cull (the record render sees every effect object).
+export function renderVisibleWorld(renderer,scene,camera,updated,{particleBatches=true,radianceProfile,drawPhaseTimings=null,renderList=null,effectCull=true}={}){
  const worldAuto=scene.matrixWorldAutoUpdate;
  const hidden=[];
+ const list=renderList&&renderer.renderLists?renderer.renderLists.get(scene,0):null,listSort=list?list.sort:null;
+ if(list)list.sort=function(...args){listSort.apply(this,args);renderList(this,camera);};
  drawPhaseTimings?.beginVisibleWorld();
  try{if(worldAuto)updateVisibleWorldMatrices(scene,updated);camera.updateMatrixWorld();effectFrustum.setFromProjectionMatrix(effectProjection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
   drawPhaseTimings?.visibleWorldMark('visible-matrices-and-frustum',{worldAuto});
-  scene.traverseVisible(object=>{const bound=object.geometry?.userData.effectSphere;if(bound&&!effectFrustum.intersectsSphere(effectSphere.copy(bound).applyMatrix4(object.matrixWorld))){hidden.push(object);object.visible=false;}});
+  const cull=object=>{const bound=object.geometry?.userData.effectSphere;if(bound&&!effectFrustum.intersectsSphere(effectSphere.copy(bound).applyMatrix4(object.matrixWorld))){hidden.push(object);object.visible=false;}};
+  const candidates=effectCull?effectCullCandidates(scene):[];
+  if(candidates){for(let i=0;i<candidates.length;i++){const object=candidates[i];if(object.visible!==false)cull(object);}}
+  else scene.traverseVisible(cull);
   drawPhaseTimings?.visibleWorldMark('visible-effect-cull',{culledObjects:hidden.length});
-  scene.matrixWorldAutoUpdate=false;if(particleBatches)renderParticleBatches(renderer,scene,camera,radianceProfile,drawPhaseTimings);else renderer.render(scene,camera);
+  scene.matrixWorldAutoUpdate=false;if(particleBatches)renderParticleBatches(renderer,scene,camera,radianceProfile,drawPhaseTimings);else{fillParticleRows(camera);renderer.render(scene,camera);}
   drawPhaseTimings?.visibleWorldMark('visible-render-submit',{particleBatches});}
- finally{scene.matrixWorldAutoUpdate=worldAuto;for(const object of hidden)object.visible=true;drawPhaseTimings?.visibleWorldMark('visible-restore');}
+ finally{if(list)list.sort=listSort;scene.matrixWorldAutoUpdate=worldAuto;for(const object of hidden)object.visible=true;drawPhaseTimings?.visibleWorldMark('visible-restore');}
 }
 
 // Source-geometry depth input for the native particle soft-intersection equation.
@@ -126,7 +156,7 @@ export class NativeParticleDepth {
   // link-status/info-log query; same as NativeWorldPass.prepareVariants.
   for(const program of this.renderer.properties.get(this.material).programs?.values()||[])if(program.program){program.getUniforms();program.getAttributes();}
  }
- capture(){
+ capture(shared=null){
   const {hidden,materials,updated,uniforms,consolidated}=this;hidden.length=materials.length=consolidated.length=0;updated.clear();uniforms.clear();
   const updateWorld=worldUpdater(this.scene,updated);
   this.camera.updateMatrixWorld();this.frustum.setFromProjectionMatrix(this.projection.multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse));
@@ -144,6 +174,7 @@ export class NativeParticleDepth {
     for(const m of list)if(m.userData.nativeUniforms&&m.userData.nativeDepthConsumer!==false){if(inside===undefined)inside=visibleConsumer(object);if(inside)materials.push(m);}
    });
   if(!materials.length)return;
+  if(shared){this.adoptShared(shared);return;}
   const size=this.ensureTarget();
   const override=this.scene.overrideMaterial,previous=this.renderer.getRenderTarget(),mapVisible=this.mapMesh.visible,autoClear=this.renderer.autoClear,worldAuto=this.scene.matrixWorldAutoUpdate;
   for(const object of hidden)object.visible=false;
@@ -160,5 +191,48 @@ export class NativeParticleDepth {
   finally{for(const [object,material]of consolidated)object.material=material;this.scene.matrixWorldAutoUpdate=worldAuto;this.renderer.setRenderTarget(previous);this.renderer.autoClear=autoClear;this.scene.overrideMaterial=override;this.mapMesh.visible=mapVisible;for(const object of hidden)object.visible=true;}
   for(const material of materials){const u=material.userData.nativeUniforms;if(uniforms.has(u))continue;uniforms.add(u);u.nativeSceneDepth.value=this.target.depthTexture;u.nativeDepthAvailable.value=1;u.nativeResolution.value.copy(size);u.nativeCameraRange.value.set(this.camera.near,this.camera.far);}
  }
- dispose(){this.target?.dispose();this.material.dispose();}
+ // Authored worlds: the soft-intersection depth is the frame's own opaque depth (authored map
+ // and the actor geometry pass), copied before the world's objects and effects are drawn into
+ // the same attachment. The stand-in map mesh closes recesses and openings the authored map
+ // leaves open; fading against it erased a glow along the stand-in's flat faces and left
+ // hard-edged patches. An attachment cannot be sampled while it is bound, hence the copy.
+ adoptShared({gl,framebuffer,width,height}){
+  const read=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.READ_FRAMEBUFFER_BINDING),draw=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DRAW_FRAMEBUFFER_BINDING),scissor=(globalThis.HaloLocalScene?.glIsEnabled??((g,c)=>g.isEnabled(c)))(gl,gl.SCISSOR_TEST);
+  let s=this.shared;
+  try{
+   gl.bindFramebuffer(gl.READ_FRAMEBUFFER,framebuffer);
+   // A depth blit needs the identical format; read it from the source attachment.
+   // The three attachment queries are synchronous GPU-process round trips (1.1 ms per
+   // frame in the 11-09 first-person profile). A frame target keeps its depth format for
+   // as long as its framebuffer object and size stay the same, so ask once per target.
+   const known=(this.sharedFormats??=new WeakMap()).get(framebuffer);
+   let format,stencil;
+   if(known&&known.gl===gl&&known.width===width&&known.height===height&&globalThis.window?.HaloPrototype?.sceneDepthFormatCache!==false){format=known.format;stencil=known.stencil;}
+   else{
+    const floating=gl.getFramebufferAttachmentParameter(gl.READ_FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE)===gl.FLOAT,bits=gl.getFramebufferAttachmentParameter(gl.READ_FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE);
+    stencil=gl.getFramebufferAttachmentParameter(gl.READ_FRAMEBUFFER,gl.STENCIL_ATTACHMENT,gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE)!==gl.NONE;
+    format=floating?(stencil?gl.DEPTH32F_STENCIL8:gl.DEPTH_COMPONENT32F):bits===16?gl.DEPTH_COMPONENT16:stencil?gl.DEPTH24_STENCIL8:gl.DEPTH_COMPONENT24;
+    this.sharedFormats.set(framebuffer,{gl,width,height,format,stencil});
+   }
+   // Size-keyed (11-20): the copy of the other size (tiles at cell size vs the presentation) waits in sharedSets.
+   if(s&&(s.gl!==gl||s.width!==width||s.height!==height||s.format!==format)){const sets=this.sharedSets??=[];if(!sets.includes(s))sets.push(s);const hit=sets.find(x=>x.gl===gl&&x.width===width&&x.height===height&&x.format===format);
+    if(hit){s=this.shared=hit;}else{while(sets.length>1){const e=sets.shift();if(e!==s){e.gl.deleteFramebuffer(e.target);e.gl.deleteTexture(e.texture);e.view.dispose();}}s=null;}}
+   if(!s||s.gl!==gl||s.width!==width||s.height!==height||s.format!==format){
+    this.shared=null;
+    const bound=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.TEXTURE_BINDING_2D),texture=gl.createTexture(),target=gl.createFramebuffer();
+    gl.bindTexture(gl.TEXTURE_2D,texture);gl.texStorage2D(gl.TEXTURE_2D,1,format,width,height);
+    for(const [name,value]of [[gl.TEXTURE_MIN_FILTER,gl.NEAREST],[gl.TEXTURE_MAG_FILTER,gl.NEAREST],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,name,value);
+    gl.bindTexture(gl.TEXTURE_2D,bound);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,target);gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER,stencil?gl.DEPTH_STENCIL_ATTACHMENT:gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,texture,0);gl.drawBuffers([gl.NONE]);
+    if(gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){gl.deleteFramebuffer(target);gl.deleteTexture(texture);throw Error('Particle scene depth copy unavailable');}
+    s=this.shared={gl,width,height,format,texture,target,view:new T.ExternalTexture(texture),size:new T.Vector2(width,height)};
+   }
+   gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,s.target);gl.disable(gl.SCISSOR_TEST);
+   gl.blitFramebuffer(0,0,width,height,0,0,width,height,gl.DEPTH_BUFFER_BIT,gl.NEAREST);
+  }finally{gl.bindFramebuffer(gl.READ_FRAMEBUFFER,read);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,draw);if(scissor)gl.enable(gl.SCISSOR_TEST);}
+  const {materials,uniforms}=this;
+  for(const material of materials){const u=material.userData.nativeUniforms;if(uniforms.has(u))continue;uniforms.add(u);u.nativeSceneDepth.value=s.view;u.nativeDepthAvailable.value=1;u.nativeResolution.value.copy(s.size);u.nativeCameraRange.value.set(this.camera.near,this.camera.far);}
+ }
+ disposeShared(){const all=new Set([this.shared,...(this.sharedSets||[])].filter(Boolean));this.shared=null;this.sharedSets=[];for(const s of all){s.gl.deleteFramebuffer(s.target);s.gl.deleteTexture(s.texture);s.view.dispose();}}
+ dispose(){this.disposeShared();this.target?.dispose();this.material.dispose();}
 }

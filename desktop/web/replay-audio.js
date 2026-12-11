@@ -522,6 +522,35 @@
     if(c.loop)c.end=r.end[0];ids.add(r.id);cues.push(c);
    }
   }
+  // Looping-sound attachments of held weapons (recorded-weapon-loops.mjs): Sentinel Beam and SMG
+  // fire loops, flamethrower fire, charge and overheat loops. A run is the ticks its scale is
+  // active. Track stages: the intro plays from the start, the loop follows it, the outro plays
+  // at the stop; track fades as for the other attached loops (equipmentLoopFades).
+  const weaponLoops=replay.recordedWeaponLoops;
+  if(weaponLoops?.schema==='halo3-recorded-weapon-loops/v1'&&weaponLoops.mapHash===scene.mapHash&&weaponLoops.filmHash===(replay.film?.sha256??null)){
+   let made=0;
+   for(const r of weaponLoops.records||[]){
+    const track=tracks.get(r.trackId),loop=scene.loops[r.loop];
+    if(!track||!loop||!Number.isFinite(r.start)||!Number.isFinite(r.stop)||r.stop<=r.start||!position(track,r.start,Infinity))continue;
+    const start=[r.start,0],stop=[r.stop,0];
+    for(const [i,t]of loop.tracks.entries()){
+     const base={trackId:r.trackId,category:'weapons',gainDb:t.gainDb,range:loop.range,equipmentLoop:true,weaponLoop:true,weaponTag:r.weaponTag,weaponLoopScale:r.scale,evidence:r.provenance+'/authored-weapon-loop'};
+     const {fades,end}=equipmentLoopFades(t,start,stop,rate),fadeEnd=end[0];
+     let loopStart=r.start;
+     if(t.intro){
+      const c=make(`${r.id}:${i}:intro`,{sound:t.intro},...start,{...base,nativeFades:fades});
+      if(c){loopStart=c.end;c.end=Math.min(c.end,fadeEnd);c.endOrder=Infinity;if(c.end>c.start){cues.push(c);made++;}}
+     }
+     if(t.sound&&loopStart<r.stop){
+      // The intro carries the track's fade in; the loop that follows starts at full gain.
+      const c=make(`${r.id}:${i}:loop`,{sound:t.sound},loopStart,0,{...base,loop:true,nativeFades:loopStart>r.start?fades.slice(1):fades});
+      if(c){c.end=fadeEnd;c.endOrder=Infinity;cues.push(c);made++;}
+     }
+     if(t.outro){const c=make(`${r.id}:${i}:outro`,{sound:t.outro},...stop,{...base,equipmentLoop:false});if(c&&c.end>c.start){cues.push(c);made++;}}
+    }
+   }
+   stats.weaponLoops={...weaponLoops.stats,cues:made};
+  }
   const anim=(w,name)=>w?.animations?.[name]||Object.entries(w?.animations||{}).find(([k])=>k.startsWith(name))?.[1];
   // Lunge clips of a lunging melee weapon (weapon-actions.js lungeWeapons, energy sword) are not in
   // the exported animation table. Their own graph sound events bind by tag path to the map's
@@ -548,23 +577,46 @@
    add(medal.id,[{...binding,delay:0}],medal.clock,medal.order,{global:true,category:'announcer',audiencePlayerId:medal.audiencePlayerId,medal:true,evidence:medal.source,sourceBit:medal.sourceBit,notificationPriority:binding.priority,notificationSubPriority:binding.subPriority,
     announcer:announcerInfo(medal.event,dispatchClock,binding,medal.clock-dispatchClock)});
   }
+  const firedByAction=new Set();
   for(const a of timeline?.all||[]){
+   // A fire action from another player's simulated shot (weapon-actions.js remoteShot) only animates: its sound is
+   // that shot's remote-fire cue below, one per shot, which an action (bursts, held-hand filter) cannot promise.
+   if(a.kind==='fire'&&a.remoteShot)continue;
    if(a.kind==='fire'&&handled.has(a.start.join(':')+':fire'))continue;
    if(a.kind==='grenade'){
     const grenade=scene.grenades?.find(g=>g.type===a.payload?.grenadeType||a.projectileTagIndex!=null&&g.projectileTag===a.projectileTagIndex);
     if(grenade?.throw?.length){add(a.id+':grenade-throw',grenade.throw,...a.start,{trackId:a.trackId,end:a.lifetimeEnd?.[0]??Infinity,evidence:a.source,grenadeThrow:true,releaseKey:a.releaseKey});handled.add(a.start.join(':')+':grenade');}
    }
    const t=tracks.get(a.trackId),tag=a.payload?.weaponDefinition?.tagIndex??weaponAt(t,...a.start),w=scene.weapons[tag];if(!w)continue;
+   if(a.kind==='fire')firedByAction.add(a.trackId+':'+tag+':'+(a.payload?.barrel||0));
     let bindings,soundBindingSource;
     if(a.kind==='fire'){const fire=fireAudio(w,a.payload?.barrel||0,a.clip);bindings=fire.bindings;soundBindingSource=fire.source;}
    else if(a.kind==='empty')bindings=w.barrels[0]?.empty;
-   else bindings=anim(w,a.clip.replace(/^first_person /,'').replace(/\.JM.$/,''))?.sounds??lungeSounds(a);
+   else{bindings=anim(w,a.clip.replace(/^first_person /,'').replace(/\.JM.$/,''))?.sounds??lungeSounds(a);
+    // A lunge clip without sound events of its own keeps the weapon's primary-attack stand-in (fireAudio).
+    if(!bindings?.length&&a.meleeType>=2&&/melee_lunge/.test(a.clip)){const fire=fireAudio(w,0,a.clip);if(fire.source){bindings=fire.bindings;soundBindingSource=fire.source;}}}
    // A silent dash still owns its initiate event: no strike sound falls back to it.
    if(!bindings?.length){if(a.meleeType>=2)handled.add(a.start.join(':')+':'+a.kind);continue;}
    const end=a.kind==='fire'?(a.lifetimeEnd?.[0]??Infinity):a.end[0];
     add(a.id,bindings,...a.start,{trackId:a.trackId,end,evidence:a.source,soundBindingSource});handled.add(a.start.join(':')+':'+a.kind);
    if(a.source?.startsWith('inventory'))stats.derivedActions++;
   }
+  // Another player's continuous-prediction barrel (plasma rifle, sentinel gun, ...) has no weapon_fire
+  // event, and a battery weapon has no magazine row to derive a fire action from. The fire simulation
+  // (recorder-fire-simulation.js, shot.remote) holds those shots: each one plays the barrel's fire sound, and is the
+  // only fire sound of that shot (its fire action, if any, is silent above). weapon-actions.js drops the magazine and
+  // battery fire guesses of a weapon those shots fire; a fire action that still has a sound for the same life, weapon
+  // and barrel (an older timeline without remote shots) keeps it and the shot stays silent, so a shot never sounds twice.
+  let remoteFire=0;
+  for(const shot of timeline?.weaponLoopInputs?.recorderFire?.shots||[]){
+   if(!shot.remote||shot.empty||firedByAction.has(shot.trackId+':'+shot.weaponTagIndex+':'+(shot.barrel||0))||!tracks.has(shot.trackId))continue;
+   // A shot weapon-actions.js dropped inside a running reload, throw or melee whose weapon spent no replicated round did not fire.
+   if(timeline?.suppressedRemoteShots?.has(shot.trackId+':'+shot.weaponSlot+':'+(shot.barrel||0)+':'+shot.clock))continue;
+   const bindings=scene.weapons[shot.weaponTagIndex]?.barrels?.[shot.barrel||0]?.fire;if(!bindings?.length)continue;
+   const order=Number.isFinite(shot.order)?shot.order:0;
+   add('remote-fire:'+shot.trackId+':'+shot.weaponSlot+':'+(shot.barrel||0)+':'+shot.clock,bindings,shot.clock,order,{trackId:shot.trackId,end:Infinity,evidence:shot.source||'remote-continuous-prediction',remoteFire:true});remoteFire++;
+  }
+  if(remoteFire)stats.remoteFireShots=remoteFire;
   const actionNames={weapon_fire:'fire',weapon_empty_click:'empty',weapon_reload:'reload',unit_melee_initiate:'melee',unit_throw_initiate:'grenade',weapon_put_away:'put_away',weapon_pickup:'pickup'};
   // Recorded game-engine events reach the response dispatcher through the native event queue
   // (HaloMedals.dispatchSchedule: 0.15 s, or 2 s for joined/rejoined/pre-game over; a still-valid
@@ -588,6 +640,9 @@
    const p=e.payload||{},kind=actionNames[e.name],t=owner(e);
    if(kind){
     if(handled.has(`${e.clock}:${e.order}:${kind}`))continue;
+    // weapon_reload apply 0x180091694: field00 != 0 cancels the reload (weapon-actions.js nativeReload, native-dual-hand-
+    // actions.js); it starts none, so it plays no reload sound. The cancelled reload's own cue already ends at this key.
+    if(kind==='reload'&&Number.isInteger(p.field00)&&p.field00!==0)continue;
     const inv=at(t?.inventory||[],e.clock,e.order),slot=p.weaponSlot??(p.weaponSlotPlusOne!=null?p.weaponSlotPlusOne-1:inv?.primary),w=scene.weapons[p.weaponDefinition?.tagIndex??inv?.weapons?.[slot]?.tagIndex];
      let bindings,duration,soundBindingSource;
      if(kind==='fire'){const fire=fireAudio(w,p.barrel||0);bindings=fire.bindings;soundBindingSource=fire.source;}
@@ -688,6 +743,31 @@
     add(`shield-impact:${hit.id}`,[{sound:shieldSound}],...hit.key,{trackId:track.id,position:p,category:'effects',shieldImpact:true,evidence:'recorded-shield-damage/authored-impact-sample',sourceBit:hit.sourceBit});
    }
   }
+  // A connecting melee (0x35A480 -> 0x35A194, build-impact-audio.cjs) plays the struck object's
+  // authored melee sound on the attacker. Film damage_aftermath carries the strike: participant
+  // 0 is the victim, 1 the attacker. One strike can report several aftermaths at the same tick.
+  const impactAudio=scene.impactAudio;
+  if(impactAudio?.schema==='halo3-impact-audio/v1'&&impactAudio.mapHash===scene.mapHash){
+   const meleeDamage=new Set(impactAudio.meleeDamage),lastHit=new Map(),melee={hits:0,noVictimSound:0,noAttacker:0};
+   const lifeUnit=new Map();
+   for(const [source,kind] of [[replay.nativeFilmInputs,'unit-create'],[replay.deathAudioInputs,'create']])if(source?.mapHash===scene.mapHash)for(const r of source.records||[])if(r.kind===kind&&r.unitLifetime!=null)lifeUnit.set(r.unitLifetime,r.unitTagIndex);
+   const authored=[...new Set(Object.values(impactAudio.units).map(u=>u.meleeSound).filter(Boolean))];
+   const live=(datum,key)=>replay.tracks.find(t=>t.datum===datum&&compare(t.start,key)<=0&&(!t.end||compare(key,t.end)<0));
+   for(const e of replay.events||[]){
+    if(e.name!=='damage_aftermath'||!meleeDamage.has(e.payload?.damageDefinition?.tagIndex))continue;
+    const key=[e.clock,e.order],victim=live(e.participants?.find(p=>p.index===0)?.datum,key),attacker=live(e.participants?.find(p=>p.index===1)?.datum,key);
+    if(!victim||!attacker){melee.noAttacker++;continue;}
+    const pair=`${attacker.datum}:${victim.datum}`;
+    if(e.clock-(lastHit.get(pair)??-Infinity)<=3)continue;lastHit.set(pair,e.clock);
+    // Every player biped shares one melee sound on the shipped maps; the film's unit-create
+    // record decides when a map authors more than one.
+    const sound=impactAudio.units[lifeUnit.get(victim.lifetime)]?.meleeSound??(authored.length===1?authored[0]:null);
+    if(!sound){melee.noVictimSound++;continue;}
+    add(`melee-impact:${e.sourceBit??e.order}`,[{sound}],e.clock,e.order,{trackId:attacker.id,category:'effects',meleeImpact:true,evidence:'recorded-melee-damage/authored-struck-object-melee-sound',sourceBit:e.sourceBit});
+    melee.hits++;
+   }
+   stats.meleeImpacts=melee;
+  }
   // Deployed equipment (build-equipment-audio.cjs): attachment effect sounds
   // and attached loops start at the recorded object creation, loops stop at
   // its recorded deletion, and recorded damage_section_response events play
@@ -720,7 +800,36 @@
     }
     counts.cues+=cues.length-before;
    }
+   // Item pickup sounds. The film's unit_pickup event (halo3.dll apply 0x18008B6A0) plays the item
+   // definition's "pickup sound" (eqip +0x238) on the player's unit for pickup types 2 (grenade) and
+   // 3 (equipment, powerup), and for type 1 when the item is not a weapon (0x180384004 -> 0x1803849E0
+   // -> 0x180157FE8, scale 1). Type 0 (a new weapon) plays nothing here.
+   const pickups=equipmentAudio.pickups;
+   if(pickups){
+    counts.pickups=0;
+    for(const e of replay.events||[]){
+     if(e.name!=='unit_pickup'||![1,2,3].includes(e.payload?.pickupType))continue;
+     const sound=pickups[e.payload.itemDefinition?.tagIndex],t=sound&&owner(e);if(!t)continue;
+     const before=cues.length;
+     add(`equipment-pickup:${e.sourceBit??e.clock+':'+e.order}`,[{sound}],e.clock,e.order,{trackId:t.id,category:'effects',equipmentPickup:true,evidence:'recorded-unit-pickup/authored-pickup-sound',sourceBit:e.sourceBit});
+     counts.pickups+=cues.length-before;
+    }
+   }
    stats.equipmentAudio=counts;
+  }
+  // Ammunition pickup sound. unit_pickup type 1 with a weapon item (0x18008B801): the weapon
+  // definition's pickup sound (+0x3AC) plays unspatialised, scale 1 (0x180158244), and only when a
+  // user is viewing that player (0x1800EE504: the player's viewer mask is not empty).
+  {
+   let ammoPickups=0;
+   for(const e of replay.events||[]){
+    if(e.name!=='unit_pickup'||e.payload?.pickupType!==1)continue;
+    const bindings=scene.weapons[e.payload.itemDefinition?.tagIndex]?.pickup,t=bindings?.length&&owner(e);if(!t)continue;
+    const before=cues.length;
+    add(`ammo-pickup:${e.sourceBit??e.clock+':'+e.order}`,bindings,e.clock,e.order,{global:true,trackId:t.id,audiencePlayerId:t.playerId,category:'effects',ammoPickup:true,evidence:'recorded-unit-pickup/authored-weapon-pickup-sound',sourceBit:e.sourceBit});
+    ammoPickups+=cues.length-before;
+   }
+   stats.ammoPickups=ammoPickups;
   }
   // D-11 device effect sounds (slice/native-device-effects.js; 0x1803948FC 'snd!' -> 0x180157734 at the object origin, scale 1).
   const deviceEffects=replay.nativeDeviceEffects,deviceAudio=scene.deviceAudio;
@@ -746,6 +855,16 @@
    if(equipmentAudio?.schema==='halo3-equipment-audio/v1'&&equipmentAudio.mapHash===scene.mapHash)for(const o of replay.equipment?.objects||[])if(equipmentAudio.objects[o.tagIndex])libraryEquipment.set(o.datum+':'+o.tagIndex,equipmentAudio.objects[o.tagIndex]);
    for(const r of effectSounds.records||[]){
     counts.records++;
+    // An effect created by a unit animation's effect event (preview.js animation blasts; the hammer swing): its 'snd!' parts are in
+    // the audio scene (tools/build-animation-effect-audio.cjs), each started on the first tick at or after its event delay. A
+    // first-person graph's effect (camera FirstPersonOnly) is heard only from that player's own view, unspatialised.
+    if(typeof r.effect==='string'){
+     const rows=scene.animationEffectAudio?.effects?.[r.effect];if(!rows?.length){counts.missingSound++;continue;}
+     const before=cues.length,own=r.camera==='FirstPersonOnly';
+     rows.forEach((row,i)=>{if(scene.sounds[row.sound])add(r.id+':'+i,[own?{sound:row.sound,camera:r.camera}:{sound:row.sound}],r.key[0]+Math.ceil((row.delay?.[0]??0)*rate-1e-6),r.key[1],
+      {...(own?{global:true}:{position:r.position}),trackId:r.trackId,category:'effects',evidence:'animation-effect-event/effect-part-sound'});else counts.missingSound++;});
+     counts.cues+=cues.length-before;continue;
+    }
     const voiced=libraryEquipment.get(r.datum+':'+r.tagIndex);
     if(voiced&&(r.responseType===1?voiced.delayResponses:voiced.responses)?.[r.responseKey]){counts.equipmentLibrary++;continue;}
     if(!scene.sounds[r.sound]){counts.missingSound++;continue;}
@@ -1046,10 +1165,11 @@
    if(root.HaloRoster&&this.replay.playerInputVersion===1)this.recordedZoomModule=await import('./recorded-zoom-audio.mjs');
    if(scene.footsteps?.surfaces){const module=await import('./recorded-footstep-audio.mjs');this.replay.recordedFootsteps=await module.loadRecordedFootsteps(this.replay,scene,this.fetcher);}
    if(scene.vehicleGroundAudio?.mapHash===scene.mapHash){const module=await import('./recorded-vehicle-ground-audio.mjs');this.replay.recordedVehicleGroundAudio=await module.loadRecordedVehicleGroundAudio(this.replay,this.fetcher);}
+   if(Object.values(scene.weapons||{}).some(w=>w?.loopAttachments?.length))try{this.weaponLoopModule=await import('./recorded-weapon-loops.mjs');}catch(error){console.error('Weapon loop audio unavailable',error);}
    this.scene=scene;
    try{this.rebuild();this.loaded=true;return true;}catch(error){this.scene=null;this.loaded=false;throw error;}
   }
-  rebuild(){if(!this.scene)return;this.discontinuity();if(!this.replay.nativeDeviceEffects&&deviceEffectsByFilm.has(this.replay.film?.sha256))this.replay.nativeDeviceEffects=deviceEffectsByFilm.get(this.replay.film.sha256);this.deviceEffectsSource=this.replay.nativeDeviceEffects??null;if(this.recordedZoomModule)this.replay.recordedPlaybackZoomAudio=this.recordedZoomModule.createRecordedZoomAudio(this.replay,this.scene,root.HaloRoster.forReplay(this.replay),this.timeline);
+  rebuild(){if(!this.scene)return;this.discontinuity();if(!this.replay.nativeDeviceEffects&&deviceEffectsByFilm.has(this.replay.film?.sha256))this.replay.nativeDeviceEffects=deviceEffectsByFilm.get(this.replay.film.sha256);this.deviceEffectsSource=this.replay.nativeDeviceEffects??null;if(this.recordedZoomModule)this.replay.recordedPlaybackZoomAudio=this.recordedZoomModule.createRecordedZoomAudio(this.replay,this.scene,root.HaloRoster.forReplay(this.replay),this.timeline);this.syncWeaponLoops();
    // Effect sounds bring their own definitions and scene samples beside the library's.
    if(!this.replay.nativeEffectSounds&&effectSoundsByFilm.has(this.replay.film?.sha256))this.replay.nativeEffectSounds=effectSoundsByFilm.get(this.replay.film.sha256);
    const effect=this.effectSoundsSource=this.replay.nativeEffectSounds?.mapHash===this.scene.mapHash?this.replay.nativeEffectSounds:null;this.effectSamples=effect?.samples??null;
@@ -1065,6 +1185,25 @@
    const unresolved=assumedFlags?[...ANNOUNCER_UNRESOLVED,'response announcer flags missing for '+assumedFlags+' cues; queued flag assumed']:ANNOUNCER_UNRESOLVED;
    const stats={focus,scheduled:list.length,dropped:mine.length-list.length,source:'native-rules/approximate-inputs',assumedFlags,unresolved};
    list.sort((a,b)=>a.start-b.start||a.order-b.order||a.id.localeCompare(b.id));(this.announcerByFocus||=new Map()).set(key,{cues:list,stats});this.stats.announcer=stats;return list;
+  }
+  // Weapon looping sounds: rebuilt when the page's action inputs (recorder fire simulation,
+  // weapon-state.json) or the scene's weapon function table change. The table is fetched once
+  // per scene; until it arrives only scales that are direct imports resolve.
+  syncWeaponLoops(){
+   const module=this.weaponLoopModule,inputs=this.timeline?.weaponLoopInputs;if(!module)return;
+   if(!inputs?.weaponState){this.replay.recordedWeaponLoops=null;this.weaponLoopKey=null;return;}
+   const url=inputs.sceneUrl||null,table=url?(this.weaponFunctionTables||=new Map()).get(url):null;
+   if(url&&table===undefined){
+    this.weaponFunctionTables.set(url,null);
+    (async()=>{const r=await this.fetcher(new URL('query-object-bindings.json',new URL(url,root.location?.href)).href);if(!r.ok)throw Error('Weapon function table unavailable');return module.weaponFunctionTable(await r.json());})()
+     .then(functions=>{this.weaponFunctionTables.set(url,functions);if(this.timeline?.weaponLoopInputs?.sceneUrl!==url)return;this.rebuild();if(this.enabled)void this.enable().catch(error=>this.onStatus(error.message));})
+     .catch(error=>console.error('Weapon function table unavailable',error));
+   }
+   const key=this.weaponLoopKey;
+   if(key&&key.inputs===inputs&&key.table===(table||null)&&key.scene===this.scene)return;
+   try{this.replay.recordedWeaponLoops=module.createRecordedWeaponLoops(this.replay,this.scene,{recorderFire:inputs.recorderFire,weaponState:inputs.weaponState,functions:table||null});}
+   catch(error){console.error('Weapon loop audio unavailable',error);this.replay.recordedWeaponLoops=null;}
+   this.weaponLoopKey={inputs,table:table||null,scene:this.scene};
   }
   setTimeline(t){if(t===this.timeline)return;this.timeline=t;this.rebuild();if(this.enabled)void this.enable().catch(error=>{this.disable();this.onStatus(error.message);});}
   async buffer(id){

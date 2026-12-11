@@ -3,7 +3,7 @@
 // Film damage is quantized. Native upload/pixel parity remains a separate audit.
 import {shieldDamageEvents} from './shield-damage-events.js';
 const f=Math.fround,before=(a,b)=>a[0]-b[0]||a[1]-b[1];
-export function advanceShield(state,ticks,rate){
+function advanceShield(state,ticks,rate){
  const s={...state},step=f(1/f(rate*2)),delay=Math.trunc(f(f(rate*2)+.5));
  for(let i=0;i<ticks&&s.timer!==-1;i++){
   s.timer=Math.min(127,s.timer+1);
@@ -14,7 +14,7 @@ export function advanceShield(state,ticks,rate){
  }
  return s;
 }
-export function applyShieldDamage(state,damage,force=false){
+function applyShieldDamage(state,damage,force=false){
  const value=force?Math.max(f(damage),1):f(damage);
  if(!(value>f(.0001)))return {...state};
  return {...state,current:Math.min(1,f(state.current+value)),recent:Math.min(1,f(state.recent+value)),timer:0};
@@ -35,16 +35,23 @@ export function createShieldTimeline(replay){
   let state={current:0,recent:0,timer:-1,depleted:false,recordedShield:null,lastHit:null,lastBodyHit:null},clock=start[0];const rows=[];
   for(const change of changes){
    state=advanceShield(state,Math.max(0,change.key[0]-clock),rate);clock=change.key[0];
-   if(change.hit){state=applyShieldDamage(state,change.hit.shield,change.hit.forceShieldImpact===true);if(change.hit.shield>0||change.hit.forceShieldImpact)state.lastHit={key:change.key,sourceBit:change.hit.sourceBit,damage:change.hit.shield,forced:change.hit.forceShieldImpact===true,impactOffset:change.hit.impactOffset??null};if(change.hit.body>0)state.lastBodyHit={key:change.key,sourceBit:change.hit.sourceBit,damage:change.hit.body};}
+   if(change.hit){state=applyShieldDamage(state,change.hit.shield,change.hit.forceShieldImpact===true);if(change.hit.shield>0||change.hit.forceShieldImpact)state.lastHit={key:change.key,sourceBit:change.hit.sourceBit,damage:change.hit.shield,forced:change.hit.forceShieldImpact===true,impactOffset:change.hit.impactOffset??null};if(change.hit.forceShieldImpact===true)state.lastForced=change.key;if(change.hit.body>0)state.lastBodyHit={key:change.key,sourceBit:change.hit.sourceBit,damage:change.hit.body};}
    if(change.shield){
-    if(change.shield.value<=0&&state.recordedShield>0)state.lastBreak={key:[...change.key],source:'recorded-shield-vitality'};
+    // The film writes a shield row only when the value changes, so a life whose first row is the
+    // emptying one never had recordedShield set. That row is a break only when the forced shield
+    // impact the game sends with the emptying hit is on the same tick.
+    const wasUp=state.recordedShield===null?!!state.lastForced&&state.lastForced[0]===change.key[0]&&before(state.lastForced,change.key)<=0:state.recordedShield>0;
+    if(change.shield.value<=0&&wasUp)state.lastBreak={key:[...change.key],source:'recorded-shield-vitality'};
     state={...state,depleted:change.shield.value<=0,recordedShield:change.shield.value};
    }
    rows.push({key:change.key,state:{...state}});
   }
   cache.set(track.lifetime??track.id,rows);return rows;
  }
- return {sample(track,clock,order=Infinity){
+ // Every shield break of the track's life (the rows that set lastBreak), in order: [[tick, order], ...].
+ function breaks(track){const out=[],seen=new Set();for(const row of cache.get(track.lifetime??track.id)||build(track)){const k=row.state.lastBreak?.key;
+  if(!k||k[0]!==row.key[0]||k[1]!==row.key[1]||seen.has(k.join(':')))continue;seen.add(k.join(':'));out.push([k[0],k[1]]);}return out;}
+ return {breaks,sample(track,clock,order=Infinity){
   if(!Number.isInteger(rate)||rate<=0||rate>32767||(!replay.combat?.damageEvents&&!replay.events)||before([clock,order],track.start)<0||track.end&&before([clock,order],track.end)>=0)return null;
   const rows=cache.get(track.lifetime??track.id)||build(track),key=[clock,order];let lo=0,hi=rows.length;
   while(lo<hi){const m=(lo+hi)>>1;if(before(rows[m].key,key)<=0)lo=m+1;else hi=m;}
@@ -70,8 +77,11 @@ export function shieldRenderInput(state,track,clock,order,time,exposure=1){
  // advanceShield clears it on the following tick while vitality is empty.
  // Keep that single break-frame pulse; an older unconditional depletion mask
  // hid the shell at the very moment the film requested its strongest impact.
- const breakImpactFrame=state.depleted&&state.lastHit?.forced===true&&state.lastHit.key[0]===clock&&
-  state.lastBreak?.key[0]===clock&&state.lastHit.key[1]<=state.lastBreak.key[1];
+ // The tick of a fractional presentation clock (12-08): compared raw, the pulse showed only on a presentation exactly on the
+ // tick (paused / stepped), so in playback it was drawn for one presentation or none.
+ const breakTick=Math.floor(clock);
+ const breakImpactFrame=state.depleted&&state.lastHit?.forced===true&&state.lastHit.key[0]===breakTick&&
+  state.lastBreak?.key[0]===breakTick&&state.lastHit.key[1]<=state.lastBreak.key[1];
  const shieldDamage=state.depleted&&!breakImpactFrame?0:state.current;
  const impactFlash=shieldDamage<=0||!state.lastHit||state.timer<0||!flashTicks?0:Math.max(0,1-state.timer/flashTicks);
  // The optional damage-aftermath vector is object-relative. It is useful for

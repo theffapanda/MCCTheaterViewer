@@ -35,9 +35,7 @@
 //  contains none). Per-frame clear location of target 3 is NOT traced.
 const f = Math.fround;
 
-export const D3D11_COMPARISON = Object.freeze({ 1: 'NEVER', 2: 'LESS', 3: 'EQUAL', 4: 'LESS_EQUAL', 5: 'GREATER', 6: 'NOT_EQUAL', 7: 'GREATER_EQUAL', 8: 'ALWAYS' });
-
-export const NATIVE_DEPTH_SURFACE = Object.freeze({
+const NATIVE_DEPTH_SURFACE = Object.freeze({
  dllSha256: 'b209d8454b12dc77e54ccd2c9924ec8d44b8619d21cf98e36ffaf601e67efb63',
  target: 3,
  descriptor: Object.freeze({ table: '0x180967A30', stride: 0x48, flags: 0x721, depthSurface: true, widthDivisor: 1, heightDivisor: 1, sampleCount: 1, format: 0x14, resolutionVariants: 4 }),
@@ -60,34 +58,16 @@ export const NATIVE_DEPTH_SURFACE = Object.freeze({
 });
 
 // 1802AEA80: low six bits of the depth-stencil state word.
-export function decodeNativeDepthState(code) {
- if (!Number.isInteger(code) || code < 0 || code > 0x3F) throw new RangeError('Native depth state code is six bits');
- return { depthEnable: (code & 1) === 1, depthWrite: (code & 2) === 2, func: D3D11_COMPARISON[code >> 2] ?? (code >> 2 === 0 ? 'NONE' : 'UNKNOWN'), code };
-}
 
 // 180277F90 for a given mode and the reversed flag set by 18027632C.
-export function nativeDepthMode(mode, reversed = NATIVE_DEPTH_SURFACE.reversed) {
- const entry = NATIVE_DEPTH_SURFACE.depthModes[mode];
- if (!entry) throw new RangeError('Native depth mode ' + mode + ' not traced');
- return { mode, reversed: !!reversed, ...decodeNativeDepthState(reversed ? entry.reversed : entry.normal),
-  biasSign: reversed ? NATIVE_DEPTH_SURFACE.depthBiasSign.reversed : NATIVE_DEPTH_SURFACE.depthBiasSign.normal };
-}
 
 // D3D [0,1] window depth of a view-space distance d (>0) for the native
 // projection. Reversed: the near/far swap of 1802A6997 (near -> 1, far -> 0).
-export function nativeWindowDepth(distance, { near = NATIVE_DEPTH_SURFACE.projection.near, far = NATIVE_DEPTH_SURFACE.projection.far, reversed = true } = {}) {
- const n = reversed ? far : near, fa = reversed ? near : far;
- return fa / (fa - n) - fa * n / ((fa - n) * distance);
-}
 
 // Column-major matrix (three.js layout) producing D3D-style [0,1] clip depth.
 // Usable in WebGL only with EXT_clip_control ZERO_TO_ONE; three r180 builds
 // the same convention itself when the renderer is created with
 // reversedDepthBuffer:true and the extension exists.
-export function nativeReversedProjectionMatrix({ fovY, aspect, near = NATIVE_DEPTH_SURFACE.projection.near, far = NATIVE_DEPTH_SURFACE.projection.far }) {
- const t = Math.tan(fovY / 2), a = near / (far - near), b = far * near / (far - near);
- return [1 / (aspect * t), 0, 0, 0, 0, 1 / t, 0, 0, 0, 0, a, -1, 0, 0, b, 0];
-}
 
 // What the viewer's WebGL context can represent. Pure: pass the context or a
 // three renderer. three keeps its own extension cache; probing is cheap.

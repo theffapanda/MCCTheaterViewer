@@ -45,16 +45,24 @@ function physicsUsesSystemAge(p){
  for(const id of [0,1]){const property=p.parameters[id];if(!property)continue;const e=property.__enums,b=atob(property.Function.Data);if(b.charCodeAt(0)!==1&&e.InputVariable===1||b.charCodeAt(1)&1&&e.RangeVariable===1||e.OutputModifier&&e.OutputModifierInput===1)used=true;}
  return p.systemAgePhysics=used;
 }
+// The system age at `t` seconds of layer time: equipmentParticles' rule (timed: t / duration, untimed: t / max(duration, t)).
+function systemAgeAt(layer,t){const d=layer.timed?layer.duration:Math.max(layer.duration,t);return d>0?Math.min(1,t/d):0;}
 function stateAt(p,birth,seconds,systemAge,transform){
  const steps=Math.floor(seconds*60+1e-8),remaining=Math.max(0,seconds-steps/60),signature=transform?.signature?.(birth.born),cacheable=!transform||!!signature;
- const dependentAge=physicsUsesSystemAge(p)?systemAge:null;
+ // Each simulated tick uses the system age of ITS frame, as native does (H3EK particle_update_hlsl update_particle_state: one
+ // update per frame from the stored state, with that frame's inputs; the system age is input 1, _state_system_age). The prefix
+ // therefore does not depend on the presented system age, so it stays valid as the system ages. Before (11-28), every tick
+ // used the presented system age, which made the cache miss on every frame for layers whose physics reads system age:
+ // Sandtrap first person, measured in app: 7,890 of 22,113 evaluations re-integrated from birth in 8 s (~74k ticks/s).
  let cache=birth.prefix;
- const same=cacheable&&cache&&cache.steps<=steps&&Object.is(cache.systemAge,dependentAge)&&(!signature?!cache.signature:cache.signature?.length===signature.length&&signature.every((v,i)=>Object.is(v,cache.signature[i])));
- if(!same){cache={steps:0,systemAge:dependentAge,signature:signature?Array.from(signature):null,position:transform?transform.point(birth.position,birth.born):birth.position.slice(),velocity:transform?transform.vector(birth.velocity,birth.born):birth.velocity.slice()};if(cacheable)birth.prefix=cache;}
+ const same=cacheable&&cache&&cache.steps<=steps&&(!signature?!cache.signature:cache.signature?.length===signature.length&&signature.every((v,i)=>Object.is(v,cache.signature[i])));
+ if(!same){cache={steps:0,signature:signature?Array.from(signature):null,position:transform?transform.point(birth.position,birth.born):birth.position.slice(),velocity:transform?transform.vector(birth.velocity,birth.born):birth.velocity.slice()};if(cacheable)birth.prefix=cache;}
  // Random inputs are birth-stable. Only age/system age change during evaluation.
- const a=birth.inputs??=inputs(birth.seed,0,systemAge,p.layer.delay+birth.born,birth.systemSeed,p.layer.effectInputs);a[1]=systemAge;
+ const a=birth.inputs??=inputs(birth.seed,0,systemAge,p.layer.delay+birth.born,birth.systemSeed,p.layer.effectInputs);
+ const ageDependent=physicsUsesSystemAge(p);
  function advance(position,velocity,tick,dt){
-  a[0]=Math.min(1,(tick/60+dt)/birth.life);let acceleration=F.mapRange(p.gpu,11,F.evaluateProperty(p.gpu,11,a),true);if(transform)acceleration=transform.vector(acceleration,birth.born);
+  a[0]=Math.min(1,(tick/60+dt)/birth.life);if(ageDependent)a[1]=systemAgeAt(p.layer,birth.born+tick/60+dt);
+  let acceleration=F.mapRange(p.gpu,11,F.evaluateProperty(p.gpu,11,a),true);if(transform)acceleration=transform.vector(acceleration,birth.born);
   // Literal H3 particle_update order: position, self acceleration, gravity,
   // then saturating linear air friction. Local systems retain local gravity.
   for(let j=0;j<3;j++){position[j]+=velocity[j]*dt;velocity[j]+=acceleration[j]*dt;}
@@ -64,19 +72,24 @@ function stateAt(p,birth,seconds,systemAge,transform){
  while(cache.steps<steps){advance(cache.position,cache.velocity,cache.steps,1/60);cache.steps++;}
  // Fractional presentation steps never contaminate completed simulation ticks.
  const position=cache.position.slice(),velocity=cache.velocity.slice();if(remaining)advance(position,velocity,steps,remaining);
- a[0]=seconds/birth.life;const values=Array.from({length:13},(_,i)=>F.evaluateProperty(p.gpu,i,a));
+ a[0]=seconds/birth.life;a[1]=systemAge;const values=Array.from({length:13},(_,i)=>F.evaluateProperty(p.gpu,i,a));
  const tint=F.mapRange(p.gpu,0,values[0]),color=F.mapRange(p.gpu,3,values[3]),intensity=values[4];
  const frame=frac(values[8])+frac(birth.frameRate*seconds),count=p.layer.frames.length,variant=(p.layer.animationFlags&1?count-1:count)*frame;
  const frameIndex=count===1?0:Math.floor(((variant%count)+count)%count);
- return {id:birth.index,position,velocity,life:birth.life,age:seconds,size:values[2]*values[6],aspect:values[10],color:tint.map((v,j)=>Math.round(F.clamp(v*color[j])*255)/255*intensity),alpha:Math.round(F.clamp(values[1]*values[5])*255)/255*(p.layer.appearanceFlags&64?intensity:1),blackPoint:values[9],palette:values[12],rotation:(frac(values[7])+birth.rotation+birth.rotationRate*seconds)*Math.PI*2,frameIndex,frameBlend:variant-Math.floor(variant),mirrorU:!!(p.layer.appearanceFlags&1)&&random(birth.seed,31)<.5,mirrorV:!!(p.layer.appearanceFlags&2)&&random(birth.seed,32)<.5};
+ // particle_render vertex stage: a particle whose state alpha (m_color.w) is 0 gets a NaN position and is
+ // not drawn, whatever its blend mode (H3EK particle_render_hlsl line 468); a non-model particle is
+ // dropped the same way when intensity-affects-alpha takes it to 0 (line 723). Carrier particles
+ // (alpha 0, white default bitmap, additive) exist only for their attachments.
+ const stateAlpha=Math.round(F.clamp(values[1]*values[5])*255)/255;
+ return {id:birth.index,position,velocity,life:birth.life,age:seconds,size:values[2]*values[6],aspect:values[10],color:tint.map((v,j)=>Math.round(F.clamp(v*color[j])*255)/255*intensity),alpha:stateAlpha*(p.layer.appearanceFlags&64?intensity:1),unrendered:stateAlpha===0||!p.layer.model&&!!(p.layer.appearanceFlags&64)&&intensity===0,blackPoint:values[9],palette:values[12],rotation:(frac(values[7])+birth.rotation+birth.rotationRate*seconds)*Math.PI*2,frameIndex,frameBlend:variant-Math.floor(variant),mirrorU:!!(p.layer.appearanceFlags&1)&&random(birth.seed,31)<.5,mirrorV:!!(p.layer.appearanceFlags&2)&&random(birth.seed,32)<.5};
 }
 function untimedParticleBirths(p,seed,duration){
- const layer=p.layer,key=seed+':untimed';let births=p.births.get(key);
+ const layer=p.layer,key=seed+':untimed',loop=layer.loopingSystemAge===true;let births=p.births.get(key);
  try{
   if(!births){const a=inputs(seed,0,0,0,seed,layer.effectInputs),count=Math.round(evaluate(p.properties.count,a));births=[];
    for(let i=0;i<count;i++){const b=birthState(p,i,0,duration,seed+Math.imul(i+1,69069),seed);if(b)births.push(b);}
    births.emission={a,carry:0,index:count,tick:0,active:p.properties.maxCount?births.slice():null};
-   births.end=0;for(const b of births)births.end=Math.max(births.end,b.born+b.life);
+   births.end=0;births.maxLife=0;for(const b of births){births.end=Math.max(births.end,b.born+b.life);births.maxLife=Math.max(births.maxLife,b.life);}
   }
   const state=births.emission,a=state.a;
   // Every property used by this path is independent of normalized system age.
@@ -84,12 +97,12 @@ function untimedParticleBirths(p,seed,duration){
   // RNG index, emission carry or max-count decision. Retain those births and
   // their exact integration prefixes; reverse seeks use the same history.
   for(let tick=state.tick+1;tick<=Math.ceil(duration*60);tick++){const born=tick/60;if(born>duration+1e-7)break;
-   a[1]=born/duration;a[10]=born;
+   a[1]=loop?0:born/duration;a[10]=born;
    state.carry+=Math.max(0,evaluate(p.properties.rate,a))/60;
    while(state.carry>=1-1e-8){state.carry-=1;const maximum=p.properties.maxCount?Math.floor(evaluate(p.properties.maxCount,a)):0;
     if(maximum>0){let live=0;for(const b of state.active)if(born-b.born<b.life)state.active[live++]=b;state.active.length=live;if(live>=maximum)continue;}
-    const b=birthState(p,state.index,born,duration,seed+Math.imul(state.index+1,69069),seed);state.index++;
-    if(b){births.push(b);state.active?.push(b);births.end=Math.max(births.end,b.born+b.life);}
+    const b=birthState(p,state.index,born,loop?Infinity:duration,seed+Math.imul(state.index+1,69069),seed);state.index++;
+    if(b){births.push(b);state.active?.push(b);births.end=Math.max(births.end,b.born+b.life);if(b.life>births.maxLife)births.maxLife=b.life;}
     if(state.index>65536)throw Error('Native equipment particle count exceeds supported resource budget');
    }
    state.tick=tick;
@@ -105,7 +118,9 @@ function untimedParticleBirths(p,seed,duration){
  }
 }
 function particleBirths(p,seed,duration){
- if(!p.layer.timed&&Number.isFinite(duration)&&duration>=0&&!equipmentParticleInputs(p.layer).includes(1))return untimedParticleBirths(p,seed,Math.min(duration,emissionWindow(p.layer)));
+ // A looping event restarts every cycle, so its system age (input 1) is 0 at every emission (layer.loopingSystemAge,
+ // native-attachment-effects.js): no property varies with the layer's age and the incremental history is exact.
+ if(!p.layer.timed&&Number.isFinite(duration)&&duration>=0&&(p.layer.loopingSystemAge===true||!equipmentParticleInputs(p.layer).includes(1)))return untimedParticleBirths(p,seed,Math.min(duration,emissionWindow(p.layer)));
  const layer=p.layer,emitEnd=Math.min(duration,emissionWindow(layer)),key=birthsKey(layer,seed,duration);let births=p.births.get(key);
  if(!births){const a=inputs(seed,0,0,0,seed,layer.effectInputs),count=Math.round(evaluate(p.properties.count,a));births=[];for(let i=0;i<count;i++){const b=birthState(p,i,0,duration,seed+Math.imul(i+1,69069),seed);if(b)births.push(b);}
   // Integrate the native emission-rate function on fixed 60 Hz ticks. Births
@@ -136,7 +151,8 @@ function particleBirths(p,seed,duration){
 // Exact for this evaluator/seed, including rate-emitted particles after the last
 // initial burst. Avoid a guessed duration cutoff on long recordings and seeking.
 export function equipmentParticleEndAge(layer,seed){
- if(!layer.timed)return Infinity;
+ // A stopped looping layer: emission ended at emissionEnd; its last particles live out.
+ if(!layer.timed)return layer.loopingSystemAge===true&&Number.isFinite(layer.emissionEnd)?(b=>layer.delay+Math.min(b.end,layer.emissionEnd+b.maxLife))(particleBirths(equipmentLayer(layer),seed,layer.emissionEnd)):Infinity;
  return layer.delay+particleBirths(equipmentLayer(layer),seed,layer.duration).end;
 }
 // Resource planning uses the same deterministic births as playback, without
@@ -159,7 +175,17 @@ export function equipmentParticles(layer,age,seed,transform){
  const p=equipmentLayer(layer),elapsed=age-layer.delay;if(elapsed<0)return [];
  const duration=layer.timed?layer.duration:Math.max(layer.duration,elapsed),births=particleBirths(p,seed,duration);
  if(elapsed>=births.end)return [];
- return births.filter(b=>elapsed>=b.born&&elapsed-b.born<b.life).map(b=>stateAt(p,b,elapsed-b.born,duration>0?Math.min(1,elapsed/duration):0,transform));
+ const systemAge=layer.loopingSystemAge===true?0:duration>0?Math.min(1,elapsed/duration):0;
+ // An incremental history is in birth order: only its tail younger than the longest life can be alive, so a long-running
+ // emitter (an attachment burning for a whole life) costs the same on its last frame as on its first.
+ if(births.emission&&births.maxLife>=0){
+  const from=elapsed-births.maxLife,out=[];let lo=0,hi=births.length;while(lo<hi){const mid=(lo+hi)>>1;if(births[mid].born<from)lo=mid+1;else hi=mid;}
+  // The history can reach past this layer's emission end (a run found stopped after a seek ahead): those births are not its.
+  const last=Math.min(elapsed,emissionWindow(layer)+1e-7);
+  for(let i=lo;i<births.length;i++){const b=births[i];if(b.born>last)break;if(elapsed-b.born<b.life)out.push(stateAt(p,b,elapsed-b.born,systemAge,transform));}
+  return out;
+ }
+ return births.filter(b=>elapsed>=b.born&&elapsed-b.born<b.life).map(b=>stateAt(p,b,elapsed-b.born,systemAge,transform));
 }
 // Inputs actually read by the implemented CPU and compiled GPU property paths.
 // Consumers with missing creation scales must skip dependent layers explicitly,

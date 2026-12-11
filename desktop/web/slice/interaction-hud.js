@@ -2,7 +2,7 @@
 // are playback reconstruction; no claim of a native CHUD producer or timing.
 export function drawInteractionPrompt(ctx,font,packet,visible=()=>true){
  const result={visible:false,nativeVerified:false,source:packet?.source??null,candidates:packet?.candidates?.length||0,unsupported:[]};
- const resolver=window.HaloInteractions??window.parent.HaloInteractions;
+ const resolver=window.HaloInteractions??(window.HaloHost||window.parent).HaloInteractions;
  const selected=packet?.candidates?.find(p=>!p.position||visible(p));if(!selected||!resolver)return result;
  const bindings=selected.kind==='boarding-melee'?{0xe45f:'F',0xe445:'F'}:selected.kind==='boarding-grenade'?{0xe456:'G',0xe445:'G'}:{};
  const displayed=selected.kind.startsWith('boarding-')?packet.candidates.filter(p=>p.kind.startsWith('boarding-')&&p.datum===selected.datum):selected.kind==='weapon'?packet.candidates.filter(p=>p.kind==='weapon'&&p.datum===selected.datum):[selected];

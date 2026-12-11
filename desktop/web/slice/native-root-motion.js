@@ -1,15 +1,15 @@
 // Installed22F710/26BFEC/26C138/2330CC. Requires resolved native descriptors
 // and weights; no film-clock cursor, simulationRandom or velocity substitution.
 const f=Math.fround;
-export const NATIVE_ROOT_WEIGHT_SCALE=1/8192; //26C3E4/26C418 literal39000000.
-export function nativeRootPrimaryPackedWeight(additional){
+const NATIVE_ROOT_WEIGHT_SCALE=1/8192; //26C3E4/26C418 literal39000000.
+function nativeRootPrimaryPackedWeight(additional){
  let value=8192;
  for(const e of additional){if(!Number.isInteger(e.animationId)||!Number.isInteger(e.packedWeight)||e.packedWeight< -32768||e.packedWeight>32767)throw Error('Native signed additional ID/weight required');if(e.animationId>=0&&e.packedWeight>0)value=((value-e.packedWeight)<<16)>>16;}
  return value;
 }
 const valid=c=>c&&c.initialized&&c.graphHandle!==0xffffffff&&c.animationId>=0;
-export function nativeRootMotionChannel(manager){return valid(manager?.additional)?manager.additional:valid(manager?.primary)?manager.primary:null;}
-export function nativeResourceMotion(resource,frame){
+function nativeRootMotionChannel(manager){return valid(manager?.additional)?manager.additional:valid(manager?.primary)?manager.primary:null;}
+function nativeResourceMotion(resource,frame){
  const {type,frameCount,values}=resource;
  if(!Number.isInteger(frameCount)||frameCount<1||!Number.isInteger(frame)||frame<0||frame>=frameCount)throw Error('Native root frame outside resource');
  if(!Array.isArray(values)||values.length!==frameCount)throw Error('Native movement frames required');
@@ -20,7 +20,7 @@ export function nativeResourceMotion(resource,frame){
  if(type===3&&row.length===4)return {translation:row.slice(0,3).map(f),yaw:f(row[3])};
  throw Error('Unverified native movement type/layout');
 }
-export function nativeChannelRootMotion(channel,{resource,additional=[]}={}){
+function nativeChannelRootMotion(channel,{resource,additional=[]}={}){
  if(!valid(channel))return {translation:[0,0,0],yaw:0};
  if(!Number.isFinite(channel.speed)||!Number.isFinite(channel.frame))throw Error('Resolved native cursor/speed required');
  const baseWeight=f(nativeRootPrimaryPackedWeight(additional)*NATIVE_ROOT_WEIGHT_SCALE);

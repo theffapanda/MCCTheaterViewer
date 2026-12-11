@@ -16,7 +16,7 @@ import {createNativeObjectUpdateOrder} from './native-object-update-order.js';
 import {nativeWeaponReloadRequests} from './native-weapon-reload-requests.js';
 import {createNativeWeaponMagazineState} from './native-weapon-magazine-state.js';
 
-export const ACCEPTED_STATE_SCHEMA='halo3-native-accepted-weapon-state/v1';
+const ACCEPTED_STATE_SCHEMA='halo3-native-accepted-weapon-state/v1';
 const COVERED_KINDS='weapons,equipment,projectiles,scenery-not-in-lifetimes';
 const HANDS=Object.freeze(['primary','secondary']);
 const objectIndex=objectId=>typeof objectId==='string'?parseInt(objectId.slice(-4),16):null;
@@ -24,7 +24,7 @@ function fnv(h,v){h^=v&0xffff;h=Math.imul(h,16777619)>>>0;h^=(v>>>16)&0xffff;ret
 function digestOf(value){const s=JSON.stringify(value);let h=2166136261;for(let i=0;i<s.length;i++)h=fnv(h,s.charCodeAt(i));return h.toString(16).padStart(8,'0');}
 
 // weapon-state.json identity: schema + map hash must match the film's map.
-export function validWeaponStateAssets(assets,replay){
+function validWeaponStateAssets(assets,replay){
  return !!assets&&assets.schema==='mcc-weapon-state-assets/v1'&&assets.sourceMapHash===replay?.map?.sha256;
 }
 

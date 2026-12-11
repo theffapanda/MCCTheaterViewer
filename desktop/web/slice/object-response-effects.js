@@ -33,7 +33,7 @@ export function objectResponseTable(dispatch){
  return new Map((dispatch?.objectResponseEffects||[]).map(o=>[o.tagIndex,o]));
 }
 // Marker entry {position, forward, up, node}: the named marker, else node 0.
-export function responseMarker(entry,name){return (name?entry?.markers?.[name]:null)||entry?.markers?.['']||null;}
+function responseMarker(entry,name){return (name?entry?.markers?.[name]:null)||entry?.markers?.['']||null;}
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
 const rotate=(pose,v)=>[0,1,2].map(i=>pose.forward[i]*v[0]+pose.left[i]*v[1]+pose.up[i]*v[2]);
 // World frame of a marker on a recorded object pose {position, forward, left, up, scale}:

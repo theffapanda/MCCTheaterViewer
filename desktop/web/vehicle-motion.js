@@ -5,8 +5,8 @@
 //   1. physics-type hook 0x18039AF94. Type 1 (human jeep) 0x1803BC6CC: ground_speed (0x83) at phase
 //      tire position (jeep state +0x2C) / wheel circumference (jeep +0x38; phase 0 unless > 0),
 //      ground_speed_rear (0x274) with the rear position (+0x30), steering (0x7E) at the steering angle
-//      (+0x34). Types 2, 3, 4, 7 and 8 have their own hooks (0x1803BD778, 0x1803BEFA0, 0x1803C05E4,
-//      0x1803C3958, 0x1803C5288), not ported; types 0, 5, 6 and 9 have none.
+//      (+0x34). Types 3 (alien scout, 0x1803BEFA0), 4 (alien fighter, 0x1803C05E4) and 8 (chopper,
+//      0x1803C5288) are ported below; types 2 and 7 (0x1803BD778, 0x1803C3958) are not, and 0, 5, 6, 9 have none.
 //   2. each graph vehicle suspension entry i (graph +0x68, 0x28 bytes): phase = byte vehicle
 //      +0x4F4[i] / 255, 0xFF = 1.
 //   3. acc_front_back/acc_left_right/acc_up_down (0x51..0x53) at vehicle +0x2C8[i]*0.5+0.5 (not ported).
@@ -150,6 +150,20 @@ function steeringStep(state,target,turning,dt){
  const remaining=f(target-next),after=remaining>0?1:remaining<0?-1:0;
  return after===direction?next:target;
 }
+// 0x1803BDC57..CC3 alien scout: the steering angle moves toward the overdampened target with no turn
+// rate: the step is limited to the maximum angle (2*pi when unset) and scaled by max(1 - interpolation
+// scale, 0.1), capped at 1. The vehicle's opening/closing action (0x1803BDCE6) fades the result.
+function scoutSteeringStep(state,target,scout){
+ const one=f(1);let scale=Math.max(f(one-f(scout.interpolationScale.value)),f(.1));if(!(one>scale))scale=one;
+ let limit=f(scout.maximumAngle.value);if(0>f(limit-EPSILON))limit=f(2*Math.PI);
+ const delta=Math.min(limit,Math.max(f(target-state),f(-limit)));
+ return f(f(delta*scale)+f(state));
+}
+// 0x1803C5033..3C507B chopper: wheel speed approaches the drive speed at wheel acceleration * dt.
+function wheelSpeedStep(speed,desired,acceleration,dt){
+ speed=f(speed);desired=f(desired);const delta=f(desired-speed),step=f(f(dt)*f(acceleration));
+ if(delta>step)return f(step+speed);if(f(-step)>delta)return f(speed-step);return desired;
+}
 // 0x1803BC4C4..53B: fmodf by the circumference, + circumference when negative; 0 unless > 0.001.
 function wrapTire(position,circumference){
  const c=f(circumference);if(!(c>f(.001)))return 0;
@@ -190,9 +204,18 @@ function compose({graph,vehicle,base,inputs}){
   if(h.groundSpeedRear!==null)applied.push(applyOverlay(graph,pose,h.groundSpeedRear,tirePhase(inputs.jeep.rearTire,c)));
   if(h.steering!==null)applied.push(applyOverlay(graph,pose,h.steering,inputs.jeep.steering));
  }
+ // 0x1803C5288: ground_speed at wheel position / circumference (0 unless > 0), then steering.
+ if(vehicle.chopper&&inputs.chopper){
+  const h=vehicle.chopper.hooks;
+  if(h.groundSpeed!==null)applied.push(applyOverlay(graph,pose,h.groundSpeed,tirePhase(inputs.chopper.tire,vehicle.chopper.wheelCircumference.value)));
+  if(h.steering!==null)applied.push(applyOverlay(graph,pose,h.steering,inputs.chopper.steering));
+ }
+ // 0x1803BEFA0 and 0x1803C05E4: steering only.
+ const steeringOnly=vehicle.alienScout??vehicle.alienFighter;
+ if(steeringOnly&&Number.isFinite(inputs.steering))applied.push(applyOverlay(graph,pose,steeringOnly.hooks.steering,inputs.steering));
  for(const [k,s]of vehicle.suspension.entries()){const phase=inputs.suspension?.[k];if(phase!==null&&phase!==undefined)applied.push(applyOverlay(graph,pose,s.animation,phase));}
  return {nodes:pose,applied};
 }
-const api={LINEAR_ROTATION_CODECS,snappedFrame,sample,gridRequest,quaternionMix,applyLayer,applyOverlay,overdampen,steeringTarget,steeringStep,wrapTire,tirePhase,decode,quantize,suspensionRay,suspensionCompression,smoothCompression,compose};
+const api={LINEAR_ROTATION_CODECS,snappedFrame,sample,gridRequest,quaternionMix,applyLayer,applyOverlay,overdampen,steeringTarget,steeringStep,scoutSteeringStep,wheelSpeedStep,wrapTire,tirePhase,decode,quantize,suspensionRay,suspensionCompression,smoothCompression,compose};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;root.HaloVehicleMotion=api;
 })(globalThis);

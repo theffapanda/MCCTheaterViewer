@@ -7,7 +7,7 @@ const valid=c=>!!c?.initialized&&c.graphHandle!==-1&&c.graphHandle!==0xffffffff&
 const running=c=>valid(c)&&!!(c.flags&1)&&!(c.stateFlags&5);
 // 382F00: category notification receives zero, action notification receives
 // the event mask. Re-read type after the category callback can replace it.
-export function dispatchNativeTaskEvents(task,mask,runtime){
+function dispatchNativeTaskEvents(task,mask,runtime){
  if(!task||!nativeTaskActive(task))return;
  const callback=runtime.categoryEvents(task.motorType,task.category);
  if(callback)callback(task,0);
@@ -15,7 +15,7 @@ export function dispatchNativeTaskEvents(task,mask,runtime){
 }
 // 399FFC, after graph advancement. Callbacks are synchronous and channel
 // objects remain mutable: a replaced action must survive old-action cleanup.
-export function updateNativeTaskChannels(unit,manager,runtime){
+function updateNativeTaskChannels(unit,manager,runtime){
  if(!Array.isArray(unit.tasks)||unit.tasks.length!==4||!Number.isInteger(manager.flags)||!Number.isInteger(unit.objectType))throw Error('Native graph/task context required');
  let active=false;
  for(let slot=0;slot<4;slot++){

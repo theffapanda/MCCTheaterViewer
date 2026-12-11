@@ -15,7 +15,6 @@
 //   accessor supplies a separately labelled approximate motor continuation where
 //   native update phase/collision/scripted state is unavailable.
 // The machine's nodes are posed by that one animation frame; nothing else moves them.
-export const DEVICE_ANIMATION={mode:'any',weaponClass:'any',weaponType:'any',positionLabel:'position',powerLabel:'power',name:'device:position'};
 export function deviceAnimationFrame(position,frameCount,reversed){
  if(!Number.isFinite(position)||!Number.isInteger(frameCount)||frameCount<1)return null;
  const f=Math.fround(reversed?Math.fround(1-position):position),last=frameCount-1;
@@ -27,30 +26,3 @@ export function deviceAnimationFrame(position,frameCount,reversed){
 // devices: replay.nativeDevices (for creation placement); accessors: createNativeFilmAccessors(replay).
 // Group-only updates leave position 'unresolved' (native group integration untraced);
 // render those at the newest earlier film-replicated bit-14 value and report it.
-function lastResolvedPosition(device,key){
- let found=null;
- for(const st of device?.states??[]){if(st.key[0]>key[0]||st.key[0]===key[0]&&st.key[1]>key[1])break;if(st.raw?.[14]!==undefined)found=st;}
- if(!found)return null;
- const q=found.raw[14],steps=16383;// 0xA35F8, 14 bits, exact_midpoint=false
- return {value:q<=0?0:q>=steps?1:Math.fround(Math.fround(q)/steps),key:found.key};
-}
-export function sampleDeviceMachines(accessors,devices,tick,order=Infinity,table={}){
- const byId=new Map((devices?.devices??[]).map(d=>[d.id,d])),out=[];
- for(const s of accessors?.sampleDevices?.(tick,order)??[]){
-  const d=byId.get(s.lifetimeId),placement=s.scenarioPlacement??d?.creation?.scenarioPlacement??null,row=placement==null?null:table[placement];
-  const unresolved=[];
-  if(placement==null)unresolved.push('scenario-placement');
-  else unresolved.push('placement-to-machine-palette-mapping');// A: datum -> placement mapping
-  if(!row||!Number.isInteger(row.flags))unresolved.push('placement-flags-position-reversed');
-  if(!row||!Number.isInteger(row.frameCount))unresolved.push('device-position-animation-frame-count');
-  if(row&&Number.isInteger(row.tagIndex)&&row.tagIndex!==s.tagIndex)unresolved.push('tag-mismatch');
-  let position=s.position?.source==='film-replicated'?{value:s.position.value,key:s.position.key,held:false}:null;
-  if(!position){unresolved.push('position-'+(s.position?.reason?'group-integrated':'unresolved'));const held=lastResolvedPosition(d,[tick,order]);if(held)position={...held,held:true};}
-  const reversed=row&&Number.isInteger(row.flags)?!!(row.flags&8):false;
-  const frame=position?deviceAnimationFrame(position.value,row?.frameCount,reversed):null;
-  out.push({objectId:s.objectId,lifetimeId:s.lifetimeId,tagIndex:s.tagIndex,scenarioPlacement:placement,variantIndex:s.variantIndex??d?.creation?.variantIndex??null,
-   position:position?.value??null,positionKey:position?.key??null,positionHeldFromEarlierSample:!!position?.held,power:s.power?.value??null,reversed,
-   animation:DEVICE_ANIMATION.name,frame,status:unresolved.length?'approximate':'native',unresolved});
- }
- return out;
-}

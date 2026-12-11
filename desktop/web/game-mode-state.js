@@ -19,7 +19,6 @@ function wrapperByte(replay,offset){
 }
 function wrapperInt16(replay,offset){const lo=wrapperByte(replay,offset),hi=wrapperByte(replay,offset+1);if(lo===null||hi===null)return null;const v=lo|hi<<8;return v>=32768?v-65536:v;}
 function bitValue(data,bit,key){return latest(data?.bits?.[bit],key)?.value??null;}
-function bitRow(data,bit,key){return latest(data?.bits?.[bit],key);}
 // Shared prefix group 0 (0x93abc / apply 0x2037cc): state+2 -> G+8 active
 // designator mask, state+A[9] -> G+10 team per designator slot.
 function designators(data,key){
@@ -270,9 +269,14 @@ function waypointTrait(replay,{vip=false,vipHasUnit=null,designator=null,insideV
  *  0x1ae964 = team game (0xd2b34) && wrapper+0x1C1 == 1.
  *  custom a = levels > 1 && next != -1. Then, only when wrapper+0x1CE != -1: custom c when
  *  wrapper+0x1C1 == 2 || 0x1ae964, else custom b. Token U+E470 (table 0x1808066d0 -> 0x1802ea528):
- *  seconds = wrapper+0x1C1 == 2 ? G+E422 : G+E428[player], formatted "%d:%02d" (0x180805c08). */
+ *  seconds = wrapper+0x1C1 == 2 ? G+E422 : G+E428[player], formatted "%d:%02d" (0x180805c08).
+ *  Token U+E471 (0x1802ea5b4, the whole string gun_game_next_tier): level record of the next tier
+ *  (0x1aeb74: primary, secondary, third weapon tag, equipment tag) -> " <char> " for each non-zero
+ *  character, in this order: secondary definition +0x120 (secondary != -1), primary definition +0x11C,
+ *  equipment definition +0x11C (equipment != -1). Characters = replay.map.itemHudIcons[tag]
+ *  (tools/worker-item-hud-icons-patch.cjs). */
 function gunGameChud(replay,data,{slot,teamScore=null,playerScore=null,roundStartPeriod=null,clock,order=Infinity}){
- const out={customA:false,customB:false,customC:false,timerText:null,unresolved:[],source:'0x1ad784'};
+ const out={customA:false,customB:false,customC:false,timerText:null,nextTier:null,nextTierText:null,unresolved:[],source:'0x1ad784'};
  if(replay?.gameVariant?.engineType!==12||data?.entityType!==10){out.unresolved.push('not-gun-game');return out;}
  if(roundStartPeriod!==false){out.unresolved.push(roundStartPeriod?'round-start-period-holds-previous-bits':'round-start-period-unavailable');return out;}
  const s=sample(data,clock,order)?.gunGame,mode=wrapperByte(replay,0x1c1),killsByte=wrapperByte(replay,0x1c0),timeLimit=wrapperInt16(replay,0x1ce);
@@ -281,12 +285,21 @@ function gunGameChud(replay,data,{slot,teamScore=null,playerScore=null,roundStar
  const levels=s.levels.length,last=levels-1,perTier=[1,2,3,5][killsByte]??10;
  const shared=!!replay.gameVariant.teamsEnabled&&mode===1;
  let tier;
- if(mode===2){tier=s.globalLevelE420;if(tier==null){out.unresolved.push('gun-game-global-level-unavailable');return out;}}
+ // G+E420 is replicated only once it changes; the engine clears its gun game globals at init (memset of G+E19C..), so no
+ // row yet means level 0. Engine video (Assembly asq_descent_4127F544, ticks 1700..1796, first row at 1799): the timer
+ // "NEXT SHARED TIER IN 0:00" and the next tier's icons are already drawn.
+ if(mode===2)tier=s.globalLevelE420??0;
  else{const score=shared?teamScore:playerScore;if(!Number.isFinite(score)){out.unresolved.push(shared?'team-score-unavailable':'player-score-unavailable');return out;}
   tier=Math.min(score<0?0:Math.trunc(score/perTier),last);}
  const next=tier<last?tier+1:mode===2?0:-1;
  if(levels<=1)return out;
- out.customA=next!==-1;
+ out.customA=next!==-1;out.nextTier=next;
+ const level=next>=0&&next<levels?s.levels[next]:null,icons=replay.map?.itemHudIcons;
+ if(level&&icons){const icon=(tag,k)=>Number.isInteger(tag)&&tag!==-1?icons[tag&0xffff]?.[k]??null:0;
+  const chars=[icon(level.weapons?.[1],1),icons[level.weapons?.[0]&0xffff]?.[0]??null,icon(level.equipment,0)];
+  if(chars.some(c=>c===null))out.unresolved.push('gun-game-item-icon-unavailable');
+  else out.nextTierText=chars.filter(c=>c!==0).map(c=>' '+String.fromCharCode(c)+' ').join('');}
+ else if(level)out.unresolved.push('gun-game-item-icons-unavailable');
  if(out.customA&&timeLimit!==-1){out.customC=mode===2||shared;out.customB=!out.customC;}
  const seconds=mode===2?s.valueE422:Number.isInteger(slot)?s.playerSecondsE428?.[slot]:null;
  if(Number.isInteger(seconds)){const m=Math.trunc(seconds/60);out.timerText=m+':'+String(seconds-m*60).padStart(2,'0');}

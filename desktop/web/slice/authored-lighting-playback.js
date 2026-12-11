@@ -1,7 +1,7 @@
-import {NativeObjectLighting,nativePeriodicTable} from './native-object-lighting.js';
+import {NativeObjectLighting,nativePeriodicTable,lightingViewKey} from './native-object-lighting.js';
 import {NativeFrameState} from './native-frame-state.js';
 import {NativeWorldPass} from './native-world-pass.js';
-import {ViewerExposureClock,seedViewerExposure} from './viewer-exposure-state.js';
+import {ViewerExposureClock,seedViewerExposure,ViewerExposureHistory,replayViewerExposure} from './viewer-exposure-state.js';
 import { gpuLog } from './gpu-log.js';
 import {motionBlurAvailability} from './motion-blur-history.mjs';
 import {accumulateAreaScreenEffects,cameraEyeForward} from './area-screen-effects.js';
@@ -13,15 +13,18 @@ import {NativeDynamicLights,viewScaleFromCamera} from './native-dynamic-lights.j
 // distinction visible; it is not a native frame checkpoint or parity claim.
 export class AuthoredLightingPlayback {
  constructor(renderer,local,refresh=()=>{}){
-  this.renderer=renderer;this.local=local;this.api=window.parent;this.refresh=refresh;
+  this.renderer=renderer;this.local=local;this.api=(window.HaloHost||window.parent);this.refresh=refresh;
   this.frames=new NativeFrameState();this.world=new NativeWorldPass(renderer,{getBuffers:()=>{const ldr=this.post?.targets?.get('sceneLdr'),hdr=this.post?.targets?.get('sceneHdr');return ldr&&hdr?{ldr,hdr}:null;}});
   this.post=new this.api.Halo3Postprocess(renderer.getContext(),{deferCompilation:true});this.sequence=0;
   // Objects require their authored albedo, probes and BRDF independently of
   // the baked map. Keep an explicit diagnostic opt-out, not a generic default.
   this.objects=window.HaloPrototype?.objectLighting===false?null:new NativeObjectLighting(local);
   this.exposureClock=new ViewerExposureClock();
+  // Per-tick exposure targets of forward playback for the seek replay (viewer-exposure-state.js).
+  // HaloPrototype.exposureSeekReplay=false restores the converged seed alone.
+  this.exposureHistory=new ViewerExposureHistory();
 
-  this.status={mode:'authored-postprocess',nativeFrameParity:false,objectMaterials:this.objects?'authored map queries and supported material bindings; partial shader coverage':'simple ambient lighting; object probes disabled for playback',objects:this.objects?.status??{state:'disabled'},cameraHistory:'viewer-initialized',unsupported:null};
+  this.status={mode:'authored-postprocess',nativeFrameParity:false,objectMaterials:this.objects?'authored map queries and supported material bindings; partial shader coverage':'simple ambient lighting; object probes disabled for playback',objects:this.objects?.status??{state:'disabled'},cameraHistory:'viewer-initialized',unsupported:null};Object.defineProperty(this.status,'exposureHistory',{value:this.exposureHistory,enumerable:false});// diagnostics: per-tick targets for MCC comparison
  }
  async prepare(scene,onStage,{visibleOnly=true,nativeProjection=false,expectedGeneration=null,currentGeneration=null}={}){
    const startedAt=performance.now();
@@ -95,6 +98,20 @@ export class AuthoredLightingPlayback {
   frames.restore({identity:s.sourceMapHash,gradingClock:{initialized:false,lastSeconds:0},grading:{lifecycle:{cachedEnabled:true,requestedEnabled:true,dirty:false,blend:1,resourcePairs:[[0,1],[2,3],[4,5]]},volumes:[volume,volume]},views:[{id:'viewer',cameraState:state,gradingHeader:selected.header}]});
   if(frames===this.frames)this.view=view;return view;
  }
+ // Host-drawn multi-view tiles (slice/native-tile-exposure.js): the map's camera-fx data, the main view's camera tag and the last
+ // frame's inputs, so each tile can run the native per-window exposure state at its own camera location.
+ tileExposureContext(){
+  const s=this.local?.scene,spatial=s?.lightingSpatial;if(!this.view||!spatial||!s.cameraFx||!this.lastInputs)return null;
+  const mask=spatial.bsps.reduce((m,b)=>m|(1<<b.index),0),locate=this.api.Halo3Spatial.locate;
+  const C=this.api.Halo3FinalComposite,area=this.lastAreaScreen;
+  // A tile's screen-effect accumulator at its own eye / forward with its own first-person owner: the additional stops for its camera
+  // update and its composite terms (hue columns, contrast), as the main view's frameContext derives them. Area effects off: none.
+  const screen=area&&C?(eye,forward,firstPersonTrackId)=>{
+   const r=accumulateAreaScreenEffects(C,area.datums,eye,forward,{firstPersonTrackId,globalScreenEffect:area.global}),acc=r.screen;
+   return {additionalStops:acc[0],composite:{hueColumns:C.hueColumns([0,1,1,1,1],acc).flat().map(Number),contrast:C.compositeParameters(1,true,acc).contrast},applied:r.applied.length};
+  }:null;
+  return {api:this.api.Halo3Exposure,spatial,cameraFx:s.cameraFx,view:this.view,inputs:this.lastInputs,screen,locate:(position,previous)=>locate(spatial,position,mask,previous)};
+ }
   exposureTarget(camera,effectTime,environment,world,{fullKey=true}={}){
   const {worldCamera,clock,viewKey='viewer'}=world;
   // v8: no token comparison is consumed while there is no preparation request.
@@ -127,13 +144,24 @@ export class AuthoredLightingPlayback {
   request.abort.abort();if(request.token)this.post.cancelExposureReadback(request.token);request.state='cancelled';request.reason=reason;request.timings.phase='cancelled';request.timings.elapsedMs=performance.now()-request.timings.startedAt;
   this.exposurePreparation=null;this.forceFreshExposure=!this.view;
  }
-  frameContext(camera,effectTime,environment,world,target){
+  frameContext(camera,effectTime,environment,world,target,carry=false){
   const {scene,worldCamera,clock,viewKey='viewer',seekEpoch=null,camoPass}=world;
   if(this.disposed||!this.post.program)throw Error('Prepared authored lighting required before rendering');
   this.local.programPreparation.requireReady(this.local.program);if(camera.nativeViewProjection)this.local.nativeDepthProgram();
   // Reject unsupported scene ownership before advancing camera checkpoints.
   if(scene.background||scene.overrideMaterial)throw Error('Scene pass requires explicit background/override ownership');
-   if(this.objects){this.objects.update(scene,{clock,worldCamera,foregroundPass:world.foregroundPass,height:this.renderer.domElement.height,seekEpoch,cullLighting:world.cullLighting===true});this.status.objects=this.objects.status;}
+   // Stage 3: a tile that reuses the presented tick (world.sharedLighting) keeps the object lighting
+   // the presented draw computed for every object (that draw lights uncullled while tiles are shown).
+   // Per-tick lighting (11-22, lightingViewKey): a culled presented draw is reused too when the view and the lighting
+   // instance's state are the same (HaloPrototype.lightingPerTick=false keeps the full-only rule).
+   const last=this.lastObjectLighting,cull=world.cullLighting===true,height=this.renderer.domElement.height;
+   const lightingKey=this.objects&&cull?lightingViewKey(worldCamera,world.foregroundPass,height,cull):null;
+   const shared=world.sharedLighting===true&&last&&last.clock===clock&&last.scene===scene&&(last.full||(window.HaloPrototype?.lightingPerTick!==false&&!!this.objects&&last.viewKey===lightingKey&&last.objectsKey===this.objects.updateKey()));
+   // Host-owned object lighting (world.hostLighting: native-only mode with the host's lighting resources ready): the host
+   // advances the probe caches from the packet's roots; the JS keeps only hostUpdate's remainder.
+   if(this.objects&&!shared&&world.hostLighting===true&&typeof this.objects.hostUpdate==='function'&&this.objects.hostUpdate(clock)){this.status.objects=this.objects.status;this.lastObjectLighting={clock,scene,full:!cull,viewKey:lightingKey,objectsKey:this.objects.updateKey()};}
+   else if(this.objects&&!shared){this.objects.update(scene,{clock,worldCamera,foregroundPass:world.foregroundPass,height,seekEpoch,cullLighting:cull});this.status.objects=this.objects.status;this.lastObjectLighting={clock,scene,full:!cull,viewKey:lightingKey,objectsKey:this.objects.updateKey()};}
+   else if(this.objects&&shared){const s=this.objects.status;s.sharedDraws=(s.sharedDraws||0)+1;if(!last.full)s.perTickSkips=(s.perTickSkips||0)+1;}
    // GPU simple dynamic lights (slice/native-dynamic-lights.js; HaloPrototype.dynamicLights=false turns
    // them off): one per-view list for the map pass and every object material. Orthographic orbit views
    // have no native projected-size priority and get none. A failure leaves this frame unlit by dynamic
@@ -141,7 +169,7 @@ export class AuthoredLightingPlayback {
    let simpleLights=null;
    if(world.dynamicLights&&this.objects?.queries){
     if(worldCamera.isOrthographicCamera)this.status.dynamicLights={state:'unsupported',reason:'orthographic view'};
-    else try{this.dynamicLights??=new NativeDynamicLights();this.dynamicLights.update({...world.dynamicLights,queries:this.objects.queries,throttle:this.local.scene.performanceThrottle,periodicTable:nativePeriodicTable(),clock,eye:worldCamera.position.toArray(),viewScale:viewScaleFromCamera(worldCamera)});this.status.dynamicLights=this.dynamicLights.status;if(this.dynamicLights.count)simpleLights=this.dynamicLights;}
+    else try{this.dynamicLights??=new NativeDynamicLights();this.dynamicLights.update({...world.dynamicLights,queries:this.objects.queries,throttle:this.local.scene.performanceThrottle,periodicTable:nativePeriodicTable(),clock,eye:worldCamera.position.toArray(),viewScale:viewScaleFromCamera(worldCamera)});this.status.dynamicLights=this.dynamicLights.status;if(this.dynamicLights.count||this.dynamicLights.candidates?.length)simpleLights=this.dynamicLights;}
     catch(error){this.status.dynamicLights={state:'error',reason:error.message};}
    }else if(this.status.dynamicLights)this.status.dynamicLights={state:'disabled'};
    this.local.simpleLights=simpleLights;this.objects?.setSimpleLights?.(simpleLights);
@@ -152,18 +180,23 @@ export class AuthoredLightingPlayback {
   // object probes remain explicit; never change the whole frame's lighting.
   const exposureClock=Object.assign(new ViewerExposureClock(),this.exposureClock),timing=exposureClock.sample(clock,viewKey,target.cameraKey,seekEpoch);
   if(this.forceFreshExposure)timing.fresh=true;
-  const fresh=!this.view||timing.fresh,frames=fresh?new NativeFrameState():this.frames,view=fresh?this.initialize(location,frames):this.view;
+  // carry: draw with the committed (previous view's) camera state while a new
+  // view's seed is still being measured.
+  const fresh=!carry&&(!this.view||timing.fresh),frames=fresh?new NativeFrameState():this.frames,view=fresh?this.initialize(location,frames):this.view;
   const gl=this.renderer.getContext(),C=this.api.Halo3FinalComposite;
    // Area screen effects near this view (halo3.dll 0x18028572F -> 0x1801C64E8): accumulator [0] is the
    // camera update's additional stops (0x1802847A8, camera +0x284); the rest feeds the composite.
    // Default on; HaloPrototype.areaScreenEffects=false restores the prior neutral screen-effect base.
    const areaEnabled=globalThis.window?.HaloPrototype?.areaScreenEffects!==false;
    const {eye,forward}=cameraEyeForward(worldCamera),areaScreen=areaEnabled?accumulateAreaScreenEffects(C,world.areaScreenEffects,eye,forward,world.areaScreenView):{screen:C.screenEffectBase(),applied:0,unsupported:['opt-in-unverified-against-mcc']},screen=areaScreen.screen;
+   // The frame's datums and view inputs, kept for the host-drawn tiles (tileExposureContext().screen): each tile is a render window
+   // whose accumulator is its own eye's (0x1801C64E8 runs once per view render).
+   this.lastAreaScreen=areaEnabled?{datums:world.areaScreenEffects,global:world.areaScreenView?.globalScreenEffect??null}:null;
    this.status.areaScreenEffects={enabled:areaEnabled,applied:areaScreen.applied,unsupported:areaScreen.unsupported,accumulator:screen,firstPersonTrackId:world.areaScreenView?.firstPersonTrackId??null,global:world.areaScreenView?.globalScreenEffect?.source??null};
-   const inputs={scriptFlags:0,debugLock:false,tickRate:60,scriptMix:0,scriptStops:0,scriptOffset:0,scriptGain:1,brightnessStops:Math.log2(this.local.exposure||1),additionalStops:screen[0],globalGain:1,scaleOverrideEnabled:false,scaleOverride:1};
+   const inputs={scriptFlags:0,debugLock:false,tickRate:60,scriptMix:0,scriptStops:0,scriptOffset:0,scriptGain:1,brightnessStops:Math.log2(this.local.exposure||1),additionalStops:screen[0],globalGain:1,scaleOverrideEnabled:false,scaleOverride:1};this.lastInputs=inputs;
   // FXAA: native rasterizer\shaders\fxaa (halo3-postprocess.js fxaaFragment) when the user's MCC
   // Halo 3 AntiAliasing is on; HaloPrototype.fxaa overrides it.
-  const mccSettings=globalThis.window?.HaloMccVideoSettings??globalThis.window?.parent?.HaloMccVideoSettings??null;
+  const mccSettings=globalThis.window?.HaloMccVideoSettings??((globalThis.HaloHost||globalThis.window?.parent)||globalThis.window?.parent)?.HaloMccVideoSettings??null;
   const fxaa=globalThis.window?.HaloPrototype?.fxaa??mccSettings?.antiAliasing===true;
   const composite={...C.compositeParameters(inputs.globalGain,true,screen),hueColumns:C.hueColumns([0,1,1,1,1],screen),gradingBlend:1,fxaa:fxaa===true};
   const input={updateCamera:false,view,location,inputs,composite,gradingTime:{active:true,ticks:timing.tick,tickDuration:1/60},hdrScale:128,yDirection:-1,resourceId:null};
@@ -177,7 +210,10 @@ export class AuthoredLightingPlayback {
   // until the meter matches native frames.
    const lowWidth=Math.max(1,Math.floor(output.width/128)),lowHeight=Math.max(1,Math.floor(output.height/128));
    this.status.meterSampling=lowWidth<4||lowHeight<8?'viewer minimum 4x8 footprint; native tiny-viewport behavior unverified':'native source-texel footprint';
-   const mapOptions={clipGeometry:false,effectTime,environment,managedState:true,nativeGameMode:2,viewerMeterMinimumFootprint:true,drawPhaseTimings:world.drawPhaseTimings??null,drawWorld:frame=>{
+   const mapOptions={clipGeometry:false,effectTime,environment,managedState:true,flareCamera:worldCamera,nativeGameMode:2,viewerMeterMinimumFootprint:true,drawPhaseTimings:world.drawPhaseTimings??null,replayTick:world.mapReplayTick===true,nativeOnly:world.nativeOnly===true,nativeMeter:world.nativeMeter??null,drawWorld:frame=>{
+    // The shared depth holds the authored map and actor geometry here, before the world's
+    // objects and effects draw into it: the soft-particle depth input (NativeParticleDepth).
+    world.adoptSceneDepth?.(frame);
     this.objects?.syncAtmosphere();this.objects?.syncMinimumLighting(frame.profile,world.minimumLighting);
     // C-3 projected shadows: albedo/normal pass + structure depth before the
     // world (objects/actors), caster/volume/receiver after it (LocalScene
@@ -185,16 +221,19 @@ export class AuthoredLightingPlayback {
     // renderer.resetState(), which the shadow passes rely on instead of
     // per-pass GL state queries). Shadow failures leave the frame
     // unshadowed; a throwing world pass aborts the frame either way.
-    const shadows=this.objects?.beginPlaybackShadows?.({gl:frame.gl,post:this.post,frame,mapCamera:frame.camera,bounds:data.bounds,mapOptions,worldCamera,resetState:()=>this.renderer.resetState()})??null;
-    try{return this.world.draw(scene,worldCamera,frame,{camoPass,foregroundPass:world.foregroundPass,drawPhaseTimings:mapOptions.drawPhaseTimings});}
-    finally{if(shadows)this.objects.endPlaybackShadows(shadows,frame,this.post);}
+    // Native-only delta tick (preview.js nativeDeltaCapture): the retained picture refreshed in place; no world pass.
+    if(frame.nativeOnly&&world.nativeDelta===true&&typeof world.nativeDeltaCapture==='function'){const delta=world.nativeDeltaCapture();mapOptions.drawPhaseTimings?.nativeMark('native-world-delta');return {delta};}
+    const shadows=frame.nativeOnly?null:this.objects?.beginPlaybackShadows?.({gl:frame.gl,post:this.post,frame,mapCamera:frame.camera,bounds:data.bounds,mapOptions,worldCamera,resetState:()=>this.renderer.resetState()})??null;
+    mapOptions.drawPhaseTimings?.nativeMark('native-shadows-begin');
+    try{const result=this.world.draw(scene,worldCamera,frame,{camoPass,foregroundPass:world.foregroundPass,drawPhaseTimings:mapOptions.drawPhaseTimings,viewHiddenRoots:world.viewHiddenRoots??null,sharedLighting:world.sharedLighting===true,replayTick:world.replayTick===true,tickKey:clock+'|'+(seekEpoch??'')+'|'+(this.objects?.status?.frames??0),tileCache:world.tileCache??null});mapOptions.drawPhaseTimings?.nativeMark('native-world-pass');return result;}
+    finally{if(shadows){this.objects.bindlessRender??=(scene,camera,options)=>this.world.renderBindless(scene,camera,options);this.objects.endPlaybackShadows(shadows,frame,this.post);}}
    }};
   const render=(native,outputTarget=output)=>this.local.drawNativeCamera(camera,data.bounds,mapOptions,native,this.post,null,outputTarget);
   return {data,spatial,location,view,frames,exposureClock,timing,fresh,input,output,mapOptions,render};
  }
  ensureExposurePrepared(camera,effectTime,environment,world){
   const target=this.observeExposureTarget(camera,effectTime,environment,world),previous=this.exposurePreparation;
-  if(previous){if(previous.state==='error')throw Error(previous.reason);return previous.state==='ready';}
+  if(previous){if(previous.state==='error')throw Error(previous.reason);return previous.state==='ready'||previous.carry===true&&!!this.view;}
   // Check freshness without advancing the committed clock or camera state.
   const clock=Object.assign(new ViewerExposureClock(),this.exposureClock),timing=clock.sample(world.clock,world.viewKey??'viewer',target.cameraKey,world.seekEpoch??null);
   if(this.view&&!timing.fresh&&!this.forceFreshExposure)return true;
@@ -202,18 +241,33 @@ export class AuthoredLightingPlayback {
   // Plain string frameToken callers retain the same immutable request identity.
    target.key=this.exposureTarget(camera,effectTime,environment,world).key;
    target.frameToken=world.frameToken??null;
-  const request={target,exposureClock:clock,state:'preparing',abort:new AbortController(),timings:{startedAt:performance.now(),phase:'native-first-use',clock:world.clock,viewKey:world.viewKey??'viewer'}};this.exposurePreparation=request;
+  // A seek or a view switch used to hold the old picture until this seed was
+  // measured (a provisional scene draw, a meter readback, then the real draw).
+  // With a committed camera state available, the new view is drawn at once
+  // with that carried exposure and the seed is measured afterwards; the next
+  // draw commits it. The native camera update also starts a new view from the
+  // previous state and adapts (viewer-exposure-state.js); the seed is its
+  // converged limit. HaloPrototype.exposureCarryFirstFrame=false restores the hold.
+  const carry=!!this.view&&globalThis.window?.HaloPrototype?.exposureCarryFirstFrame!==false;
+  const request={target,carry,exposureClock:clock,state:'preparing',abort:new AbortController(),timings:{startedAt:performance.now(),phase:'native-first-use',clock:world.clock,viewKey:world.viewKey??'viewer'}};this.exposurePreparation=request;
   this.status.freshDrawTimings=request.timings;const history=this.status.freshDrawHistory??=[];if(history.length>=8)history.splice(1,1);history.push(request.timings);
   const check=()=>{if(this.disposed||request.abort.signal.aborted||this.exposurePreparation!==request)throw Error('Viewer exposure preparation cancelled');};
-  request.promise=(async()=>{
+  const measure=async()=>{
    check();let cleanup;
    // Prepare the real native surface/MRT pipeline in private targets before
    // submitting the whole map. The checkpoint and meter are untouched here.
-   try{cleanup=world.beforeProvisional?.();check();request.context=this.frameContext(camera,effectTime,environment,world,target);const gl=this.renderer.getContext();request.rasterState={depthFunction:gl.getParameter(gl.DEPTH_FUNC),depthClear:gl.getParameter(gl.DEPTH_CLEAR_VALUE),depthRange:Array.from(gl.getParameter(gl.DEPTH_RANGE))};}
+   try{cleanup=world.beforeProvisional?.();check();request.context=this.frameContext(camera,effectTime,environment,world,target);const gl=this.renderer.getContext();request.rasterState={depthFunction:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_FUNC),depthClear:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_CLEAR_VALUE),depthRange:Array.from((globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_RANGE))};}
    finally{try{if(typeof cleanup==='function')cleanup();}finally{this.renderer.resetState();}}
    const context=request.context;
    const E=this.api.Halo3Exposure,state=context.frames.views.get('viewer').cameraState,profile={...E.frameFactors({...context.input.inputs,...state}),bloom:{...E.bloomParameters(state,context.input.inputs),hdrScale:context.input.hdrScale,yDirection:context.input.yDirection}};
    await this.local.prepareNativeSurfaceFirstUse(camera,context.data.bounds,context.mapOptions,profile,this.post,context.output,{signal:request.abort.signal,rasterState:request.rasterState,onProgress:progress=>{request.timings.nativeFirstUse=progress;}});check();
+   // The seed is meant to be the converged limit of the native update on a held view (285378->2877EC->287288
+   // runs on every rendered view, no pause gate): stops s with a + s - m(s) = s, clamped. One step from the
+   // provisional's stops assumes the meter moves one stop per stop; measured ~0.94 (Standoff round 4: 240 seeded
+   // 2.81, its own frame then metered a further +0.17; 566 3.29 -> 3.49). So re-render at the seed and seed again
+   // until it moves < 0.01 stop (2 passes reach that; at most 3). HaloPrototype.viewerSeedPasses overrides.
+   const seedPasses=Math.max(1,Math.min(6,Math.trunc(globalThis.window?.HaloPrototype?.viewerSeedPasses??3)));let meter=null;request.timings.seedPasses=[];
+   for(let pass=0;pass<seedPasses;pass++){
    request.timings.phase='provisional-submit';const provisionalStartedAt=performance.now();cleanup=null;
    // Every provisional still draws the complete radiance scene and the exact
    // six FP16 reductions. The verified warm path omits only downstream bloom
@@ -225,13 +279,31 @@ export class AuthoredLightingPlayback {
    context.input.resourceId=31;const result=context.frames.submit(context.data.sourceMapHash,'viewer',context.input,native=>context.render(native,output));request.timings.meterOnly=result.viewerExposureMeterOnly===true;}
    finally{if(hadMeterOnly)context.mapOptions.viewerExposureMeterOnly=previousMeterOnly;else delete context.mapOptions.viewerExposureMeterOnly;try{if(typeof cleanup==='function')cleanup();}finally{this.renderer.resetState();}}
    request.token=this.post.exposureReadbackToken(31);request.timings.provisionalSubmitMs=performance.now()-provisionalStartedAt;request.timings.phase='meter-fence';
-   const meterStartedAt=performance.now(),meter=await this.post.waitExposureReadback(request.token,{signal:request.abort.signal,onProgress:progress=>Object.assign(request.timings,{meterPolls:progress.polls,meterWaitMs:progress.elapsedMs,meterPollMaxMs:Math.max(request.timings.meterPollMaxMs||0,progress.pollMs)})});check();
+   const meterStartedAt=performance.now();meter=await this.post.waitExposureReadback(request.token,{signal:request.abort.signal,onProgress:progress=>Object.assign(request.timings,{meterPolls:progress.polls,meterWaitMs:progress.elapsedMs,meterPollMaxMs:Math.max(request.timings.meterPollMaxMs||0,progress.pollMs)})});check();
    request.timings.meterReadbackMs=performance.now()-meterStartedAt;request.timings.phase='exposure-seed';
    const checkpoint=context.frames.snapshot(),{layers,palette}=this.api.Halo3Exposure.resolveLayers(context.data.cameraFx,context.spatial,context.location,context.view);
-   checkpoint.views[0].cameraState=seedViewerExposure(this.api.Halo3Exposure,checkpoint.views[0].cameraState,layers,palette,context.input.inputs,meter.value);context.frames.restore(checkpoint);context.meterLog=meter.value;
+   const renderedStops=checkpoint.views[0].cameraState.stops;checkpoint.views[0].cameraState=seedViewerExposure(this.api.Halo3Exposure,checkpoint.views[0].cameraState,layers,palette,context.input.inputs,meter.value);context.frames.restore(checkpoint);context.meterLog=meter.value;
+   request.timings.seedPasses.push({rendered:renderedStops,seeded:checkpoint.views[0].cameraState.stops,meter:meter.value});
+   if(!(Math.abs(checkpoint.views[0].cameraState.stops-renderedStops)>=.01))break;
+   }
+   // Seek replay: the continuous-playback state at this tick from the recorded targets of the ticks before it, when
+   // they were played in this player window; the converged seed is the replay's last target.
+   if(globalThis.window?.HaloPrototype?.exposureSeekReplay!==false){
+    const tick=Math.trunc(world.clock),history=this.exposureHistory,run=history.run(ViewerExposureHistory.key(world.exposureHistoryKey??world.viewKey??'viewer',this.local.exposure||1),tick);
+    request.timings.seekReplay={ticks:run.length,from:run[0]?.tick??null,key:ViewerExposureHistory.key(world.exposureHistoryKey??world.viewKey??'viewer',this.local.exposure||1),get history(){return history.summary();}};
+    if(run.length){const checkpoint=context.frames.snapshot(),seeded=checkpoint.views[0].cameraState;checkpoint.views[0].cameraState=replayViewerExposure(this.api.Halo3Exposure,seeded,run,seeded.stops);context.frames.restore(checkpoint);request.timings.seekReplay.seeded=seeded.stops;request.timings.seekReplay.stops=checkpoint.views[0].cameraState.stops;}
+   }
    request.state='ready';request.timings.phase='awaiting-presentation';request.timings.elapsedMs=performance.now()-request.timings.startedAt;this.refresh();
-  })().catch(error=>{if(this.exposurePreparation===request&&!this.disposed){request.state='error';request.reason=error.message;request.timings.phase='error';request.timings.elapsedMs=performance.now()-request.timings.startedAt;if(request.token)this.post.cancelExposureReadback(request.token);this.refresh();}throw error;});
-  request.promise.catch(()=>{});return false;
+  };
+  const start=()=>{request.promise=measure().catch(error=>{if(this.exposurePreparation===request&&!this.disposed){request.state='error';request.reason=error.message;request.timings.phase='error';request.timings.elapsedMs=performance.now()-request.timings.startedAt;if(request.token)this.post.cancelExposureReadback(request.token);this.refresh();}throw error;});
+   request.promise.catch(()=>{});};
+  if(carry){
+   // Measure in a later task, after the carried frame has reached the screen.
+   request.timings.phase='carried-frame';
+   requestAnimationFrame(()=>setTimeout(()=>{if(this.exposurePreparation===request&&!request.abort.signal.aborted&&!this.disposed){request.timings.phase='native-first-use';request.timings.measureStartedAt=performance.now();start();}},0));
+   return true;
+  }
+  start();return false;
  }
  collectExposureReadback(clock,seekEpoch=null){
   if(this.disposed||this.post.disposed||this.post.contextInvalidated||this.renderer.getContext?.()?.isContextLost?.()||!this.view||this.exposurePreparation||globalThis.window?.HaloPrototype?.asyncExposure===false)return;
@@ -245,25 +317,35 @@ export class AuthoredLightingPlayback {
   if(resource!==null)this.post.pollExposureReadback(resource,{wait:false});
  }
  draw(camera,effectTime,environment,world){
-  const target=this.observeExposureTarget(camera,effectTime,environment,world);let request=this.exposurePreparation;
-  if(request&&request.state!=='ready')throw Error(request.reason||'Prepared viewer exposure required before rendering');
-  if(request&&world.clock!==request.timings.clock){
+  // exposureHold (a multi-view tile, preview.js drawTile): another view of the tick already presented.
+  // It draws with the committed camera state like a carried frame and leaves that state, the exposure
+  // clock and any pending seed untouched; with no committed state there is nothing to draw with.
+  const hold=world.exposureHold===true;if(hold&&!this.view)return false;
+  const target=hold?this.exposureTarget(camera,effectTime,environment,world,{fullKey:false}):this.observeExposureTarget(camera,effectTime,environment,world);let request=hold?null:this.exposurePreparation;
+  // The carried frame of a view whose seed is not measured yet: it draws with
+  // the committed camera state and leaves that state, the exposure clock and
+  // the pending seed untouched.
+  const carried=hold||!!request&&request.state!=='ready'&&request.carry===true&&!!this.view;
+  if(request&&request.state!=='ready'&&!carried)throw Error(request.reason||'Prepared viewer exposure required before rendering');
+  const checkpoint=carried?this.frames.snapshot():null;
+  if(carried)request=null;
+  else if(request&&world.clock!==request.timings.clock){
    // Playback moved on while the seed completed: restore at the seed's
    // target tick, then this frame is ordinary per-tick playback from it.
    this.commitExposureSeed(request.context);request.timings.phase='committed-before-playback-frame';
    this.exposurePreparation=null;this.forceFreshExposure=false;request=null;
   }
-  const context=request?.context??this.frameContext(camera,effectTime,environment,world,target),{data,location,timing,input,output}=context;
+  const context=request?.context??this.frameContext(camera,effectTime,environment,world,target,carried),{data,location,timing,input,output}=context;
    // A prepared context may originate from a pending frame. Attribute its
    // final submission to the active completed frame, never the old request.
    context.mapOptions.drawPhaseTimings=world.drawPhaseTimings??null;
   if(context.fresh){if(!request)throw Error('Prepared viewer exposure required before rendering');this.commitExposureSeed(context);}
-  this.exposureClock=context.exposureClock;this.location=location;
+  if(!carried){this.exposureClock=context.exposureClock;this.location=location;}
   const freshTimings=request?.timings;
   const cameraState=this.frames.views.get('viewer').cameraState;
   // Fill the three-slot queue before adapting; a cold zero is not a scene
   // measurement. Paused redraws neither consume nor enqueue meter resources.
-   input.updateCamera=timing.advance&&!timing.fresh&&cameraState.readbackCount===3;
+   input.updateCamera=!carried&&timing.advance&&!timing.fresh&&cameraState.readbackCount===3;
    // This is the viewer's exposure schedule, not a recovered MCC GPU schedule.
    // A busy meter must not turn into a synchronous GPU wait inside presentation.
    // Keep both the exposure checkpoint and its queue intact until the oldest
@@ -274,8 +356,25 @@ export class AuthoredLightingPlayback {
     if(resource!==null)meterPending=!this.post.pollExposureReadback(resource,{wait:false,collect:false}).ready;
     if(meterPending)input.updateCamera=false;
    }
-   input.resourceId=!meterPending&&(timing.advance||timing.fresh)?31+(this.sequence++%3):null;
-   this.status.meterPending=meterPending;
+   // One native camera update per replay tick (12-04): halo3.dll 287288 steps once per rendered frame, one frame a
+   // tick at the recorder's 60 Hz, so adaptation and the 30-entry history window run in ticks. The viewer draws only
+   // some ticks (Assembly live 12-04: 569 updates over 858 ticks), which slowed adaptation in game time and left
+   // stops 0.3-0.4 above MCC's while meter and target matched. Ticks without a draw (or with a busy meter) are caught
+   // up here with the newest meter reading. A seek / view switch (fresh seed) restarts the count.
+   // HaloPrototype.exposureStepPerTick=false restores one update per draw.
+   if(context.fresh||!Number.isInteger(this.exposureStepTick))this.exposureStepTick=timing.tick;
+   input.updateSteps=1;
+   if(input.updateCamera){
+    if(globalThis.window?.HaloPrototype?.exposureStepPerTick!==false)input.updateSteps=Math.max(1,Math.min(60,timing.tick-this.exposureStepTick));
+    this.exposureStepTick=timing.tick;
+   }
+   input.exposureRecord=null;
+   if(input.updateCamera&&globalThis.window?.HaloPrototype?.exposureSeekReplay!==false){
+    const history=this.exposureHistory,historyKey=ViewerExposureHistory.key(world.exposureHistoryKey??world.viewKey??'viewer',this.local.exposure||1);
+    input.exposureRecord=(tick,target,blendSpeed,delay,tickRate)=>history.record(historyKey,tick,target,blendSpeed,delay,tickRate);
+   }
+   input.resourceId=carried?null:!meterPending&&(timing.advance||timing.fresh)?31+(this.sequence++%3):null;
+   this.status.meterPending=meterPending;this.status.exposureSteps=input.updateSteps;
    this.status.meterDeferredFrames=(this.status.meterDeferredFrames||0)+Number(meterPending);
    if(freshTimings)freshTimings.phase='final-submit';
    const finalStartedAt=freshTimings?performance.now():0;
@@ -293,20 +392,22 @@ export class AuthoredLightingPlayback {
    // damage: motion_blur_adjustment (tag_test 1405B7F70) of the followed player's drdf motion
    // blur [cap, effect, center falloff], published per frame by preview.js (damage-response.js).
    const damage=globalThis.window?.slicePreview?.damageResponse?.motionBlur;
-   const mccBlur=(globalThis.window?.HaloMccVideoSettings??globalThis.window?.parent?.HaloMccVideoSettings??null)?.motionBlur;
+   const mccBlur=(globalThis.window?.HaloMccVideoSettings??((globalThis.HaloHost||globalThis.window?.parent)||globalThis.window?.parent)?.HaloMccVideoSettings??null)?.motionBlur;
    context.mapOptions.motionBlur={enabled:globalThis.window?.HaloPrototype?.motionBlur!==false&&mccBlur!==false,crosshair:[.5,.5],damage:Array.isArray(damage)&&damage.length===3&&damage.every(Number.isFinite)?damage:[1,1,1],historyKey:JSON.stringify([world.seekEpoch??null,world.viewKey??'viewer'])};
    context.mapOptions.callerResetsState=globalThis.window?.HaloPrototype?.nativeStateHandoff!==false;
    let result;
    try{result=this.frames.submit(data.sourceMapHash,'viewer',input,native=>context.render(native,output));}
-   finally{context.mapOptions.callerResetsState=previousHandoff;delete context.mapOptions.motionBlur;this.renderer.resetState();}
+   finally{context.mapOptions.callerResetsState=previousHandoff;delete context.mapOptions.motionBlur;this.renderer.resetState();if(checkpoint)this.frames.restore(checkpoint);}
    // The user's MCC Halo 3 MotionBlur / AntiAliasing settings (host HaloMccVideoSettings) are
    // reported, not applied: blur stays opt-in until verified, and the native FXAAPS pass is untraced.
-   const mccVideo=globalThis.window?.HaloMccVideoSettings??globalThis.window?.parent?.HaloMccVideoSettings??null;
+   const mccVideo=globalThis.window?.HaloMccVideoSettings??((globalThis.HaloHost||globalThis.window?.parent)||globalThis.window?.parent)?.HaloMccVideoSettings??null;
    this.status.motionBlur={...motionBlurAvailability,frame:result?.motionBlur??null,mccMotionBlur:mccVideo?.motionBlur??null,mccAntiAliasing:mccVideo?.antiAliasing??null};
    if(result?.motionBlur?.settle&&!this.blurSettlePending){this.blurSettlePending=true;requestAnimationFrame(()=>{this.blurSettlePending=false;if(!this.disposed)this.refresh();});}
    if(freshTimings){freshTimings.finalSubmitMs=performance.now()-finalStartedAt;freshTimings.elapsedMs=performance.now()-freshTimings.startedAt;freshTimings.phase='complete';}
+  if(hold)return true;
+  if(carried){this.status.exposureCarriedFrames=(this.status.exposureCarriedFrames||0)+1;this.status.exposure=result.profile.exposure;return true;}
   this.exposurePreparation=null;this.forceFreshExposure=false;
-  Object.assign(this.status,{mode:'authored-postprocess',unsupported:this.world.unsupported?.join('; ')||null,cameraHistory:'measured viewer checkpoint at first use, every seek and every view switch while the clock is held (native state is game state, render game globals; native update has no pause gate, seed = converged limit); carried through ordinary playback, camera cuts and player switches while the clock moves',exposureClock:'replay ticks; held redraws do not update',cameraUpdated:input.updateCamera,frames:(this.status.frames||0)+1,exposure:result.profile.exposure,alternateExposure:result.profile.alternateExposure,meterReadback:result.readback?.ready===true,location});
+  Object.assign(this.status,{mode:'authored-postprocess',unsupported:this.world.unsupported?.join('; ')||null,cameraHistory:'measured viewer checkpoint at first use, every seek and every view switch while the clock is held (native state is game state, render game globals; native update has no pause gate, seed = converged limit); carried through ordinary playback, camera cuts and player switches while the clock moves',exposureClock:'replay ticks; held redraws do not update',cameraUpdated:input.updateCamera,meterAudit:this.post.meterAudit??null,frames:(this.status.frames||0)+1,exposure:result.profile.exposure,alternateExposure:result.profile.alternateExposure,meterReadback:result.readback?.ready===true,location});
   return true;
  }
  dispose(){this.cancelExposurePreparation();this.disposed=true;this.objects?.dispose();this.world.dispose();this.post.dispose();}

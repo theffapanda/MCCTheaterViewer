@@ -61,3 +61,53 @@ export class ViewerExposureClock {
   return {fresh,advance,tick};
  }
 }
+
+// Exposure history replay on a seek (12-04). Continuous playback carries the camera state across ~5 s
+// (stops move at most blendSpeed per update, behind a 30-entry delay gate), so a seed at the converged limit
+// of the target view was up to 0.8 stops off MCC's continuous run for seconds after every seek (Assembly
+// 1956: seed 0.02, continuous MCC 1.0). The native target is autoBrightness + previousStops - meterLog and
+// the meter moves with the stops (measured ~0.94 stop per stop), so the per-tick target does not depend on the
+// trajectory: recording it during forward playback and replaying the native step (halo3.dll 287288) over the
+// recorded ticks reproduces the continuous state at the seek tick. Ticks never played fall back to the seed.
+// MCC's own seeks are no reference: they keep whatever the fast-forward rendering left.
+const HISTORY_CHUNK=4096,HISTORY_VIEWS=24;
+export class ViewerExposureHistory {
+ constructor(){this.views=new Map();}
+ // The player window, not the exact view: playback keeps history across a death, a lifetime change and the death
+ // camera's third-person view (preview.js viewKey [track, lifetime, view, orbit, follow, freecam, death]).
+ static key(viewKey,brightness){
+  let key=String(viewKey);
+  try{const a=JSON.parse(viewKey);if(Array.isArray(a)&&a.length>=7)key=JSON.stringify([a[0],a[3],a[4],a[5]]);}catch{}
+  return key+'|'+brightness;
+ }
+ record(key,tick,target,blendSpeed,delay,tickRate){
+  if(!Number.isInteger(tick)||tick<0||![target,blendSpeed,delay].every(Number.isFinite)||!Number.isInteger(tickRate))return;
+  let view=this.views.get(key);
+  if(!view){if(this.views.size>=HISTORY_VIEWS)this.views.delete(this.views.keys().next().value);view=new Map();this.views.set(key,view);}
+  const index=Math.trunc(tick/HISTORY_CHUNK),at=tick%HISTORY_CHUNK;let chunk=view.get(index);
+  if(!chunk){chunk={target:new Float32Array(HISTORY_CHUNK).fill(NaN),blendSpeed:new Float32Array(HISTORY_CHUNK),delay:new Float32Array(HISTORY_CHUNK),tickRate:new Int16Array(HISTORY_CHUNK)};view.set(index,chunk);}
+  chunk.target[at]=target;chunk.blendSpeed[at]=blendSpeed;chunk.delay[at]=delay;chunk.tickRate[at]=tickRate;
+ }
+ // The recorded ticks immediately before `tick` (contiguous, oldest first, at most `span`).
+ run(key,tick,span=360){
+  const view=this.views.get(key),out=[];if(!view||!Number.isInteger(tick))return out;
+  for(let t=tick-1;t>=0&&t>=tick-span;t--){
+   const chunk=view.get(Math.trunc(t/HISTORY_CHUNK)),at=t%HISTORY_CHUNK;if(!chunk||!Number.isFinite(chunk.target[at]))break;
+   out.push({tick:t,target:chunk.target[at],blendSpeed:chunk.blendSpeed[at],delay:chunk.delay[at],tickRate:chunk.tickRate[at]});
+  }
+  return out.reverse();
+ }
+ summary(){const out=[];for(const [key,view] of this.views){let n=0,lo=null,hi=null;for(const [index,chunk] of view)for(let i=0;i<HISTORY_CHUNK;i++)if(Number.isFinite(chunk.target[i])){const t=index*HISTORY_CHUNK+i;n++;lo=lo===null?t:Math.min(lo,t);hi=hi===null?t:Math.max(hi,t);}out.push({key,ticks:n,from:lo,to:hi});}return out;}
+ clear(){this.views.clear();}
+}
+// Replays the native step over a recorded run, then one step at the seek tick with the seed's own target.
+// The run's first tick starts converged (the seed rule); everything else is the native arithmetic.
+export function replayViewerExposure(api,seeded,run,finalTarget){
+ if(!run?.length||!Number.isFinite(finalTarget))return seeded;
+ const next=structuredClone(seeded),first=run[0].target;
+ next.stops=next.previousStops=first;next.history.fill(first);next.writeIndex=0;
+ const step=(target,r)=>api.step(next,{scriptFlags:0,debugLock:false,flags:0,strength:target,autoBrightness:0,minimum:-1e6,maximum:1e6,meterLog:0,blendSpeed:r.blendSpeed,delay:r.delay,tickRate:r.tickRate});
+ for(let i=1;i<run.length;i++)step(run[i].target,run[i]);
+ step(finalTarget,run[run.length-1]);
+ return next;
+}

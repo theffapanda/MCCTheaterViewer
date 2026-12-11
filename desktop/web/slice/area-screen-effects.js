@@ -43,12 +43,12 @@ function angleBetween(a,b){
 // object resolves to (the object itself when it is a biped, the holder when it is a
 // weapon), null when it resolves to no biped (equipment, vehicle, scenery, world),
 // undefined when the producer could not determine it.
-export function ownerRelation(datum,view){
+function ownerRelation(datum,view){
  if(datum.ownerTrackId===undefined)return null;
  const owner=view?.firstPersonTrackId;
  return owner!==null&&owner!==undefined&&datum.ownerTrackId!==null&&datum.ownerTrackId===owner;
 }
-export function areaScreenEffectWeight(definition,datum,eye,forward,view={}){
+function areaScreenEffectWeight(definition,datum,eye,forward,view={}){
  const lifetime=definition.lifetime,age=datum.age;
  if(lifetime>0&&!(lifetime>=age))return 0;
  const flags=definition.flags;

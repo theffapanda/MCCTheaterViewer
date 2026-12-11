@@ -74,7 +74,7 @@ function chargeDischarges(shots,data,weaponTags){
 }
 
 function successfulChargeRays(shots,clock,data,weaponTags,firstPersonLifetime,firstPersonMuzzle){
- const replay=window.parent.HALO_REPLAY,P=window.parent.HaloPlayback;if(!replay||!P)return [];
+ const replay=(window.HaloHost||window.parent).HALO_REPLAY,P=(window.HaloHost||window.parent).HaloPlayback;if(!replay||!P)return [];
  const rays=[];
  for(const {shot,trigger,onset} of chargeDischarges(shots,data,weaponTags)){
   if(clock<onset||clock>=shot.clock)continue;
@@ -96,7 +96,7 @@ function successfulChargeRays(shots,clock,data,weaponTags,firstPersonLifetime,fi
 }
 
 function inputChargeRays(timeline,clock,existing,firstPersonLifetime,firstPersonMuzzle){
- const replay=window.parent.HALO_REPLAY,P=window.parent.HaloPlayback,rays=[];
+ const replay=(window.HaloHost||window.parent).HALO_REPLAY,P=(window.HaloHost||window.parent).HaloPlayback,rays=[];
  if(!timeline||!replay||!P)return rays;
  const covered=new Set(existing.map(shot=>shot.lifetime+':'+shot.weaponTagIndex));
  for(const span of timeline.activeCharges(clock)){
@@ -117,7 +117,7 @@ function inputChargeRays(timeline,clock,existing,firstPersonLifetime,firstPerson
 // the short-lived beams from nearby pulses at each requested clock so seeking
 // or reversing never depends on frames that happened to be rendered earlier.
 function inputSpewRays(timeline,clock,order,descriptors,data,weaponTags,recordedShots,firstPersonLifetime,firstPersonMuzzle,index){
- const replay=window.parent.HALO_REPLAY,P=window.parent.HaloPlayback;if(!timeline?.spans?.length||!replay||!P)return [];
+ const replay=(window.HaloHost||window.parent).HALO_REPLAY,P=(window.HaloHost||window.parent).HaloPlayback;if(!timeline?.spans?.length||!replay||!P)return [];
  const rays=[];
  for(const span of timeline.spans){
   const weapon=data?.weapons?.[weaponTags?.[span.weaponTagIndex]],trigger=weapon?.triggers?.find(t=>t.Input==='RightTrigger'&&t.Behavior==='Spew'&&t.PrimaryBarrel===0),barrel=weapon?.barrels?.[0];
@@ -125,7 +125,9 @@ function inputSpewRays(timeline,clock,order,descriptors,data,weaponTags,recorded
   const ids=barrel.firingRoutes.flatMap(route=>route.primary?.beamIds||[]),life=Math.max(0,...ids.flatMap(id=>(descriptors[id]?.route||[]).map(entry=>mean(entry.duration)+mean(entry.delay))));
   if(!(life>0))continue;
   const interval=60/(barrel.firing?.RoundsPerSecond?.Lower||60),step=Math.max(1,Math.round(interval));
-  const firstClock=Math.max(span.start,clock-Math.ceil(life*60)-1),lastClock=Math.min(clock,span.end-1);
+  // Pulses sit on whole film ticks (12-08): from a fractional presentation clock the modelled pulses moved with every
+  // presentation (new beam keys and vertices each time = shimmer).
+  const tickNow=Math.floor(clock),firstClock=Math.max(span.start,tickNow-Math.ceil(life*60)-1),lastClock=Math.min(tickNow,span.end-1);
   if(firstClock>lastClock)continue;
   const track=span.track||replay.tracks.find(t=>t.lifetime===span.lifetime&&t.start[0]<=firstClock&&(!t.end||firstClock<t.end[0]));
   if(!track)continue;
@@ -157,7 +159,7 @@ function inputSpewRays(timeline,clock,order,descriptors,data,weaponTags,recorded
 // randomized producer values, or both accepted native location transforms.
 export function recordedBeamStates({shots,clock,order,camera,descriptors,firstPersonLifetime,firstPersonMuzzle,laserTimeline,sentinelTimeline},data,weaponTags,clipRay){
  const result=[],previous=new Map();
- const basis=window.parent.HaloRenderer.basis(camera),eye=new T.Vector3(...(camera.center||[0,0,0])).addScaledVector(new T.Vector3(basis[2],basis[5],basis[8]),camera.safeDistance??camera.distance??0).toArray();
+ const basis=(window.HaloHost||window.parent).HaloRenderer.basis(camera),eye=new T.Vector3(...(camera.center||[0,0,0])).addScaledVector(new T.Vector3(basis[2],basis[5],basis[8]),camera.safeDistance??camera.distance??0).toArray();
  const recovered=successfulChargeRays(shots,clock,data,weaponTags,firstPersonLifetime,firstPersonMuzzle);
  const index=window.HaloPrototype?.beamWindowIndex===false?null:beamIndex(shots,data,weaponTags);
  const synthetic=[...recovered,...inputChargeRays(laserTimeline,clock,recovered,firstPersonLifetime,firstPersonMuzzle),

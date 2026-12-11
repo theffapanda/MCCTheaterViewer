@@ -1,4 +1,5 @@
 import * as T from './three.module.js';
+import {registerLightingSubject} from './lighting-subject-registry.js';
 import {loadWorldModels,worldModel,GroundWeaponCanvas} from './ground-weapons.js';
 import {createVehicleDeformer} from './vehicle-deformation.js';
 const base=new URL('../animated/interactions/',import.meta.url);
@@ -63,7 +64,7 @@ export function recordedSeatEdges(timeline){
  return events;
 }
 export class Vehicles {
- constructor(scene,refresh=()=>{},source=window.HaloInteractionAssets??window.parent.HaloInteractionAssets,timeline=window.HALO_REPLAY?.vehicles??window.parent.HALO_REPLAY?.vehicles){
+ constructor(scene,refresh=()=>{},source=window.HaloInteractionAssets??(window.HaloHost||window.parent).HaloInteractionAssets,timeline=window.HALO_REPLAY?.vehicles??(window.HaloHost||window.parent).HALO_REPLAY?.vehicles){
   this.group=new T.Group();this.group.name='Recorded vehicles';scene.add(this.group);
   this.group.vehicleController=this;
   // Keep enough private, shader-ready clones for the film's peak concurrent
@@ -130,7 +131,7 @@ export class Vehicles {
  // private material clones for the initial full-scene shader/texture pass.
  prewarm(){
   if(this.prewarmed)return;
-  const sampler=window.parent?.HaloVisibleVehicleTimeline??window.HaloVisibleVehicleTimeline;
+  const sampler=(window.HaloHost||window.parent)?.HaloVisibleVehicleTimeline??window.HaloVisibleVehicleTimeline;
   if(!sampler?.sample||sampler.mapSha256&&sampler.mapSha256!==this.source?.mapSha256)return;
   const keys=new Map();
   for(const vehicle of this.timeline?.vehicles||[]){
@@ -168,28 +169,36 @@ export class Vehicles {
  async prepare(){await this.promise;if(this.error)throw Error(this.error);this.prewarm();}
  update(frame,{nativeStrict=false}={}){
   const active=new Set(),unsupported=[...(frame?.unsupported||[])];
+  // drawPhaseTimings: split into globalThis.__h3OverlayParts 'veh-*' (replay-overlays 'vehicles' is this whole call).
+  const partOn=window.HaloPrototype?.drawPhaseTimings===true;let partT=partOn?performance.now():0;const part=k=>{if(!partOn)return;const now=performance.now(),ms=now-partT,p=globalThis.__h3OverlayParts??(globalThis.__h3OverlayParts={}),e=p['veh-'+k]??(p['veh-'+k]=[0,0,0]);e[0]++;e[1]+=ms;if(ms>e[2])e[2]=ms;partT=now;};
+  // Vehicles gone from this frame give their instances back first: after a seek the arriving vehicles take the pooled ones
+  // (prewarm sizes each pool to the selection's peak) instead of cloning new ones while the departed still hold theirs (11-28).
+  // HaloPrototype.vehicleEarlyRelease=false: release after the loop only.
+  if(this.ready&&window.HaloPrototype?.vehicleEarlyRelease!==false){const ids=new Set();for(const state of frame?.instances||[])ids.add(state.id);for(const [id,instance]of this.instances)if(!ids.has(id))this.removeInstance(id,instance);}
   if(this.ready)for(const state of frame?.instances||[]){
    if(nativeStrict){unsupported.push({id:state.id,reason:'native-vehicle-node-pose-unavailable'});continue;}
    const d=this.assets.models.get(String(state.modelTagId));if(!d||d.sourceMapSha256!==state.mapSha256){unsupported.push({id:state.id,reason:'model-not-loaded'});continue;}
    if(d.worldBindVersion!==2||d.vertexSpace!=='model-bind'){unsupported.push({id:state.id,reason:'unsupported-vehicle-bind-export'});continue;}
-   const key=this.ensureTemplate(state,d);
+   part('checks');const key=this.ensureTemplate(state,d);part('template');
    let instance=this.instances.get(state.id);if(instance&&instance.userData.selectionKey!==key){this.removeInstance(state.id,instance);instance=null;}
-   if(!instance){instance=this.inactiveInstances.get(key)?.pop()??this.createInstance(key);this.instances.set(state.id,instance);this.group.add(instance);}
+   // created: no pooled instance of this selection (prewarm sizes the pools by the peak concurrent count per selection).
+   let created=false;if(!instance){instance=this.inactiveInstances.get(key)?.pop()??(created=true,this.lateInstances=(this.lateInstances|0)+1,this.createInstance(key));this.instances.set(state.id,instance);this.group.add(instance);}
+   part(created?'instance-new':'instance');
    instance.position.fromArray(state.position);instance.scale.setScalar(state.scale);
    const b=state.orientation;instance.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(new T.Vector3(...b.forward),new T.Vector3(...b.left),new T.Vector3(...b.up)));
    // A unit-parent update is observed occupancy, whereas the authored clip
    // cursor is not in the film. Show an opening/closing cycle at an explicit
    // reconstructed 30 clip fps against the 60 Hz film clock. The native draw
    // path remains gated on a separately captured final node pose.
-   const animation=window.parent.HaloVisibleVehicleAnimations??window.HaloVisibleVehicleAnimations;
+   const animation=(window.HaloHost||window.parent).HaloVisibleVehicleAnimations??window.HaloVisibleVehicleAnimations;
    const entry=animation?.mapSha256===state.mapSha256?animation.entryFor?.(state.tagIndex):null;
    const model=entry&&this.source.models.find(m=>m.render?.id===state.modelTagId);
    const edge=this.animationEvents.get(state.id)?.filter(e=>before(e.key,[frame.clock,frame.order??Infinity])).at(-1);
-   let posed=false;
+   let posed=false;part('events');
    // Native vehicle overlays (vehicle-motion.js) layer over the vehicle's base animation: an
    // active opening/closing clip below is recomposed under them. A turret aim pose keeps precedence.
    const motion=state.nodePose?.motion;
-   const clip=(!state.nodePose||motion?.recompose&&state.nodePose.aimKey===undefined)&&entry&&model&&edge?this.seatClip(animation,state,model,edge,frame):null;
+   const clip=(!state.nodePose||motion?.recompose&&state.nodePose.aimKey===undefined)&&entry&&model&&edge?this.seatClip(animation,state,model,edge,frame):null;part('seat-clip');
    if(state.nodePose&&!clip){
     if(!instance.userData.vehicleDeformer){
      const sections=new Set(state.selection.sections),selected=d.meshes.filter(m=>sections.has(m.index));
@@ -205,18 +214,21 @@ export class Vehicles {
     if(instance.userData.vehicleDeformer?.apply(pose)){posed=true;instance.userData.vehicleClip={clip:clip.pose.clip,frame:clip.frame,sourceEvent:edge,motion:motion?.summary??null,nativeVerified:false,timing:'reconstructed-seat-edge-30fps'};}
     else unsupported.push({id:state.id,reason:'authored-vehicle-clip-deformation-unavailable'});
    }
+   part('deform');
    if(!posed&&instance.userData.vehicleClip){instance.userData.vehicleDeformer?.restore();instance.userData.vehicleClip=null;}
    if(instance.userData.vehicleStaticMesh){instance.userData.vehicleSourceRoot.visible=posed;instance.userData.vehicleStaticMesh.visible=!posed;}
-   instance.userData.vehicle=state;instance.userData.lightingSubject={id:'vehicle:'+state.id,kind:'object',tag:state.tagPath,position:state.position,basis:[b.forward,b.left,b.up],up:b.up,scale:state.scale};active.add(state.id);
+   instance.userData.vehicle=state;registerLightingSubject(instance).userData.lightingSubject={id:'vehicle:'+state.id,kind:'object',tag:state.tagPath,position:state.position,basis:[b.forward,b.left,b.up],up:b.up,scale:state.scale};active.add(state.id);part('finish');
   }
-  for(const [id,instance]of this.instances)if(!active.has(id))this.removeInstance(id,instance);
+  for(const [id,instance]of this.instances)if(!active.has(id))this.removeInstance(id,instance);part('remove');
   let meshes=0,triangles=0,unsupportedShaderLayers=0;this.group.traverseVisible(o=>{if(o.isMesh){meshes++;for(const g of o.geometry.groups){if([].concat(o.material)[g.materialIndex]?.visible)triangles+=g.count/3;else unsupportedShaderLayers++;}}});
-  this.stats={visible:active.size,meshes,triangles,unsupported,unsupportedShaderLayers,pending:!this.ready,error:this.error??null,nativeVerified:false,animationMode:nativeStrict?'native-strict':'reconstruction',weaponHits:frame?.weaponHits??[],instances:(frame?.instances||[]).filter(s=>active.has(s.id)).map(s=>({id:s.id,definitionId:s.tagIndex,modelTagId:s.modelTagId,position:s.position,parentDatum:s.parentDatum,variant:s.selection.variant,provenance:s.provenance,animation:this.instances.get(s.id)?.userData.vehicleClip??null}))};return this.stats;
+  this.stats={visible:active.size,meshes,triangles,unsupported,unsupportedShaderLayers,pending:!this.ready,error:this.error??null,nativeVerified:false,animationMode:nativeStrict?'native-strict':'reconstruction',weaponHits:frame?.weaponHits??[],instances:(frame?.instances||[]).filter(s=>active.has(s.id)).map(s=>({id:s.id,definitionId:s.tagIndex,modelTagId:s.modelTagId,position:s.position,parentDatum:s.parentDatum,variant:s.selection.variant,provenance:s.provenance,animation:this.instances.get(s.id)?.userData.vehicleClip??null}))};part("stats");return this.stats;
  }
  // Authored opening/closing pose from the latest seat edge at a reconstructed 30 clip fps, or null.
  seatClip(animation,state,model,edge,frame){
   const sample=(action,clipFrame)=>animation.sample({definitionId:state.tagIndex,renderModelTagId:state.modelTagId,model,action,frame:clipFrame});
-  const opening=sample('opening',0),closing=sample('closing',0),elapsed=(frame.clock-edge.key[0])*.5;
+  // Only the two clip lengths are needed here (frameCount: the same null cases as a frame-0 sample, without posing both clips).
+  const length=action=>typeof animation.frameCount==='function'?animation.frameCount({definitionId:state.tagIndex,renderModelTagId:state.modelTagId,model,action}):sample(action,0)?.frameCount??null;
+  const openingFrames=length('opening'),closingFrames=length('closing'),opening=openingFrames==null?null:{frameCount:openingFrames},closing=closingFrames==null?null:{frameCount:closingFrames},elapsed=(frame.clock-edge.key[0])*.5;
   if(!opening||!closing||elapsed<0||elapsed>opening.frameCount+closing.frameCount-2)return null;
   const action=elapsed<=opening.frameCount-1?'opening':'closing',clipFrame=action==='opening'?elapsed:elapsed-(opening.frameCount-1);
   const pose=sample(action,clipFrame);return pose?{pose,frame:clipFrame}:null;

@@ -41,7 +41,7 @@
 // 0x180366858 call; empty clicks, which skip the heat add at 0x180367283, are excluded).
 import {recordedFiringInputs,weaponSlotForShot} from './shared-firing-inputs.js';
 const f=Math.fround;
-export const WEAPON_HEAT_SCHEMA='halo3-native-weapon-heat/v1';
+const WEAPON_HEAT_SCHEMA='halo3-native-weapon-heat/v1';
 
 // weapon-state.json (WeaponStateAssets.cs) `weapons[tag].heat`, see heat-gem/findings.md.
 export function weaponHeatDefinitions(weaponState,replay){
@@ -52,7 +52,7 @@ export function weaponHeatDefinitions(weaponState,replay){
   const n=k=>{const v=h[k];if(!Number.isFinite(v))throw Error('weapon '+tag+' heat.'+k+' missing');return f(v);};
   out.set(Number(tag),Object.freeze({tagIndex:Number(tag),recoveryThreshold:n('recoveryThreshold'),overheatedThreshold:n('overheatedThreshold'),
    lossPerSecond:n('lossPerSecond'),overheatedLossPerSecond:n('overheatedLossPerSecond'),ageHeatRecoveryPenalty:n('ageHeatRecoveryPenalty'),
-   weaponTypeValue:w.weaponTypeValue,overheatedEffect:h.overheatedEffect??null,barrels:h.barrels.map(b=>Object.freeze({heatGeneratedPerRound:f(b.heatGeneratedPerRound)}))}));
+   weaponTypeValue:w.weaponTypeValue,overheatedEffect:h.overheatedEffect??null,barrels:h.barrels.map((b,i)=>Object.freeze({heatGeneratedPerRound:f(b.heatGeneratedPerRound),shotsPerFire:Math.max(1,Math.round(w.fire?.barrels?.[i]?.shotsPerFire?.[0]??1)),roundsPerSecond:Number(w.fire?.barrels?.[i]?.roundsPerSecond?.[0])||0}))}));
  }
  return out;
 }
@@ -61,8 +61,10 @@ export function weaponHeatDefinitions(weaponState,replay){
 export function updateWeaponHeat(s,def,secondsPerTick){
  if(!(s.heat>0))return null;
  if(s.heat>=def.overheatedThreshold&&!s.overheated){
-  if(def.weaponTypeValue===7)return 'weapon type 7 overheat exception needs barrel firing state';
-  s.overheated=true;s.entered=true;
+  // Weapon type 7 does not enter while a heat-generating barrel is firing (+0x1B1 == 1 or burst count +0x1B6 > 0).
+  // s.barrelFiring is that state when the caller tracks it (createNativeWeaponHeatState, from the burst's events).
+  if(def.weaponTypeValue===7&&s.barrelFiring===undefined)return 'weapon type 7 overheat exception needs barrel firing state';
+  if(!(def.weaponTypeValue===7&&s.barrelFiring)){s.overheated=true;s.entered=true;}
  }
  let loss=f((s.overheated&&def.overheatedLossPerSecond>0?def.overheatedLossPerSecond:def.lossPerSecond)*f(secondsPerTick));
  if(def.ageHeatRecoveryPenalty>0)return 'AgeHeatRecoveryPenalty needs weapon age';
@@ -77,7 +79,7 @@ export function fireWeaponHeat(s,def,barrel){
  if(s.heat>def.overheatedThreshold)s.heat=def.overheatedThreshold;else if(s.heat>1)s.heat=1;
  return null;
 }
-export function overheatedExport(s,def){return s.overheated&&def.recoveryThreshold!==1?f(f(s.heat-def.recoveryThreshold)/f(1-def.recoveryThreshold)):0;}
+function overheatedExport(s,def){return s.overheated&&def.recoveryThreshold!==1?f(f(s.heat-def.recoveryThreshold)/f(1-def.recoveryThreshold)):0;}
 
 export function createNativeWeaponHeatState(replay,{weaponState=null,extraShots=null}={}){
  const definitions=weaponHeatDefinitions(weaponState,replay),rate=replay?.rate?.value??60,spt=f(1/rate);
@@ -99,13 +101,21 @@ export function createNativeWeaponHeatState(replay,{weaponState=null,extraShots=
   const tail=minLoss>0?Math.ceil(def.overheatedThreshold/minLoss*rate)+2:0;
   const end=Math.min(track?.end?.[0]??((replay.lastClock??lastShot)+1),lastShot+tail+1);
   const n=Math.max(1,end-begin),heat=new Float32Array(n),overheated=new Uint8Array(n),exported=new Float32Array(n);
-  const s={heat:0,overheated:false};let next=0,failure=null;
+  // Barrel firing state for the type 7 exception, from the events themselves: a barrel with shotsPerFire > 1 is
+   // firing from the first round of a burst until its last (the film carries every round: the Spartan Laser's five
+   // at 3283, 3285, 3287, 3289, 3291 of Standoff bffc84a3), and a burst that stops arriving is dropped after two
+   // round intervals. halo3.dll's unit channel for that player: 'overheating' from the second tick after the last
+   // round, both shots.
+  const s={heat:0,overheated:false,barrelFiring:false};let next=0,failure=null,burstLeft=0,lastFire=-Infinity;
   for(let tick=begin;tick<begin+n&&!failure;tick++){
    s.entered=s.exited=false;
    // Native order between event apply and the weapon update inside one tick is untraced;
    // this applies the update first, then that tick's events (<= one tick of loss).
-   failure=updateWeaponHeat(s,def,spt);
-   while(!failure&&next<shots.length&&Math.floor(shots[next].clock)===tick)failure=fireWeaponHeat(s,def,shots[next++].barrel??0);
+    if(burstLeft>0){const b=def.barrels[shots[Math.max(0,next-1)].barrel??0],gap=b?.roundsPerSecond>0?Math.ceil(rate/b.roundsPerSecond)*2:4;if(tick-lastFire>gap)burstLeft=0;}
+    s.barrelFiring=burstLeft>0;
+    failure=updateWeaponHeat(s,def,spt);
+    while(!failure&&next<shots.length&&Math.floor(shots[next].clock)===tick){const barrel=shots[next++].barrel??0,b=def.barrels[barrel];failure=fireWeaponHeat(s,def,barrel);
+     if(b?.heatGeneratedPerRound>0){burstLeft=(burstLeft>0?burstLeft:b.shotsPerFire)-1;lastFire=tick;}}
    const i=tick-begin;heat[i]=s.heat;overheated[i]=s.overheated?1:0;exported[i]=overheatedExport(s,def);
    if(s.entered)transitions.push({kind:'overheat',clock:tick,key,lifetime:shots[0].lifetime,weaponTagIndex:def.tagIndex,heat:s.heat,source:shots[0].recorderFire?'recorder-fire-simulation':'recorded-weapon-fire-events'});
    if(s.exited)transitions.push({kind:'overheatExit',clock:tick,key,lifetime:shots[0].lifetime,weaponTagIndex:def.tagIndex,heat:s.heat,source:shots[0].recorderFire?'recorder-fire-simulation':'recorded-weapon-fire-events'});

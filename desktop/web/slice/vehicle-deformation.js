@@ -2,7 +2,7 @@ import * as T from './three.module.js';
 
 // Extracted world geometry is already in model bind space. Keep the source
 // positions intact, then apply posed-node world * inverse(bind-node world).
-const unpack=(value,Type)=>new Type(Uint8Array.from(atob(value),c=>c.charCodeAt(0)).buffer);
+const unpack=(value,Type)=>new Type((r=>{const b=new Uint8Array(r.length);for(let i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b;})(atob(value)).buffer);
 const vec=a=>new T.Vector3(...a);
 function worldMatrices(nodes){
  const result=new Array(nodes.length),visiting=new Set();
@@ -45,7 +45,9 @@ export function createVehicleDeformer(instance,model,selectedMeshes,entry){
   // transfer (type 3) is dropped to static_sh when posed (see syncPrt). The geometry userData is
   // shared with the template (BufferGeometry.copy), so nothing is recorded there.
   item.object.userData.vehicleAnimationGeometry=true;
-  meshes.push({...item,geometry:privateGeometry});
+  // The nodes this mesh's vertices are weighted to (a mesh none of whose nodes moved keeps its posed streams).
+  const used=new Set();for(let j=0;j<item.joints.length;j++)if(item.weights[j]>0)used.add(item.joints[j]);
+  meshes.push({...item,geometry:privateGeometry,usedNodes:Int32Array.from(used)});
  }
  // PRT attached by the object lighting (possibly after this deformer was created): keep the
  // bind-frame coefficients, turn linear band-1 vectors by the skin rotation, drop quadratic.
@@ -74,6 +76,10 @@ export function createVehicleDeformer(instance,model,selectedMeshes,entry){
  // A stationary turret commonly receives a newly allocated, identical pose.
  // Compare scalar values, not the pose identity: callers may also mutate nodes.
  let previousPose=null,previousSkin=null;
+ // The skin of the last apply that wrote every mesh (null after restore or a failed apply). A vertex whose weighted nodes all
+ // keep that skin gets the same position and normal again, so it keeps what is in its stream (11-28: a moving vehicle
+ // re-skinned all its vertices for its wheels; HaloPrototype.vehicleSkinReuse=false skins all).
+ let writtenSkin=null;
  function apply(pose){
   if(pose?.nodes?.length!==bindNodes.length||pose.nodes.some((n,i)=>n.name!==bindNodes[i].name||n.parent!==bindNodes[i].parent))return false;
   let unchanged=previousPose!==null,offset=0;
@@ -88,11 +94,16 @@ export function createVehicleDeformer(instance,model,selectedMeshes,entry){
   }
   const posed=worldMatrices(pose.nodes),skin=posed.map((matrix,i)=>matrix.clone().multiply(inverseBind[i]).elements),normal=posed.map((matrix,i)=>new T.Matrix3().getNormalMatrix(matrix.clone().multiply(inverseBind[i])).elements);
   previousSkin=skin;
+  let changed=null;
+  if(writtenSkin&&globalThis.window?.HaloPrototype?.vehicleSkinReuse!==false){changed=new Uint8Array(skin.length);for(let i=0;i<skin.length;i++){const a=skin[i],b=writtenSkin[i];for(let k=0;k<16;k++)if(a[k]!==b[k]){changed[i]=1;break;}}}
+  writtenSkin=null;
   for(const mesh of meshes){
+   if(changed&&!mesh.usedNodes.some(i=>changed[i])){if(prtPending(mesh))syncPrt(mesh,skin);continue;}
    const out=mesh.geometry.getAttribute('position'),outNormal=mesh.normals?mesh.geometry.getAttribute('normal'):null;
    const dst=out.array,dn=outNormal?.array,{positions:src,normals:sn,joints,weights}=mesh;
    for(let vertex=0;vertex<src.length/3;vertex++){
-    const v=vertex*3,w=vertex*4,x=src[v],y=src[v+1],z=src[v+2],nx=sn?.[v]??0,ny=sn?.[v+1]??0,nz=sn?.[v+2]??0;
+    const w=vertex*4;if(changed&&!(weights[w]>0&&changed[joints[w]]||weights[w+1]>0&&changed[joints[w+1]]||weights[w+2]>0&&changed[joints[w+2]]||weights[w+3]>0&&changed[joints[w+3]]))continue;
+    const v=vertex*3,x=src[v],y=src[v+1],z=src[v+2],nx=sn?.[v]??0,ny=sn?.[v+1]??0,nz=sn?.[v+2]??0;
     let px=0,py=0,pz=0,tx=0,ty=0,tz=0,total=0;
     for(let k=0;k<4;k++){
      const weight=weights[w+k];if(weight<=0)continue;const index=joints[w+k],e=skin[index],n=normal[index];total+=weight;
@@ -107,10 +118,11 @@ export function createVehicleDeformer(instance,model,selectedMeshes,entry){
    mesh.geometry.computeBoundingSphere();mesh.geometry.computeBoundingBox();
    syncPrt(mesh,skin);
   }
+  writtenSkin=skin;
   previousPose??=new Float64Array(bindNodes.length*8);offset=0;
   for(const node of pose.nodes){for(const value of node.translation)previousPose[offset++]=value;for(const value of node.rotation)previousPose[offset++]=value;previousPose[offset++]=node.scale;}
   return true;
  }
- function restore(){previousPose=null;previousSkin=null;for(const mesh of meshes){if(mesh.prt?.pristine&&mesh.geometry.getAttribute('nativePrtA')===mesh.prt.attribute){mesh.prt.attribute.array.set(mesh.prt.pristine);mesh.prt.attribute.needsUpdate=true;}mesh.geometry.getAttribute('position').array.set(mesh.positions);mesh.geometry.getAttribute('position').needsUpdate=true;if(mesh.normals){mesh.geometry.getAttribute('normal').array.set(mesh.normals);mesh.geometry.getAttribute('normal').needsUpdate=true;}mesh.geometry.computeBoundingSphere();mesh.geometry.computeBoundingBox();}}
+ function restore(){previousPose=null;previousSkin=null;writtenSkin=null;for(const mesh of meshes){if(mesh.prt?.pristine&&mesh.geometry.getAttribute('nativePrtA')===mesh.prt.attribute){mesh.prt.attribute.array.set(mesh.prt.pristine);mesh.prt.attribute.needsUpdate=true;}mesh.geometry.getAttribute('position').array.set(mesh.positions);mesh.geometry.getAttribute('position').needsUpdate=true;if(mesh.normals){mesh.geometry.getAttribute('normal').array.set(mesh.normals);mesh.geometry.getAttribute('normal').needsUpdate=true;}mesh.geometry.computeBoundingSphere();mesh.geometry.computeBoundingBox();}}
  return {apply,restore,dispose(){for(const mesh of meshes){mesh.geometry.dispose();mesh.object.userData.vehicleAnimationGeometry=false;}}};
 }

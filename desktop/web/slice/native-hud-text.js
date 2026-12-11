@@ -22,7 +22,7 @@ export class NativeHudText {
  }
  draw(ctx,text,x,baseline,{scale=1,align='left',color=ctx.fillStyle}={}){
   text=String(text);const width=this.measure(text,scale),unit=scale/this.data.fontScale;
-  let atlas=this.tints.get(color);if(!atlas){atlas=document.createElement('canvas');atlas.width=this.image.width;atlas.height=this.image.height;const c=atlas.getContext('2d');c.drawImage(this.image,0,0);c.globalCompositeOperation='source-in';c.fillStyle=color;c.fillRect(0,0,atlas.width,atlas.height);this.tints.set(color,atlas);}
+  let atlas=this.tints.get(color);if(!atlas){atlas=document.createElement('canvas');atlas.width=this.image.width;atlas.height=this.image.height;const c=atlas.getContext('2d');c.drawImage(this.image,0,0);c.globalCompositeOperation='source-in';c.fillStyle=color;c.fillRect(0,0,atlas.width,atlas.height);atlas.chudTint={source:this.image,color};this.tints.set(color,atlas);}
   let pen=x-(align==='right'?width:align==='center'?width/2:0),previous=null;
   // MCC RVA 0x20e34d reads bitmap_origin_x; 0x20e36b adds it to the pen.
   for(const ch of text){const code=ch.codePointAt(0),g=this.data.glyphs[code],glyphUnit=scale/(g.fontScale||this.data.fontScale);if(previous!==null)pen+=(this.kern.get(previous+':'+code)||0)*unit;ctx.drawImage(atlas,g.x,g.y,g.w,g.h,pen+g.originX*glyphUnit,baseline-g.originY*glyphUnit,g.w*glyphUnit,g.h*glyphUnit);pen+=g.advance*glyphUnit;previous=code;}

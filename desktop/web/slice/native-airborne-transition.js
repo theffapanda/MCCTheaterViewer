@@ -8,7 +8,6 @@ export function nativeJumpAgeStep(previous,controls){
  if(!Number.isInteger(previous)||previous< -128||previous>127||!Number.isInteger(controls))throw Error('Native signed jump age and unit controls required');
  return controls&2?Math.min(127,previous+1):0;
 }
-export function nativeConsumedJumpAge(ticksPerSecond){return nativeSecondsToTicks(f(.3),ticksPerSecond);}
 export function nativeSecondsToTicks(seconds,ticksPerSecond){
  if(!Number.isFinite(seconds)||!Number.isInteger(ticksPerSecond)||ticksPerSecond<=0||ticksPerSecond>32767)throw Error('Native simulation rate and seconds required');
  // 0F3A88: signed TLS+C8/+4 rate, SSE multiply, signed half, truncate.

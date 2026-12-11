@@ -11,7 +11,7 @@
 // unit+0x188 controls bit 0 -> unit+0x170 bit 22 (H3EK 140AD00E0, halo3.dll 1803DAF05);
 // film controls reach unit+0x188 unchanged (E7C68 mask, E7EFC, 350ED4).
 import {playerTimeline} from './player-timeline.js';
-export const CROUCH_CONTROL_BIT = 1;
+const CROUCH_CONTROL_BIT = 1;
 
 export function resolveBipedCamera(index, mapHash) {
  if (index?.schema !== 'halo3-biped-camera/v1' || !Array.isArray(index.fields)) throw Error('Native biped camera table required');
@@ -51,8 +51,9 @@ export function crouchTimeline(frames, track, camera, tickRate) {
  const step = camera.crouchRate / tickRate, start = track.start[0], end = track.end ? track.end[0] : Infinity;
  const values = [], flags = [];
  let crouch = 0;
- for (const {command} of playerTimeline(frames,track).ticks()) {
-  const controls=command?.action.controls??0;
+ // Unit control (E4D13: a context-0 command does not reach the unit).
+ for (const {control} of playerTimeline(frames,track).ticks()) {
+  const controls=control?.action.controls??0;
   if(!Number.isSafeInteger(controls))throw Error('Film controls required');
   const flag=(controls&CROUCH_CONTROL_BIT)!==0;
   crouch=flag?Math.min(1,crouch+step):Math.max(0,crouch-step);

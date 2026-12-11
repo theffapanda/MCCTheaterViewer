@@ -163,6 +163,14 @@ function ringCanvas(r,lineWidth,style,size){
 // [x, y, u, v, clipU, clipV, alpha, depth] in the command's layer space.
 export const VERTEX_FLOATS=8;
 export function commandVertices(cmd,out=[]){
+ // A raw quad (native-page-hud.js pushQuad: the navpoints' per-vertex projected glyphs and icons): four points in the
+ // layer's space, one uv rect in unpadded-source units, no clip; the native text vertex path's two triangles.
+ if(cmd.quad){
+  const [u0,v0,u1,v1]=cmd.uv,p=cmd.quad,a=cmd.alpha??1,d=cmd.depth??0;
+  const q=[[p[0][0],p[0][1],u0,v0,.5,.5,a,d],[p[1][0],p[1][1],u1,v0,.5,.5,a,d],[p[2][0],p[2][1],u1,v1,.5,.5,a,d],[p[3][0],p[3][1],u0,v1,.5,.5,a,d]];
+  for(const k of [0,1,2,0,2,3])out.push(...q[k]);
+  return out;
+ }
  const {matrix:m,width:W,height:H}=cmd;
  let {sx,sy,sw,sh,dx,dy,dw,dh}=cmd;
  // Canvas semantics for negative source/destination sizes.
@@ -247,7 +255,7 @@ void main(){ivec2 p=ivec2(gl_FragCoord.xy)-1;if(p.x<0||p.y<0||p.x>=uSize.x||p.y>
 const FLASH_FS=`#version 300 es
 precision highp float;uniform vec4 uColor;out vec4 color;void main(){color=uColor;}`;
 
-export function chudPassFlags(win=globalThis.window){
+function chudPassFlags(win=globalThis.window){
  const p=win?.HaloPrototype??win?.parent?.HaloPrototype;
  return {enabled:p?.chudPass!==false};
 }
@@ -268,7 +276,7 @@ export class ChudCompositor{
  compose(renderer){
   this.hookSeen=true;
   if(!chudPassFlags().enabled||this.failed)return {drawn:false,reason:this.failed??'HaloPrototype.chudPass=false'};
-  const presentation=globalThis.window?.parent?.HaloPresentation;
+  const presentation=((globalThis.HaloHost||globalThis.window?.parent)||globalThis.window?.parent)?.HaloPresentation;
   const ordered=[...this.layers.values()].filter(l=>l.visible&&presentationLayerVisible(l,presentation)&&(l.kind==='flash'||l.recorder?.commands.length)).sort((a,b)=>a.order-b.order);
   // Nothing to draw: leave the frame and the renderer state untouched.
   if(!ordered.length){this.lastStats={drawn:false,reason:'no-visible-layer'};return this.lastStats;}
@@ -302,6 +310,15 @@ export class ChudCompositor{
  }
  resize(gl,width,height){
   if(this.size?.[0]===width&&this.size?.[1]===height)return;
+  // Size-keyed sets (11-20): tiles at cell size alternate with full-size presentations; the set of the other size waits
+  // (two sizes kept) instead of being reallocated every frame.
+  const sets=this.sizeSets??=[];const current=this.size?sets.find(s=>s.width===this.size[0]&&s.height===this.size[1]):null;
+  if(this.size&&!current)sets.push({width:this.size[0],height:this.size[1],sceneTexture:this.sceneTexture,targetTexture:this.targetTexture,targetFramebuffer:this.targetFramebuffer,lastUse:++this.sizeTick});
+  else if(current)current.lastUse=++this.sizeTick;
+  const hit=sets.find(s=>s.width===width&&s.height===height);
+  if(hit){this.sceneTexture=hit.sceneTexture;this.targetTexture=hit.targetTexture;this.targetFramebuffer=hit.targetFramebuffer;this.size=[width,height];hit.lastUse=++this.sizeTick;return;}
+  if(this.size){this.sceneTexture=gl.createTexture();this.targetTexture=gl.createTexture();this.targetFramebuffer=gl.createFramebuffer();}
+  while(sets.length>1){sets.sort((a,b)=>a.lastUse-b.lastUse);const e=sets.shift();gl.deleteTexture(e.sceneTexture);gl.deleteTexture(e.targetTexture);gl.deleteFramebuffer(e.targetFramebuffer);}
   const alloc=(t,internal,format)=>{gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,internal,width,height,0,format,gl.UNSIGNED_BYTE,null);
    for(const [k,v] of [[gl.TEXTURE_MIN_FILTER,gl.NEAREST],[gl.TEXTURE_MAG_FILTER,gl.NEAREST],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,v);};
   // copyTexSubImage2D needs the frame's own components: an alpha:false canvas is RGB.
@@ -318,7 +335,7 @@ export class ChudCompositor{
   const [w,h]=sourceSize(source);if(!(w>0&&h>0))return null;
   if(!entry){entry={texture:gl.createTexture()};this.textures.set(source,entry);}
   // Straight display-encoded bytes, exactly as the CHUD modules computed them.
-  const staging=gl.createTexture(),pixel=[gl.UNPACK_FLIP_Y_WEBGL,gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.UNPACK_ALIGNMENT].map(k=>[k,gl.getParameter(k)]);
+  const staging=gl.createTexture(),pixel=[gl.UNPACK_FLIP_Y_WEBGL,gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.UNPACK_ALIGNMENT].map(k=>[k,(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,k)]);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
   try{
    gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,staging);

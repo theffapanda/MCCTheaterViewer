@@ -1,10 +1,17 @@
 import {prototypeObjectKey} from './prototype-readiness.js';
 import {compactMaterialSource} from './prototype-character-resources.js';
 import * as T from './three.module.js';
-import { renderVisibleWorld } from './native-particle-depth.js';
+import { renderVisibleWorld, updateVisibleWorldMatrices } from './native-particle-depth.js';
 import {installSceneRadiance,setSceneRadiance,releaseSceneRadiance} from './scene-radiance.js';
+// Three's frustum test answers true for the span of fn: the presented draw's builds then list every visible object,
+// so the cached build covers the tiles' views too (an off-screen object costs its vertices, clipped). The effect cull
+// (intersectsSphere) is untouched.
+function withUnculled(fn){const F=T.Frustum.prototype,io=F.intersectsObject,is=F.intersectsSprite;F.intersectsObject=()=>true;F.intersectsSprite=()=>true;try{return fn();}finally{F.intersectsObject=io;F.intersectsSprite=is;}}
 import {waitForPreparationTask} from './preparation-scheduler.js';
 import { gpuLog } from './gpu-log.js';
+import { ObjectPassReplay, tickReuse } from './object-pass-replay.js';
+import { ObjectBindlessPass } from './object-bindless-pass.js';
+import * as TwinSources from './object-twin-sources.js';
 
 // These are the shader-affecting inputs read by the bundled Three WebGLPrograms
 // getParameters/getProgramCacheKey. Uniform values, replay clock and transforms
@@ -42,7 +49,7 @@ export class NativeWorldPass {
  register(material,contract){
   if(this.disposed)throw Error('World shader preparation cancelled');
   if(this.materials.has(material))return;
-  const entry=installSceneRadiance(material,contract);this.readinessRevision=(this.readinessRevision||0)+1;const release=()=>{this.readinessRevision=(this.readinessRevision||0)+1;this.materials.delete(material);this.materialKeys.delete(material);material.removeEventListener('dispose',release);};
+  const entry=installSceneRadiance(material,contract);this.readinessRevision=(this.readinessRevision||0)+1;const release=()=>{this.readinessRevision=(this.readinessRevision||0)+1;this.releaseRevision=(this.releaseRevision||0)+1;(this.releasedAt??=new WeakMap()).set(material,this.releaseRevision);this.materials.delete(material);this.materialKeys.delete(material);material.removeEventListener('dispose',release);};
   material.addEventListener('dispose',release);this.materials.set(material,{entry,release});
  }
  checkContext(){if(this.disposed||this.contextInvalidated||this.renderer.getContext()!==this.context||this.context.isContextLost())throw Error('World shader preparation cancelled or context invalidated');}
@@ -212,6 +219,14 @@ export class NativeWorldPass {
   }
   return objects;
  }
+ // The retained-renderable rule of preparationObjects alone (same error), with no lists built:
+ // preparation re-checks it at every yield.
+ checkSelectedObjects(scene,selectedObjects){
+  for(let i=0;i<selectedObjects.length;i++){
+   const object=selectedObjects[i];let owner=object;while(owner&&owner!==scene)owner=owner.parent;
+   if(owner!==scene||!object.material||!(object.isMesh||object.isSprite||object.isPoints||object.isLine))throw Error('Selected world preparation object is not a retained renderable in this scene');
+  }
+ }
  updateSceneBuffers(buffers=this.getBuffers?.()){
   if(!buffers)return;
   if(!buffers.ldr?.framebuffer||buffers.ldr.width!==buffers.hdr?.width||buffers.ldr.height!==buffers.hdr?.height)throw Error('Matching native scene framebuffer dimensions required');
@@ -254,8 +269,137 @@ export class NativeWorldPass {
   }}
   return ready;
  }
+ // Steady playback: the exact scan below certifies every drawable it finds ready. On later
+ // frames a visible drawable whose certificate still matches (same material objects, source
+ // revisions, visibility, hooks, clipping, geometry object, layers, live program handles, under
+ // the same scene/renderer configuration) needs no rescan, so effect sprites that come and go
+ // from their pools do not force one. Measured 11-10 on Cyberdyne: the exact scan cost ~1.9 ms
+ // on every frame and returned "ready" on all 1,773 of them.
+ // What a certificate cannot see (an in-place edit of defines/extensions, a custom program key
+ // that changes its answer, a new attribute on an existing geometry) is caught by the exact
+ // scan, which still runs at least every steadyReadinessFrames frames, for any drawable without
+ // a matching certificate, and whenever a material is registered or disposed.
+ // HaloPrototype.readinessEveryFrame=true restores the exact scan on every frame.
+ steadyMaterial(material,out,at){
+  if(!material){out[at]=null;out[at+1]=out[at+2]=out[at+3]=out[at+4]=out[at+5]=out[at+6]=undefined;return;}
+  out[at]=material;out[at+1]=material.version-(this.renderer.properties.get(material).sideSelectionVersionChanges||0);out[at+2]=material.visible;out[at+3]=material.onBeforeCompile;out[at+4]=material.customProgramCacheKey;out[at+5]=material.defines;out[at+6]=material.clippingPlanes?.length??0;
+ }
+ steadyMaterialMatches(material,saved,at){
+  if(!material)return saved[at]===null;
+  return saved[at]===material&&saved[at+1]===material.version-(this.renderer.properties.get(material).sideSelectionVersionChanges||0)&&saved[at+2]===material.visible&&saved[at+3]===material.onBeforeCompile&&saved[at+4]===material.customProgramCacheKey&&saved[at+5]===material.defines&&saved[at+6]===(material.clippingPlanes?.length??0);
+ }
+ steadyCertify(scene,camera,configuration,objects){
+  const certificates=this.steadyCertificates??=new WeakMap();
+  // One string object per configuration so certificates compare it by reference.
+  if(this.steadyConfiguration!==configuration)this.steadyConfiguration=configuration;
+  const text=this.steadyConfiguration;
+  // Programs by exact object key, for drawables created later with the same key (steadyReady).
+  const byKey=this.steadyKeyPrograms??=new Map();if(byKey.size>4096)byKey.clear();
+  for(let i=0;i<objects.length;i++){
+   const object=objects[i],cached=this.fastReadyVariants?.get(object),programs=cached?.programs;if(!programs?.length){certificates.delete(object);continue;}
+   if(cached.key)byKey.set(cached.key,programs);
+   this.steadyCertifyObject(certificates,object,text,programs);
+  }
+  this.steadyReadiness={scene,camera,age:0};
+ }
+ steadyCertifyObject(certificates,object,text,programs){
+  const material=object.material,array=Array.isArray(material),count=array?material.length:1,materials=new Array(count*7);
+  for(let j=0;j<count;j++)this.steadyMaterial(array?material[j]:material,materials,j*7);
+  const certificate={configuration:text,material,count,geometry:object.geometry,mask:object.layers?.mask,instanceColor:object.instanceColor??null,morphTexture:object.morphTexture??null,materials,programs,release:this.releaseRevision||0};
+  certificates.set(object,certificate);return certificate;
+ }
+ // Partial steady readiness (11-28, measured on Sandtrap): 15 of 22 exact scans per 8 s of first
+ // person were a brand-new effect mesh (impact / footstep debris) with a key no certificate held,
+ // and 25 of 34 in the grid were the snapshot's revision moved by a new effect material's
+ // registration; every one of those scans resolved all of its pending drawables. Each exact scan
+ // re-keys every visible drawable (~535 FP, ~590 grid). Now:
+ // - a drawable with an unknown key is resolved on its own (steadyResolve) by the exact scan's
+ //   own steps for it (bind its used materials, register them, key it, inspect its programs);
+ //   the frame is ready only when every such drawable is, else the exact scan runs as before;
+ // - registering a material does not void certificates: a certified drawable's materials were
+ //   registered when it was certified and a material leaves the registry only on release, so a
+ //   later registration is always of another material. A release voids exactly the certificates
+ //   made before it that use the released material (releasedAt vs certificate.release).
+ // HaloPrototype.steadyPartialReadiness=false restores the full exact scan for both cases.
+ releasedSince(c){
+  const at=this.releasedAt;if(!at)return false;const material=c.material;
+  if(Array.isArray(material)){for(let j=0;j<material.length;j++)if((at.get(material[j])??-1)>c.release)return true;return false;}
+  return (at.get(material)??-1)>c.release;
+ }
+ steadyResolve(objects,scene,camera,configuration,scan,visitVisibleMaterial){
+  this.steadyResolves=(this.steadyResolves||0)+1;
+  // objects(): the used draw-group materials are bound before any key is read.
+  if(visitVisibleMaterial)for(const object of objects){const material=object.material;
+   if(Array.isArray(material)){const used=new Set();for(const group of object.geometry?.groups||[]){const entry=material[group.materialIndex];if(entry&&!used.has(entry)){used.add(entry);visitVisibleMaterial(entry);}}}
+   else visitVisibleMaterial(material);
+  }
+  for(const object of objects){const material=object.material;if(!material)continue;if(Array.isArray(material)){const compact=compactMaterialSource(material);for(let i=0;i<material.length;i++)try{this.register(compact?compact.materials[compact.slots[i]]:material[i]);}catch{/* Unsupported contracts retain their draw status. */}}else try{this.register(material);}catch{/* Unsupported contracts retain their draw status. */}}
+  scan.ownedMaterialArrayScan=true;
+  this.fastReadyVariants??=new WeakMap();const pending=[],keys=new Map();
+  for(const object of objects){
+   const key=this.quickObjectKey(object,configuration,scan),cached=this.fastReadyVariants.get(object);
+   const programs=cached?.programs;let ready=cached?.key===key&&programs?.length>0;
+   if(ready)for(let i=0;i<programs.length;i++){const p=programs[i];if(!p.handle||p.program.program!==p.handle||this.readyPrograms.get(p.program)!==p.handle){ready=false;break;}}
+   if(!ready){pending.push(object);keys.set(object,key);}
+  }
+  const newlyReady=pending.length?this.readyObjects(pending,scene,camera,configuration,scan):new Set();
+  if(newlyReady.size!==pending.length)return false;
+  for(const object of newlyReady){
+   const key=this.objectKey(object,configuration,scan),programs=this.preparedVariants?.get(object)?.get(key);
+   if(programs?.length)this.fastReadyVariants.set(object,{key:keys.get(object),programs});
+  }
+  const byKey=this.steadyKeyPrograms??=new Map();
+  for(const object of objects){const cached=this.fastReadyVariants.get(object),programs=cached?.programs;if(!programs?.length)return false;if(cached.key)byKey.set(cached.key,programs);this.steadyCertifyObject(this.steadyCertificates,object,configuration,programs);}
+  return true;
+ }
+ steadyReady(scene,camera,visitVisibleMaterial=null){
+  const steady=this.steadyReadiness,flags=globalThis.window?.HaloPrototype;
+  if(!steady||flags?.readinessEveryFrame===true||flags?.sceneMaterialTimings===true||steady.scene!==scene||steady.camera!==camera||steady.age>=(flags?.steadyReadinessFrames??this.steadyReadinessFrames??(this.nativeOnly?120:30)))return false;
+  const partial=flags?.steadyPartialReadiness!==false;let fresh=null;
+  if(!this.snapshotReady(scene,camera,partial))return false;
+  const scan=new Map(),text=this.steadyConfiguration;
+  if(this.configurationKey(scene,camera,scan)!==text)return false;
+  const objects=scan.visibleObjects,certificates=this.steadyCertificates,layers=camera.layers;
+  for(let i=0;i<objects.length;i++){
+   const object=objects[i],material=object.material,array=Array.isArray(material);
+   // Same selection as objects(): a drawable with no visible material, or outside the camera's layers, is not submitted.
+   let shown=false;if(array){for(let j=0;j<material.length;j++)if(material[j]&&material[j].visible!==false){shown=true;break;}}else shown=material.visible!==false;
+   if(!shown||object.layers&&!object.layers.test(layers))continue;
+   let c=certificates.get(object);
+   // A drawable shown without a certificate (a pooled effect sprite back from its pool, 11-17:
+   // ~230 of 1,055 checks on Cyberdyne) is certified on its own when the exact key the last scan
+   // stored for it still matches under this configuration; its program handles are verified
+   // below like every other certificate. A drawable the exact scan has never keyed still sends
+   // the frame to the exact scan.
+   if(!c){
+    const cached=this.fastReadyVariants?.get(object),key=this.quickObjectKey(object,text,scan);
+    // A brand-new drawable (effect sprites are created per emission: 430 of 1,083 checks on
+    // Cyberdyne 11-17) whose key equals a certified drawable's key selects the same programs:
+    // the key holds the material identities, so those materials are already registered and
+    // bound, plus the layout, layers, scene and object features the variant depends on.
+    let programs=cached?.key===key?cached.programs:this.steadyKeyPrograms?.get(key);
+    if(!programs?.length){if(!partial)return false;(fresh??=[]).push(object);continue;}
+    if(!cached||cached.key!==key)(this.fastReadyVariants??=new WeakMap()).set(object,{key,programs});
+    c=this.steadyCertifyObject(certificates,object,text,programs);
+   }
+   if(c.configuration!==text||c.material!==material||c.mask!==object.layers?.mask||c.instanceColor!==(object.instanceColor??null)||c.morphTexture!==(object.morphTexture??null))return false;
+   if(c.release!==(this.releaseRevision||0)&&this.releasedSince(c))return false;
+   // A replaced geometry object (replay-overlays rebuilds its tracer mesh every frame: 261 of
+   // 1,055 checks) selects the same variant as long as its attribute layout is the one the exact
+   // scan keyed; geometryLayout is the scan's own memoised layout.
+   if(c.geometry!==object.geometry){const geometry=object.geometry;if(!geometry||!c.geometry||this.geometryLayout(geometry)!==this.geometryLayout(c.geometry))return false;c.geometry=geometry;}
+   if(array){if(c.count!==material.length)return false;for(let j=0;j<material.length;j++)if(!this.steadyMaterialMatches(material[j],c.materials,j*7))return false;}
+   else if(c.count!==1||!this.steadyMaterialMatches(material,c.materials,0))return false;
+   const programs=c.programs;for(let j=0;j<programs.length;j++){const p=programs[j];if(!p.handle||p.program.program!==p.handle||this.readyPrograms.get(p.program)!==p.handle)return false;}
+  }
+  if(fresh&&!this.steadyResolve(fresh,scene,camera,text,scan,visitVisibleMaterial))return false;
+  steady.age++;this.steadyReadinessHits=(this.steadyReadinessHits||0)+1;return true;
+ }
  isPrepared(scene,camera,visitVisibleMaterial=null){
-  this.checkContext();this.readinessChecks=(this.readinessChecks||0)+1;this.readinessHandleScan=new Map();const scan=new Map(),configuration=this.configurationKey(scene,camera,scan);
+  this.checkContext();this.readinessChecks=(this.readinessChecks||0)+1;
+  if(this.steadyReady(scene,camera,visitVisibleMaterial))return true;
+  this.steadyReadiness=null;
+  this.readinessHandleScan=new Map();const scan=new Map(),configuration=this.configurationKey(scene,camera,scan);
    const objects=this.objects(scene,camera,false,visitVisibleMaterial,scan.visibleObjects);
   // Install the actual source output hook before inspecting a new material's
   // key, just as prepareVariants does. This submits no shader compilation.
@@ -288,11 +432,17 @@ export class NativeWorldPass {
    if(programs?.length)this.fastReadyVariants.set(object,{key:keys.get(object),programs});
   }
   const ready=readyCount+newlyReady.size===objects.length;
-  this.readinessSnapshot={scene,camera,ready,revision:this.readinessRevision||0,handles:this.readinessHandleScan,width:this.contextCanvas.width,height:this.contextCanvas.height};this.readinessHandleScan=null;return ready;
+  this.readinessSnapshot={scene,camera,ready,revision:this.readinessRevision||0,handles:this.readinessHandleScan,width:this.contextCanvas.width,height:this.contextCanvas.height};this.readinessHandleScan=null;
+  // Per size (11-20): tiles at cell size and the full-size presentation alternate; each size keeps its snapshot.
+  (this.readinessSnapshots??=new Map()).set(this.contextCanvas.width+'x'+this.contextCanvas.height,this.readinessSnapshot);
+  // Taken after the scan: its binding and registration hooks may have bumped source revisions.
+  if(ready)this.steadyCertify(scene,camera,configuration,objects);
+  return ready;
  }
- snapshotReady(scene,camera){
-  this.checkContext();this.snapshotReads=(this.snapshotReads||0)+1;const s=this.readinessSnapshot;
-  if(!s?.ready||s.scene!==scene||s.camera!==camera||s.revision!==(this.readinessRevision||0)||s.width!==this.contextCanvas.width||s.height!==this.contextCanvas.height)return false;
+ // anyRevision: steadyReady's partial mode, where certificates carry the release check themselves.
+ snapshotReady(scene,camera,anyRevision=false){
+  this.checkContext();this.snapshotReads=(this.snapshotReads||0)+1;const s=this.readinessSnapshots?.get(this.contextCanvas.width+'x'+this.contextCanvas.height)??this.readinessSnapshot;
+  if(!s?.ready||s.scene!==scene||s.camera!==camera||(!anyRevision&&s.revision!==(this.readinessRevision||0))||s.width!==this.contextCanvas.width||s.height!==this.contextCanvas.height)return false;
   for(const [program,handle]of s.handles)if(!handle||program.program!==handle||this.readyPrograms.get(program)!==handle)return false;
   return true;
  }
@@ -304,7 +454,7 @@ export class NativeWorldPass {
   queued.finally(()=>{if(this.preparationQueue===queued)this.preparationQueue=null;}).catch(()=>{});return queued;
  }
  async prepareVariants(scene,camera,{allMaterials=false,onProgress,selectedObjects,expectedGeneration=null,currentGeneration=null}={}){
-  this.readinessSnapshot=null;this.checkContext();
+  this.readinessSnapshot=null;this.readinessSnapshots?.clear();this.checkContext();
   gpuLog('info',`prepareVariants expectedGen=${expectedGeneration}`);
   if(this.disposed)throw Error('World shader preparation cancelled');
   // Capture the ORIGINAL generation from the caller (prepareInitial) to detect
@@ -319,7 +469,7 @@ export class NativeWorldPass {
    // the output hook before computing the final material/program signature.
    for(const object of candidates)for(const material of [].concat(object.material||[]))try{this.register(material);}catch{/* Unsupported contracts retain their draw status. */}
    const ready=this.readyObjects(candidates,scene,camera,configuration,scan);for(const object of candidates)if(!ready.has(object))objects.push(object);
-   const check=()=>{this.checkContext();if(capturedGeneration!==null&&currentGeneration&&capturedGeneration!==currentGeneration()){gpuLog('error',`Generation mismatch: expected ${capturedGeneration}, got ${currentGeneration()}`);throw Error('World shader preparation cancelled');}if(generation!==this.preparationGeneration)throw Error('World shader preparation cancelled');if(selectedObjects!==undefined)this.preparationObjects(scene,camera,allMaterials,selectedObjects);};
+   const check=()=>{this.checkContext();if(capturedGeneration!==null&&currentGeneration&&capturedGeneration!==currentGeneration()){gpuLog('error',`Generation mismatch: expected ${capturedGeneration}, got ${currentGeneration()}`);throw Error('World shader preparation cancelled');}if(generation!==this.preparationGeneration)throw Error('World shader preparation cancelled');if(selectedObjects!==undefined)this.checkSelectedObjects(scene,selectedObjects);};
    const batchCount=Math.ceil(objects.length/32),batchTimings=[];
    const publish=details=>onProgress?.({totalObjects:objects.length,batchCount,completedBatches:batchTimings.length,batchTimings,progressAt:performance.now(),...details});
    // A first-use hitch is actionable only if its newly required objects can be
@@ -373,8 +523,21 @@ export class NativeWorldPass {
    publish({phase:'complete',batchIndex:batchCount-1,objectIndex:objects.length-1});
    gpuLog('success',`prepareVariants complete: ${objects.length} objects, ${batchTimings.length} batches`);
  }
- draw(scene,camera,{buffers,profile,patchyFog=null,motionBlurStatic=null,deferForeground=null},{camoPass,particleBatches=true,drawPhaseTimings=null,foregroundPass=null}={}){
+ // viewHiddenRoots: world roots this view alone hides (its own third-person body in first person); sharedLighting:
+ // the view keeps the presented tick's object lighting (a multi-view tile); replayTick: record this tick's opaque
+ // draws for other views (the grid is up) unless HaloPrototype.objectPassReplay says always (true) or never (false).
+ // tileCache (11-20): {record, tickKey, ownerRoots} on the presented draw while tiles are pending (its builds are
+ // cached per phase, unculled so every tile's view is covered); {unculled} on the presented draw of native tile views (built
+ // unculled for the host's tile views, nothing cached); {reuse, tickKey, hiddenOwners, ownerRoots} on a tile
+ // of that tick (the cached groups are submitted with the tile's camera; only what the cache lacks is built).
+ draw(scene,camera,{buffers,profile,patchyFog=null,motionBlurStatic=null,deferForeground=null,nativeOnly=false},{camoPass,particleBatches=true,drawPhaseTimings=null,foregroundPass=null,viewHiddenRoots=null,sharedLighting=false,replayTick=false,tickKey=null,tileCache=null}={}){
   if(this.disposed)throw Error('Disposed world pass cannot render');
+  this.currentTileCache=tileCache;
+  // Native-only mode (local-scene.js drawNative): builds feed the capture, three's lists are emptied, nothing draws.
+  this.nativeOnly=nativeOnly===true;
+  // Native-only: the bindless pass packs its rows for the capture and uploads no table (HaloPrototype.nativeOnlyTableUploads=true keeps the uploads).
+  if(this.bindless)this.bindless.captureOnly=this.nativeOnly&&globalThis.window?.HaloPrototype?.nativeOnlyTableUploads!==true;
+  this.replayWanted=replayTick===true;
   if(!buffers?.ldr?.framebuffer||buffers.ldr.width!==buffers.hdr?.width||buffers.ldr.height!==buffers.hdr?.height||![profile?.exposure,profile?.alternateExposure,profile?.bloom?.hdrScale].every(Number.isFinite)||profile.bloom.hdrScale<=0)throw Error('Resolved scene buffers and exposure required');
   if(scene.background||scene.overrideMaterial)throw Error('Scene pass requires explicit background/override ownership');
   drawPhaseTimings?.beginWorldPass();
@@ -384,7 +547,14 @@ export class NativeWorldPass {
   const bind=material=>{if(material.visible===false||active.has(material))return;
    try{this.register(material);setSceneRadiance(material,profile);active.add(material);}catch(error){unsupported.push([material,material.visible]);material.visible=false;}
   };
-  scene.traverseVisible(object=>{if(drawPhaseTimings)traversedObjects++;const material=object.material;if(!material)return;if(Array.isArray(material))for(let i=0;i<material.length;i++)bind(material[i]);else bind(material);});
+  const visit=object=>{if(drawPhaseTimings)traversedObjects++;const material=object.material;if(!material)return;if(Array.isArray(material))for(let i=0;i<material.length;i++)bind(material[i]);else bind(material);};
+  // A view that shares the presented tick's lighting draws the presented world's materials plus its own
+  // first-person rig: the presented draw's material set is rebound without walking the scene again.
+  const cachedBindings=this.lastBindings;
+  if(sharedLighting&&cachedBindings&&cachedBindings.scene===scene){
+   for(const material of cachedBindings.materials)bind(material);
+   if(foregroundPass?.enabled)for(const root of foregroundPass.roots)root.traverseVisible(visit);
+  }else{scene.traverseVisible(visit);this.lastBindings={scene,materials:Array.from(active)};}
   this.unsupported=unsupported.map(([m])=>'No source radiance contract: '+m.type);
   drawPhaseTimings?.worldPassMark('world-material-bindings',{traversedObjects,activeMaterials:active.size,unsupportedMaterials:unsupported.length});
   const r=this.renderer,previous=r.getRenderTarget(),clear=r.autoClear;
@@ -398,7 +568,29 @@ export class NativeWorldPass {
    // Once per frame: a camo redraw must not erase FP inhibit alpha written after the first clear.
    // Three's colour-mask cache is forced to its all-true value first so the raw restore matches it.
    let staticCleared=false;
-   const submit=(passCamera,phase)=>{const result=renderVisibleWorld(r,scene,passCamera,this.updated,{radianceProfile:profile,particleBatches,drawPhaseTimings});if(motionBlurStatic&&!staticCleared&&(phase===undefined||phase==='world'||phase==='world-opaque')){staticCleared=true;r.state.buffers.color.setMask(true);motionBlurStatic();}return result;};
+   // Stage 4 item 3: the world camera's submission replays the tick's recorded opaque draws (object-pass-replay.js);
+   // first-person cameras and any view the record cannot serve take the three route.
+   const replay=this.objectReplay(),replayDraw=this.replayDrawSequence=(this.replayDrawSequence||0)+1;
+   const submitWorld=(passCamera,phase)=>{if(replay&&passCamera===camera&&(phase===undefined||phase==='world'||phase==='world-opaque'||phase==='world-transparent')){const result=this.submitReplayed(replay,scene,passCamera,phase,{buffers,profile,particleBatches,drawPhaseTimings,foregroundPass,viewHiddenRoots,sharedLighting,replayDraw});if(result!==null)return result;}
+    // Stage 5 (docs/threading-plan.md "GPU-driven object pass"): the world camera's static opaque draws go through the
+    // bindless multi-draw pass from inside three's render list hook; the rest of the list stays with three.
+    // M5 (11-20): the first-person foreground phases (their own cameras) take the same hook; transparent phases
+    // carry nothing the pass draws.
+    // Transparent phases take the hook too (11-20): their owned items draw in three's own order, in runs, from a
+    // renderBufferDirect short-circuit installed for this render and removed after it.
+    const hooked=phase===undefined||typeof phase==='string';
+    const bindless=hooked?this.objectBindless():null,restores=[];
+    // Per-tick row packing (tiles share a tick's rows) is opt-in (HaloPrototype.objectBindlessTickRows=true): the
+    // build that first shipped it on by default measured slower and with a larger paused-frame diff (11-20 night),
+    // which one run could not separate from the machine's load; it stays off until measured apart.
+    const rowsKey=globalThis.window?.HaloPrototype?.objectBindlessTickRows===true?tickKey:null;
+    // The world camera's two renders under motion blur (opaque-materials, then transparent-materials) build in
+    // regions of their own ('' and 'wt'), so a tile can reuse either.
+    const passPhase=passCamera===camera?(phase==='world-transparent'?'wt':''):'fp';
+    const render=()=>renderVisibleWorld(r,scene,passCamera,this.updated,{radianceProfile:profile,particleBatches,drawPhaseTimings,renderList:bindless?list=>this.submitBindless(bindless,list,passCamera,{buffers,profile,drawPhaseTimings,phase:passPhase,restores,tickKey:rowsKey,tileCache:passCamera===camera?tileCache:null}):null});
+    try{return (tileCache?.record||tileCache?.unculled)&&passCamera===camera?withUnculled(render):render();}
+    finally{for(const restore of restores)restore();}};
+   const submit=(passCamera,phase)=>{const result=submitWorld(passCamera,phase);if(motionBlurStatic&&!staticCleared&&(phase===undefined||phase==='world'||phase==='world-opaque')){staticCleared=true;r.state.buffers.color.setMask(true);motionBlurStatic();}return result;};
    // Preserve the MRT color and shared depth across the native FOV/near-plane
    // override. Foreground remains linear scene radiance before bloom/composite.
    // Native patchy fog (LocalScene drawPatchyFog, raw GL) is a world transparent drawn before
@@ -411,28 +603,176 @@ export class NativeWorldPass {
    const withMaterialPhase=(transparent,phaseSubmit)=>{const phased=[];scene.traverseVisible(object=>{for(const material of [].concat(object.material||[]))if(material&&material.visible!==false&&(material.transparent===true)!==transparent){material.visible=false;phased.push(material);}});try{return phaseSubmit();}finally{for(const material of phased)material.visible=true;}};
    const phasedWorld=()=>{withMaterialPhase(false,()=>submit(camera,'world-opaque'));return withMaterialPhase(true,()=>submit(camera,'world-transparent'));};
    const draw=()=>foregroundPass?.enabled?foregroundPass.render(scene,camera,submit,afterWorld,{deferTransparent}):motionBlurStatic?phasedWorld():submit(camera);
-   if(deferTransparent)deferForeground(()=>this.drawForegroundTransparent(scene,camera,{buffers,profile},{particleBatches,foregroundPass}));
+   if(deferTransparent)deferForeground(()=>this.drawForegroundTransparent(scene,camera,{buffers,profile},{particleBatches,foregroundPass,nativeOnly}));
    let camoDrawn=false;
-   const submitScene=()=>{camoDrawn=!!camoPass?.drawScene(draw);if(!camoDrawn)draw();};
+   const submitScene=()=>{camoDrawn=!nativeOnly&&!!camoPass?.drawScene(draw);if(!camoDrawn)draw();};
    if(foregroundPass?.enabled)foregroundPass.withSubmissionAudit(r,submitScene);else submitScene();
-   drawPhaseTimings?.worldPassMark('world-render',{camoDrawn,particleBatches});
-  }finally{for(const material of active)setSceneRadiance(material,profile,false);for(const [material,visible]of unsupported)material.visible=visible;r.setRenderTarget(previous);r.autoClear=clear;r.resetState();drawPhaseTimings?.worldPassMark('world-state-restore');}
+   drawPhaseTimings?.worldPassMark('world-render',{camoDrawn,particleBatches,objectReplay:replay?.lastSubmit??null});
+  }finally{for(const material of active)setSceneRadiance(material,profile,false);for(const [material,visible]of unsupported)material.visible=visible;this.nativeOnly=false;if(this.bindless)this.bindless.captureOnly=false;r.setRenderTarget(previous);r.autoClear=clear;r.resetState();drawPhaseTimings?.worldPassMark('world-state-restore');}
+ }
+ // Stage 5 (docs/threading-plan.md "GPU-driven object pass"): one ObjectBindlessPass per world pass, created when
+ // HaloPrototype.objectBindless is true (read on every draw, so the route toggles live; the twins compile on first
+ // use). window.HaloObjectBindlessStatus() reports its stats and the last build.
+ objectBindless(){
+  // On by default since 2026-11-20 (M3: static and skinned world draws through the tables, paused frames within
+  // depth ties of three's route); HaloPrototype.objectBindless=false keeps three's per-object route.
+  if(globalThis.window?.HaloPrototype?.objectBindless===false)return null;
+  // One exception must not stop the object pass for the rest of the film: the pass tries again after 2 s (30 tries at
+  // most). The last error text and the count stay in bindlessErrorLast / bindlessErrorCount for the status.
+  if(this.bindlessError){const now=performance.now();if(this.bindlessErrorText!==this.bindlessError){this.bindlessErrorText=this.bindlessError;this.bindlessErrorAt=now;this.bindlessErrorCount=(this.bindlessErrorCount??0)+1;}
+   if(now-this.bindlessErrorAt<2000||this.bindlessErrorCount>30)return null;this.bindlessErrorLast=this.bindlessError;this.bindlessError=null;this.bindlessErrorText=null;}
+  // A pass made inside a draw takes that draw's capture-only mode: draw() sets it before the pass exists, so the first
+  // native-only draw built as a drawing build and linked every program it met (11-28 Sandtrap: 39 links, 0.3-1.4 s).
+  if(!this.bindless){try{this.bindless=new ObjectBindlessPass(this.renderer,T,TwinSources);this.bindless.captureOnly=this.nativeOnly===true&&globalThis.window?.HaloPrototype?.nativeOnlyTableUploads!==true;if(globalThis.window)globalThis.window.HaloObjectBindlessStatus=()=>({...this.bindless.snapshot(),error:this.bindlessError??null});}catch(error){this.bindlessError=String(error?.message||error);return null;}}
+  return this.bindless;
+ }
+ // Inside three's render-list hook (after projectObject and the opaque sort, before any draw): the eligible opaque
+ // items leave three's list and are submitted by the pass; three's caches are reset and the pass's target rebound
+ // so three's remaining draws see a clean state. A failure disables the route for the pass's lifetime.
+ // phase: the pass's material-row phase ('' world, 'fp' foreground, 'normals'); after: restores the caller's
+ // target after the pass (default: the world pass's MRT buffers and target).
+ submitBindless(pass,list,camera,{buffers=null,profile=null,drawPhaseTimings=null,phase='',after=null,restores=null,tickKey=null,tileCache=null}={}){
+  const r=this.renderer;let built;
+  // A tile of the presented tick: submit the tick's cached build with this camera; drop the items it covers from
+  // three's list; build only what it lacks (phase 'tile-…', its own rows).
+  if(tileCache?.reuse){const cached=pass.reuse(phase,{tickKey:tileCache.tickKey,hiddenOwners:tileCache.hiddenOwners});
+   if(cached){const opaque=list.opaque;let w=0;for(let i=0;i<opaque.length;i++){const item=opaque[i];const set=cached.owned.get(item.object);if(set&&set.has(item.material))continue;opaque[w++]=item;}opaque.length=w;
+    try{pass.submit(cached.groups,camera,{profile,state:r.state});}catch(error){this.bindlessError='reuse submit: '+String(error?.message||error);}
+    let mini=null;
+    if(opaque.length){try{mini=pass.build(opaque,camera,{phase:'tile-'+phase,owners:tileCache.ownerRoots??null});}catch(error){this.bindlessError='tile build: '+String(error?.message||error);}
+     if(mini?.eligible.length){const keep=new Set(mini.rest);let w2=0;for(let i=0;i<opaque.length;i++){const item=opaque[i];if(keep.has(item))opaque[w2++]=item;}opaque.length=w2;try{pass.submit(mini.groups,camera,{profile,state:r.state});}catch(error){this.bindlessError='tile submit: '+String(error?.message||error);}}}
+    r.resetState();if(after)after();else{this.updateSceneBuffers(buffers);r.setRenderTarget(this.target);}
+    drawPhaseTimings?.worldPassMark('object-bindless'+(phase?'-'+phase:''),{reused:cached.groups.length,eligible:cached.eligible,miniEligible:mini?.eligible.length??0,miniRest:mini?.rest.length??0,rest:opaque.length,submitMs:+pass.stats.submitMs.toFixed(2)});
+    if(restores&&list.transparent?.length&&globalThis.window?.HaloPrototype?.objectBindlessTransparent!==false)this.submitBindlessTransparent(pass,list,camera,{profile,drawPhaseTimings,phase,restores});
+    return;}}
+  try{built=pass.build(list.opaque,camera,{phase,tickKey,cache:tileCache?.record?tileCache.tickKey:null,owners:tileCache?.ownerRoots??null});}catch(error){this.bindlessError='build: '+String(error?.message||error);return;}
+  // Native-only mode: the capture has this build; three's lists are emptied so its render issues no draw call, and the
+  // transparent list is built for the capture here (picture order: after the opaque build).
+  if(this.nativeOnly){list.opaque.length=0;if(list.transmissive)list.transmissive.length=0;const t=list.transparent;if(t?.length){try{pass.build(t,camera,{phase:'transparent'+(phase?'-'+phase:''),sort:false,transparent:true});}catch(error){this.bindlessError='transparent build: '+String(error?.message||error);}t.length=0;}drawPhaseTimings?.worldPassMark('object-bindless'+(phase?'-'+phase:''),{nativeOnly:true,eligible:built.eligible.length,rest:built.rest.length});return;}
+  if(built.eligible.length){
+   const keep=new Set(built.rest),opaque=list.opaque;let w=0;for(let i=0;i<opaque.length;i++){const item=opaque[i];if(keep.has(item))opaque[w++]=item;}opaque.length=w;
+   try{pass.submit(built.groups,camera,{profile,state:r.state});}catch(error){this.bindlessError='submit: '+String(error?.message||error);}
+   r.resetState();if(after)after();else{this.updateSceneBuffers(buffers);r.setRenderTarget(this.target);}
+   drawPhaseTimings?.worldPassMark('object-bindless'+(phase?'-'+phase:''),{eligible:built.eligible.length,rest:built.rest.length,groups:built.groups.length,...(pass.lastBuild??{}),submitMs:+pass.stats.submitMs.toFixed(2)});
+  }
+  if(restores&&list.transparent?.length&&globalThis.window?.HaloPrototype?.objectBindlessTransparent!==false)this.submitBindlessTransparent(pass,list,camera,{profile,drawPhaseTimings,phase,restores});
+ }
+ // M6 (11-20): transparent owned items stay in three's sorted list and draw in their place. The pass builds them in
+ // list order (a group never spans an item the pass does not own); a renderBufferDirect short-circuit draws the
+ // whole run of consecutive owned items when three reaches its first one (before three's setProgram, the cost
+ // being cut), resets three's state caches and rebinds the target, and lets three draw everything else itself.
+ submitBindlessTransparent(pass,list,camera,{profile,drawPhaseTimings,phase,restores}){
+  const r=this.renderer;let built;
+  try{built=pass.build(list.transparent,camera,{phase:'transparent'+(phase?'-'+phase:''),sort:false,transparent:true});}catch(error){this.bindlessError='transparent build: '+String(error?.message||error);return;}
+  if(!built.eligible.length)return;
+  // Runs of consecutive owned items; each owned draw's key (object, material, group) maps to its run.
+  const runs=[],byKey=new Map();let run=null;
+  for(const g of built.groups){if(!run||g.listStart!==run.lastIndex+1){run={groups:[],drawn:false,lastIndex:g.lastIndex};runs.push(run);}run.groups.push(g);run.lastIndex=g.lastIndex;for(const d of g.draws)byKey.set(d.key,run);}
+  const original=r.renderBufferDirect,pass_=pass,self=this;let drawnRuns=0;
+  r.renderBufferDirect=function(cam,scene,geometry,material,object,group){
+   const owned=cam===camera?byKey.get(object.id+':'+material.id+':'+(group?group.start:0)):null;
+   if(!owned)return original.call(this,cam,scene,geometry,material,object,group);
+   if(owned.drawn)return;owned.drawn=true;drawnRuns++;
+   const target=r.getRenderTarget();
+   try{pass_.submit(owned.groups,camera,{profile,state:r.state});}catch(error){self.bindlessError='transparent submit: '+String(error?.message||error);}
+   r.resetState();r.setRenderTarget(target);
+  };
+  restores.push(()=>{r.renderBufferDirect=original;drawPhaseTimings?.worldPassMark('object-bindless-transparent'+(phase?'-'+phase:''),{eligible:built.eligible.length,rest:built.rest.length,groups:built.groups.length,runs:runs.length,drawnRuns});});
+ }
+ // M5: a plain three render of the scene with the pass hooked into its render list (the object normals pass
+ // calls renderer.render directly). after restores the caller's render target once the pass has drawn.
+ renderBindless(scene,camera,{phase='normals',after=null}={}){
+  const r=this.renderer,bindless=this.objectBindless();
+  if(!bindless)return r.render(scene,camera);
+  const list=r.renderLists?r.renderLists.get(scene,0):null,listSort=list?list.sort:null;
+  const tileCache=this.currentTileCache??null,hook=(l,cam)=>this.submitBindless(bindless,l,cam,{phase,after,tileCache});
+  if(list)list.sort=function(...args){listSort.apply(this,args);hook(this,camera);};
+  try{return tileCache?.record||tileCache?.unculled?withUnculled(()=>r.render(scene,camera)):r.render(scene,camera);}finally{if(list)list.sort=listSort;}
+ }
+ // Stage 4 item 3 (docs/threading-plan.md): one ObjectPassReplay per pass, created when
+ // HaloPrototype.objectPassReplay is true (read on every draw, so the route can be toggled live).
+ // window.HaloObjectPassReplayStatus() reports its record and the last submission.
+ objectReplay(){
+  const flag=globalThis.window?.HaloPrototype?.objectPassReplay;
+  // Opt-in only since 2026-11-20: the route recorded three's per-object draws for the tiles when the bindless pass did
+  // not exist; with the pass drawing the opaque world, a grid with three tiles a frame measured 13 fps on the replay
+  // route against 24 on the live route (tile 16-19 ms vs 13.5), so the tile count no longer switches it on.
+  if(flag!==true)return null;
+  if(!this.replay){this.replay=new ObjectPassReplay(this.renderer,{Frustum:T.Frustum,Matrix3:T.Matrix3,Matrix4:T.Matrix4,Vector3:T.Vector3,Vector4:T.Vector4,Sphere:T.Sphere,PerspectiveCamera:T.PerspectiveCamera,Object3D:T.Object3D,Material:T.Material});if(globalThis.window){globalThis.window.HaloObjectPassReplayStatus=()=>this.replay.snapshot();globalThis.window.HaloObjectPassReplay=()=>this.replay;}}
+  return this.replay;
+ }
+ // The world camera's submission on the replay route. The record is taken once per tick: on a draw
+ // that keeps the presented world (slice/world-tick.js, read through slicePreview.worldTick()) or a
+ // second submission of the same draw (camo redraw) the existing record serves; otherwise this draw
+ // records anew, with the first-person body roots this view hides shown (every other view draws
+ // them in its world). Opaque draws replay for this camera; transparents (and the opaque list of a
+ // 'world-transparent' phase) still go through three with the opaque list emptied. null: the record
+ // cannot serve this view (fallbacks in the replay stats) and the caller takes the three route.
+ submitReplayed(replay,scene,camera,phase,{buffers,profile,particleBatches,drawPhaseTimings,foregroundPass,viewHiddenRoots,sharedLighting,replayDraw}){
+  const r=this.renderer;
+  if(phase!=='world-transparent'){
+   const current=replay.drawSequence===replayDraw||(replay.recorded&&tickReuse());
+   if(!current){
+    // The presented view draws through three as always; its opaque draws are the tick's record (live capture,
+    // no second pass). What this view culled or hid is added when another view first needs the record.
+    replay.drawSequence=replayDraw;
+    const keepOpaque=globalThis.window?.HaloPrototype?.objectPassReplayKeepOpaque===true;
+    replay.recordLive(scene,()=>renderVisibleWorld(r,scene,camera,this.updated,{radianceProfile:profile,particleBatches,drawPhaseTimings,renderList:list=>{replay.lastThreeOrder=phase===undefined||phase==='world'?list.opaque.map(item=>item.object.id):null;replay.diag={opaque:list.opaque.length,transmissive:list.transmissive.length,transparent:list.transparent.length,keepOpaque,phase:phase??'world',live:true};}}));
+    return {live:true,records:replay.records.length};
+   }
+   if(replay.partial){
+    // Everything this view and the presented view hide must be in the record: the first-person body roots and
+    // the per-view hidden third-person bodies are shown for the suppressed pass that completes it.
+    const shown=[];const show=root=>{if(root&&root.visible===false){shown.push(root);root.visible=true;}};
+    if(foregroundPass?.enabled)for(const root of foregroundPass.bodyRoots??[])show(root);
+    for(const root of viewHiddenRoots??[])show(root);
+    try{replay.completeRecord(camera,recordCamera=>renderVisibleWorld(r,scene,recordCamera,this.updated,{radianceProfile:profile,particleBatches:false,drawPhaseTimings:null,effectCull:false,renderList:list=>{const done=replay.recordedObjects,kept=list.opaque.filter(item=>!done.has(item.object));replay.recordLists={opaque:list.opaque.length,completed:kept.length,transmissive:list.transmissive.length,transparent:list.transparent.length};list.opaque.length=0;for(const item of kept)list.opaque.push(item);list.transparent.length=0;list.transmissive.length=0;}}));}
+    finally{for(const root of shown)root.visible=false;}
+   }
+   if(!replay.has())return null;
+   if(scene.matrixWorldAutoUpdate)updateVisibleWorldMatrices(scene,this.updated);
+   let hidden=foregroundPass?.enabled?foregroundPass.roots:null;
+   if(viewHiddenRoots?.length){hidden=new Set(hidden??[]);for(const root of viewHiddenRoots)hidden.add(root);}
+   const ok=replay.submit(camera,{hidden,profile,state:r.state,targetPixelRatio:1,repackBlocks:sharedLighting!==true});
+   r.resetState();this.updateSceneBuffers(buffers);r.setRenderTarget(this.target);
+   if(!ok)return null;
+   if(phase==='world-opaque'){if(replay.staleObjects.size)renderVisibleWorld(r,scene,camera,this.updated,{radianceProfile:profile,particleBatches,drawPhaseTimings,renderList:list=>{const stale=replay.staleObjects,kept=list.opaque.filter(item=>stale.has(item.object));list.opaque.length=0;for(const item of kept)list.opaque.push(item);list.transparent.length=0;list.transmissive.length=0;}});return replay.lastSubmit;}
+  }
+  // Diagnostics: three's list sizes and draw calls of this view's transparent render; HaloPrototype.objectPassReplayKeepOpaque=true
+  // leaves the opaque list in (three draws the opaques again over the replay: a pixel A/B of the replay's output).
+  const keepOpaque=globalThis.window?.HaloPrototype?.objectPassReplayKeepOpaque===true,info=r.info?.render,callsBefore=info?info.calls:null;
+  const result=renderVisibleWorld(r,scene,camera,this.updated,{radianceProfile:profile,particleBatches,drawPhaseTimings,renderList:list=>{if(phase===undefined||phase==='world')replay.lastThreeOrder=list.opaque.map(item=>item.object.id);else replay.lastThreeOrder=null;replay.diag={opaque:list.opaque.length,transmissive:list.transmissive.length,transparent:list.transparent.length,keepOpaque,phase:phase??'world'};if(!keepOpaque){const stale=replay.staleObjects;if(stale.size){const kept=list.opaque.filter(item=>stale.has(item.object));list.opaque.length=0;for(const item of kept)list.opaque.push(item);replay.diag.staleKept=kept.length;}else list.opaque.length=0;}}});
+  if(replay.diag)replay.diag.threeCalls=info?info.calls-callsBefore:null;
+  return result;
  }
  // Deferred FP particles + transparents (native 1802835D4 sil=1 at 180285A93, after
  // distortion_apply 180285A63). Same radiance binding and MRT target as draw; no static clear.
- drawForegroundTransparent(scene,camera,{buffers,profile},{particleBatches=true,foregroundPass=null}={}){
+ drawForegroundTransparent(scene,camera,{buffers,profile},{particleBatches=true,foregroundPass=null,nativeOnly=false}={}){
   if(this.disposed||!foregroundPass?.enabled)return;
+  if(this.bindless)this.bindless.captureOnly=nativeOnly===true&&globalThis.window?.HaloPrototype?.nativeOnlyTableUploads!==true;
   if(!buffers?.ldr?.framebuffer||![profile?.exposure,profile?.alternateExposure,profile?.bloom?.hdrScale].every(Number.isFinite))throw Error('Resolved scene buffers and exposure required');
   const active=new Set(),unsupported=[];
   const bind=material=>{if(material.visible===false||active.has(material))return;
    try{this.register(material);setSceneRadiance(material,profile);active.add(material);}catch(error){unsupported.push([material,material.visible]);material.visible=false;}
   };
-  scene.traverseVisible(object=>{const material=object.material;if(!material)return;if(Array.isArray(material))for(let i=0;i<material.length;i++)bind(material[i]);else bind(material);});
+  const visit=object=>{const material=object.material;if(!material)return;if(Array.isArray(material))for(let i=0;i<material.length;i++)bind(material[i]);else bind(material);};
+  // renderTransparent hides every drawable that is not under a foreground root before it
+  // submits (FirstPersonForegroundPass.drawForeground), so only those subtrees can be drawn
+  // here and only their materials need this frame's radiance. Walk them instead of the whole
+  // visible scene. HaloPrototype.foregroundTransparentSceneWalk=true restores the full walk.
+  const roots=foregroundPass.roots;
+  if(roots instanceof Set&&globalThis.window?.HaloPrototype?.foregroundTransparentSceneWalk!==true){
+   for(const root of roots){let shown=true;for(let at=root;at;at=at.parent)if(at.visible===false){shown=false;break;}if(shown)root.traverseVisible(visit);}
+  }else scene.traverseVisible(visit);
   const r=this.renderer,previous=r.getRenderTarget(),clear=r.autoClear;
   try{r.resetState();this.updateSceneBuffers(buffers);r.setRenderTarget(this.target);r.autoClear=false;
-   const submit=passCamera=>renderVisibleWorld(r,scene,passCamera,this.updated,{radianceProfile:profile,particleBatches,drawPhaseTimings:null});
+   // Native 3D view capture (slice/native-view-objects.js): the deferred first-person transparents are not on the pass's
+   // route; when a capture is attached, the pass builds them (phase 'transparent-fp', nothing submitted or removed from
+   // three's list) so the capture sees them in three's order. The browser picture is unchanged.
+   const capture=this.bindless?.nativeCapture?this.bindless:null;
+   const submit=passCamera=>renderVisibleWorld(r,scene,passCamera,this.updated,{radianceProfile:profile,particleBatches,drawPhaseTimings:null,renderList:capture?list=>{if(list.transparent?.length){try{capture.build(list.transparent,passCamera,{phase:'transparent-fp',sort:false,transparent:true});}catch(error){this.bindlessError='capture build: '+String(error?.message||error);}}if(nativeOnly){list.opaque.length=0;list.transparent.length=0;if(list.transmissive)list.transmissive.length=0;}}:null});
    foregroundPass.renderTransparent(scene,submit);
-  }finally{for(const material of active)setSceneRadiance(material,profile,false);for(const [material,visible]of unsupported)material.visible=visible;r.setRenderTarget(previous);r.autoClear=clear;r.resetState();}
+  }finally{for(const material of active)setSceneRadiance(material,profile,false);for(const [material,visible]of unsupported)material.visible=visible;if(this.bindless)this.bindless.captureOnly=false;r.setRenderTarget(previous);r.autoClear=clear;r.resetState();}
  }
  dispose(){this.disposed=true;this.preparationGeneration=(this.preparationGeneration||0)+1;this.contextCanvas?.removeEventListener('webglcontextlost',this.invalidateContext);this.contextCanvas?.removeEventListener('webglcontextrestored',this.invalidateContext);for(const[material,{release}]of this.materials){material.removeEventListener('dispose',release);releaseSceneRadiance(material);}this.materials.clear();this.preparedObjects=new WeakMap();this.readyPrograms=new WeakMap();this.readyMaterialKeys=new WeakMap();this.renderer.setRenderTargetFramebuffer(this.target,undefined);this.target.dispose();}
 }

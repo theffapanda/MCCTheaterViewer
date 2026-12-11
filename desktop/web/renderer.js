@@ -296,5 +296,14 @@
       this.nativeEnvironment?.draw(camera,options.environment,bounds);
     }
   }
-  root.HaloRenderer = { Renderer, project, basis };
+  // The detailed orbit view's camera as three.js column-major matrices: the same camera slice/orbit-camera.js applyOrbitCamera
+  // builds in the 3D frame (orthographic, 1500 back from the centre, near 0, far 3000). The page streams it to the native view
+  // while the orbit camera is dragged (app.js streamOrbitCamera), so a rotation does not wait for a frame presentation.
+  function orbitMatrices(camera, width, height) {
+    const m = basis(camera), x = [m[0], m[3], m[6]], y = [m[1], m[4], m[7]], z = [m[2], m[5], m[8]];
+    const position = camera.center.map((value, i) => value + z[i] * 1500), along = a => a[0] * position[0] + a[1] * position[1] + a[2] * position[2];
+    return { view: [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -along(x), -along(y), -along(z), 1],
+      projection: [2 * camera.scale / width, 0, 0, 0, 0, 2 * camera.scale / height, 0, 0, 0, 0, -2 / 3000, 0, 0, 0, -1, 1], position };
+  }
+  root.HaloRenderer = { Renderer, project, basis, orbitMatrices };
 })(globalThis);

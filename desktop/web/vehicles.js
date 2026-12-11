@@ -44,13 +44,15 @@ function create(manifest,source,placements=null){
    const row=active.get(datum);if(!row)return;
    if(c.type===4||c.deleted){row.end=key;active.delete(datum);return;}
    const s=c.objectState??c.variantState??{};
-   if(c.position||s.orientation||s.scaleDefault!==undefined||s.attachment||s.modelRegions||s.linearVelocity||c.vitality||c.environmentState||c.vehicleSerialFields?.length){
+   if(c.position||s.orientation||s.scaleDefault!==undefined||s.attachment||s.modelRegions||s.linearVelocity||s.angularVelocity||c.vitality||c.environmentState||c.vehicleSerialFields?.length){
     const state={key,sourceBit:c.sourceBit};
     if(c.position)state.position={xyz:c.position.xyz,saturated:!!c.position.saturated,sourceBit:c.position.sourceBit};
     if(s.orientation)state.orientation=s.orientation.decoded;
     if(s.modelRegions)state.modelRegions=s.modelRegions;
     if(c.vitality)state.vitality=c.vitality;
     if(s.linearVelocity)state.linearVelocity=s.linearVelocity.decoded.xyz;
+   // The recorded angular velocity (rad/s, world): vehicle-playback.js replays the orientation from it (replicated orientation).
+   if(s.angularVelocity)state.angularVelocity=s.angularVelocity.decoded.xyz;
     if(s.scaleDefault!==undefined)state.scale=s.scaleDefault?1:Math.fround(s.scale*10/127);
     if(s.attachment){state.parent=s.attachment.present?s.attachment.parent.hex:null;state.attachment=s.attachment;}
     if(c.environmentState)state.rawEnvironment=c.environmentState;
@@ -86,7 +88,7 @@ function create(manifest,source,placements=null){
    if(!joined)unresolvedWeaponHits.push({key,sourceBit:c.sourceBit,damageTagId:c.event.payload.damageDefinition.tagIndex,ownerSlot:owner,reason:'no-unique-live-occupant-and-authored-weapon-route'});
   }
  }
- return{consume,finish:()=>({schema:'halo3-film-vehicles/v1',mapSha256:source.sha256,filmSha256:manifest.film.sha256,vehicles,transitions,weaponHits,unresolvedWeaponHits,
+ return{consume,finish:()=>({schema:'halo3-film-vehicles/v1',angularVelocityVersion:1,mapSha256:source.sha256,filmSha256:manifest.film.sha256,vehicles,transitions,weaponHits,unresolvedWeaponHits,
   limitations:['Sparse queue state is preserved without interpolation. Scenario placement is authored creation provenance, not proof of a persistent world transform.','Seat events are recorded requests; native apply can reject them. They do not establish occupancy or passenger transforms.','Raw variant, damage and effect fields are not interpreted as accepted render state.']})};
 }
 function sample(data,clock,order=Infinity){

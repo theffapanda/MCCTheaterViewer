@@ -4,6 +4,7 @@ import {updateEffectGeometry} from './dynamic-effect-geometry.js';
 import './native-particle-functions.js';
 import {contrailBasis,contrailUv,contrailSection} from './native-contrail-geometry.js';
 import {NativeBeamEffects} from './native-beam-effects.js';
+import {registerEffectOwner,EFFECT_KIND,EFFECT_CONTRACT,viewEffects} from './native-effect-meshes.js';
 import {recordedBeamStates} from './recorded-beam-state.js';
 import {contrailPropertyEligibility,nativeTracerEligibility} from './contrail-input-eligibility.js';
 import {contrailShotCadence} from './contrail-shot-cadence.js';
@@ -12,7 +13,9 @@ const Native=globalThis.HaloNativeFunctions;
 
 // Instantaneous source contrails decorate a firing ray; they are not bullet bodies.
 export class NativeShotEffects {
- constructor(scene){this.group=new T.Group();scene.add(this.group);this.instances=new Map();this.phases=new WeakMap();this.nativeStarts=new WeakMap();this.nativeHits=new WeakMap();this.materialPools=new Map();this.idleMaterials=0;this.beams=new NativeBeamEffects(this.group);}
+ constructor(scene){this.group=new T.Group();scene.add(this.group);this.instances=new Map();this.phases=new WeakMap();this.nativeStarts=new WeakMap();this.nativeHits=new WeakMap();this.materialPools=new Map();this.idleMaterials=0;this.beams=new NativeBeamEffects(this.group);registerEffectOwner(this);}
+ // Native view (native-effect-meshes.js): the contrail and beam meshes of the presented tick.
+ nativeEffectMeshes(out){for(const item of this.instances.values())out.push({geometry:item.geometry,material:item.material,root:item.mesh});for(const item of this.beams.instances.values())out.push({geometry:item.geometry,material:item.material,root:item.mesh});}
  // Contrail start of a shot with a native firing ray: the barrel depth comes from a presented
  // third-person weapon (barrelDepth, set by the slice). A start taken from another frame or actor
  // is replaced once the shooter is presented holding the fired weapon; that one is kept.
@@ -41,8 +44,8 @@ export class NativeShotEffects {
   const sentinelTags=sentinelWeapons.map(([,weapon])=>weapon.weaponTagIndex);
   const sentinelSpew=Object.fromEntries(sentinelWeapons.map(([,weapon])=>[weapon.weaponTagIndex,{
    roundsPerSecond:weapon.barrels?.[0]?.firing?.RoundsPerSecond?.Lower}]));
-  this.sentinelTimeline=sentinelTags.length&&window.parent.HaloSentinelInputState&&window.parent.HALO_REPLAY
-   ?window.parent.HaloSentinelInputState.create(window.parent.HALO_REPLAY,sentinelTags,undefined,sentinelSpew):null;
+  this.sentinelTimeline=sentinelTags.length&&(window.HaloHost||window.parent).HaloSentinelInputState&&(window.HaloHost||window.parent).HALO_REPLAY
+   ?(window.HaloHost||window.parent).HaloSentinelInputState.create((window.HaloHost||window.parent).HALO_REPLAY,sentinelTags,undefined,sentinelSpew):null;
   this.beams.setAssets(data,textures);this.beams.setStateProvider(context=>recordedBeamStates({...context,laserTimeline:this.laserTimeline,sentinelTimeline:this.sentinelTimeline},this.data,this.weaponTags,this.clipRay));this.beams.reconstructed=true;
  }
  createMaterial(layer){
@@ -54,6 +57,9 @@ ${albedo===2?'nativeTexel.a=texture2D(nativeAlpha,vMapUv).a;':''}
 ${layer.shaderOptions?.[2]?'float bp=min(.99999,max(0.,nativeBlackPoint)),mp=(bp+1.)*.5;nativeTexel.a=mp*clamp((nativeTexel.a-bp)/(mp-bp),0.,1.)+clamp(nativeTexel.a-mp,0.,1.);':''}
 diffuseColor*=nativeTexel;`);};material.customProgramCacheKey=()=>`native-contrail-${albedo}-${layer.shaderOptions?.[2]||0}`;
   Object.defineProperty(material.userData,'nativeContrailSource',{value:{kind:'contrail',layer,textures:this.textures,material}});
+  // The host's reading of this material (native-effect-meshes.js): scene radiance 'emissive' (a contrail source), double-sided,
+  // two passes for the alpha / pre-multiplied blends (three's non-single-pass transparent), colour factors on alpha.
+  material.userData.nativeEffect={kind:EFFECT_KIND.contrail,albedo,base:this.textures[layer.texture],palette:uniforms.nativePalette.value,alpha:uniforms.nativeAlpha.value,blackPoint:!!layer.shaderOptions?.[2],premultiplied:layer.blend===5,side:2,twoPass:[3,5].includes(layer.blend),src:material.blendSrc,dst:material.blendDst,srcAlpha:null,dstAlpha:null,contract:EFFECT_CONTRACT.emissive,fadeMode:0,uniforms:{get paletteV(){return uniforms.nativePaletteV.value;},get blackPoint(){return uniforms.nativeBlackPoint.value;}}};
   return material;
  }
  acquireMaterial(layer){const idle=this.materialPools.get(layer);if(!idle?.length)return null;this.idleMaterials--;return idle.pop();}
@@ -95,7 +101,7 @@ diffuseColor*=nativeTexel;`);};material.customProgramCacheKey=()=>`native-contra
     commands.push({id:'shot:'+JSON.stringify([shot.lifetime,shot.weaponTagIndex,shot.barrel||0,shot.clock,shot.order,layerIndex]),layer,barrel,age,origin:start?.origin??(firstPerson&&firstPersonMuzzle||shot.origin),direction:segment?.direction??shot.direction,distance:segment?.distance,approximate:shot.approximate,firstPerson,emissionCadence:cadence.source});
    }
   }
-  const P=window.parent.HaloPlayback;
+  const P=(window.HaloHost||window.parent).HaloPlayback;
   for(const track of tracks||[]){
    const barrel=this.data?.projectiles?.[projectileTags?.[track.tagIndex]];if(!barrel||barrel.instantaneous||!P.beforeOrAt(track.start,clock,order))continue;
    // No recorded segment can contribute after its final point plus the longest
@@ -112,7 +118,7 @@ diffuseColor*=nativeTexel;`);};material.customProgramCacheKey=()=>`native-contra
     commands.push({id:'track:'+track.datum+':'+track.start.join(':')+':'+layerIndex+':'+i,layer,barrel,age:(clock-(lo+hi)/2)/60,origin,direction,distance,pathOffset:offset+segmentLength*(lo-a[0])/(b[0]-a[0]),recorded:!track.reconstructed,approximate:!!track.reconstructed});
    }}
   }
-  const cameraBasis=window.parent.HaloRenderer.basis(camera),view=new T.Vector3(cameraBasis[2],cameraBasis[5],cameraBasis[8]),normalizedView=view.clone().normalize(),eye=new T.Vector3(...(camera.center||[0,0,0])).addScaledVector(view,camera.safeDistance??camera.distance??0);
+  const cameraBasis=(window.HaloHost||window.parent).HaloRenderer.basis(camera),view=new T.Vector3(cameraBasis[2],cameraBasis[5],cameraBasis[8]),normalizedView=view.clone().normalize(),eye=new T.Vector3(...(camera.center||[0,0,0])).addScaledVector(view,camera.safeDistance??camera.distance??0);
   for(const command of commands){
     const {id,layer,barrel,age}=command;active.add(id);if(command.recorded)recorded++;else visible++;if(command.approximate)approximate++;
     let item=this.instances.get(id);
@@ -132,16 +138,20 @@ diffuseColor*=nativeTexel;`);};material.customProgramCacheKey=()=>`native-contra
     const value=j=>Native.evaluateProperty(layer.gpu,j,inputs),size=value(1),color=Native.mapRange(layer.gpu,5,value(5)),alpha=value(6)*value(7),intensity=value(9);
     item.material.userData.nativeContrailUniforms.nativePaletteV.value=value(10);item.material.userData.nativeContrailUniforms.nativeBlackPoint.value=value(8);
     const origin=new T.Vector3(...command.origin),direction=new T.Vector3(...command.direction).normalize(),distance=command.distance??(this.clipRay?this.clipRay(origin,direction,barrel.maximumRange):barrel.maximumRange);
-    const profileAngle=Math.acos(Math.min(1,Math.abs(normalizedView.dot(direction))))*180/Math.PI,edgeFade=command.firstPerson?1:layer.appearanceFlags?.includes('EdgeFaded')?Native.clamp((profileAngle-layer.edgeFadeCutoff)/Math.max(layer.edgeFadeRange,1e-5)):1;
+    const profileAngle=Math.acos(Math.min(1,Math.abs(normalizedView.dot(direction))))*180/Math.PI,edgeFaded=!command.firstPerson&&!!layer.appearanceFlags?.includes('EdgeFaded'),edgeFade=edgeFaded?Native.clamp((profileAngle-layer.edgeFadeCutoff)/Math.max(layer.edgeFadeRange,1e-5)):1;
+    // The host draws this mesh in every view: it turns the ribbon to each view's eye and applies each view's edge fade.
+    const hostView=viewEffects.host===true,effect=item.material.userData.nativeEffect,edgeAlpha=hostView&&edgeFaded?1:edgeFade;
+    if(effect){effect.viewRibbon=hostView&&layer.shape==='AlignedRibbon';effect.edgeFade=hostView&&edgeFaded?[layer.edgeFadeCutoff,Math.max(layer.edgeFadeRange,1e-5),1]:null;}
+    const centers=item.centers??=[],dirs=item.dirs??=[],ks=item.ks??=[];centers.length=dirs.length=ks.length=0;
     if(command.firstPerson&&alpha*edgeFade>0)firstPersonVisible++;
     const positions=item.positions??=[],colors=item.colors??=[],uvs=item.uvs??=[];positions.length=colors.length=uvs.length=0;const segments=Math.max(1,Math.ceil(distance*layer.emissionRate/Math.max(barrel.initialVelocity,1))),strips=layer.shape==='Cross'?2:layer.shape==='Ngon'?layer.ngonSides:1;
     const turns=value(3)*Math.PI*2,cos=Math.cos(turns),sin=Math.sin(turns),red=color[0]*intensity,green=color[1]*intensity,blue=color[2]*intensity;
-    const verticesAt=(along,strip)=>{const center=origin.clone().addScaledVector(direction,along),axes=contrailBasis(center,direction,eye,layer.shape==='AlignedRibbon');const rotated=[axes[0].clone().multiplyScalar(cos).addScaledVector(axes[1],sin),axes[0].clone().multiplyScalar(-sin).addScaledVector(axes[1],cos)];return [0,1].map(offset=>{const {shift}=contrailSection(layer.shape,layer.ngonSides,strip,offset);return center.clone().addScaledVector(rotated[0],shift[0]*size).addScaledVector(rotated[1],shift[1]*size);});};
+    const verticesAt=(along,strip)=>{const center=origin.clone().addScaledVector(direction,along),axes=contrailBasis(center,direction,eye,layer.shape==='AlignedRibbon');const rotated=[axes[0].clone().multiplyScalar(cos).addScaledVector(axes[1],sin),axes[0].clone().multiplyScalar(-sin).addScaledVector(axes[1],cos)];return [0,1].map(offset=>{const {shift}=contrailSection(layer.shape,layer.ngonSides,strip,offset);const point=center.clone().addScaledVector(rotated[0],shift[0]*size).addScaledVector(rotated[1],shift[1]*size);point.ribbonCenter=center;point.ribbonK=[(shift[0]*cos-shift[1]*sin)*size,(shift[0]*sin+shift[1]*cos)*size];return point;});};
     for(let strip=0;strip<strips;strip++)for(let i=0;i<segments;i++){
      const a=distance*i/segments,b=distance*(i+1)/segments,points=[...verticesAt(a,strip),...verticesAt(b,strip)];
-     for(const index of [0,1,2,2,1,3]){const along=index<2?a:b,length=along+(command.pathOffset||0),fade=layer.appearanceFlags?.includes('OriginFaded')?Native.clamp((length-layer.originFadeCutoff)/Math.max(layer.originFadeRange,1e-5)):1;positions.push(points[index].x,points[index].y,points[index].z);colors.push(red,green,blue,Native.clamp(alpha*fade*edgeFade));uvs.push(...contrailUv(length,contrailSection(layer.shape,layer.ngonSides,strip,index%2).uvOffset,layer.tiling,layer.scroll,clock/60));}
+     for(const index of [0,1,2,2,1,3]){const along=index<2?a:b,length=along+(command.pathOffset||0),fade=layer.appearanceFlags?.includes('OriginFaded')?Native.clamp((length-layer.originFadeCutoff)/Math.max(layer.originFadeRange,1e-5)):1;positions.push(points[index].x,points[index].y,points[index].z);colors.push(red,green,blue,Native.clamp(alpha*fade*edgeAlpha));if(hostView){const rc=points[index].ribbonCenter,rk=points[index].ribbonK;centers.push(rc.x,rc.y,rc.z);dirs.push(direction.x,direction.y,direction.z);ks.push(rk[0],rk[1]);}uvs.push(...contrailUv(length,contrailSection(layer.shape,layer.ngonSides,strip,index%2).uvOffset,layer.tiling,layer.scroll,clock/60));}
     }
-    updateEffectGeometry(item.geometry,[['position',positions,3],['color',colors,4],['uv',uvs,2]]);
+    updateEffectGeometry(item.geometry,hostView?[['position',positions,3],['color',colors,4],['uv',uvs,2],['decalCenter',centers,3],['decalLight',dirs,3],['ribbonK',ks,2]]:[['position',positions,3],['color',colors,4],['uv',uvs,2]]);
   }
   for(const [key,item]of this.instances)if(!active.has(key))this.remove(key,item);
   return {nativeShotContrails:visible,nativeRecordedContrails:recorded,firstPersonVisibleContrails:firstPersonVisible,approximateNativeShotOrigins:approximate,nativeOriginShots:nativeOrigins,nativeOriginPendingDepth:pendingDepth,nativeOriginDepthSources:depthSources,nativeRecordedHitEnds:hitEnds,nativeContrailInputDiagnostics:inputDiagnostics,...this.beams.update({shots,clock,order,camera,tracks,projectileTags,firstPersonLifetime,firstPersonMuzzle})};

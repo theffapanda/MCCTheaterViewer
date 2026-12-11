@@ -38,16 +38,17 @@
 //  hard landing requests land_hard (0x21) only while byte 1846BBD54 is clear, else idle. On the 25
 //  standing hard landings of Cyberdyne 6eef7f40 (ticks 2000..14000), land_hard from frame 0 (started
 //  0-2 ticks after impact) fits the native legs at a per-tick median of 26.6-50.3 deg, while the held
-//  pre-landing pose fits at 12.5-19.2 deg. Both classes set a root
-//  dip, unit +0x6B0 = -(1 - (n/N)^2) * sum (times 0.75 when soft), that feeds the ground-fitting root
-//  offset (381130, biped +0x464 root offset max scale, +0x468 dampening); the viewer does not model it.
+//  pre-landing pose fits at 12.5-19.2 deg (the Heretic captures: base land_hard, no clip, the arc
+//  holds; preview.js bodyPoseAirborne). Soft landings set a root dip, unit +0x6B0 (nativeLandingDip;
+//  hard landings leave it 0 there), that feeds the ground-fitting root offset (381130, biped +0x464
+//  root offset max scale, +0x468 dampening); native-ground-fitting.js ports that pass.
 //  1803B753C is not landing: it starts unit action 0x20 (message 0x29 biped_leap_anticipation) and
 //  reads the leap anticipation ratio bounds (biped +0x44C/+0x450, 0 for mp_masterchief).
-//  Here the channel restarts at the first grounded tick with no captured-pose blend. On the same
-//  film, for soft landings into a held move direction with the move starting 1-4 ticks after
-//  impact, a linear 16-tick blend from the native pose of the tick before cuts the median leg error
-//  of the first 8 ticks from 23.7-26.7 deg to 9.0-14.4 deg. The blend length is not pinned (8 to 24
-//  ticks fit those ticks equally), and this module does not capture the airborne pose.
+//  The channel restarts at the first leg action after the arc. On the same film, for soft landings
+//  into a held move direction with the move starting 1-4 ticks after impact, a linear 16-tick blend
+//  from the native pose of the tick before cuts the median leg error of the first 8 ticks from
+//  23.7-26.7 deg to 9.0-14.4 deg; preview.js bodyLandingBlend applies it from the held arc pose. The
+//  blend length is not pinned (8 to 24 ticks fit those ticks equally).
 // Turning in place: native-facing.js decides when turn_left/turn_right play (1803CDAE0, kept by
 //  1803D6580 while idle); the provider passes them as the action's direction. A turn is a one-shot
 //  base clip at rate 1 with no walk companion.
@@ -56,7 +57,7 @@ import {nativeTurnYaw} from './native-facing.js';
 import {nativeChannelFrameRatio,nativeNormalizedRequestedFrame} from './native-channel-time.js';
 
 const f=Math.fround;
-export const NATIVE_LOCOMOTION_EASE=f(.25);
+const NATIVE_LOCOMOTION_EASE=f(.25);
 export const NATIVE_LOCOMOTION_COMMAND_DELAY=2;
 export const NATIVE_LOCOMOTION_DIRECTIONS=Object.freeze(['front','back','left','right']);
 const HEADINGS=Object.freeze({front:[1,0],back:[-1,0],left:[0,1],right:[0,-1]});
@@ -74,7 +75,8 @@ export function nativeCommandDirection(action){
  const [x,y]=filmThrottle(action);return nativeMoveDirection(x,y);
 }
 // Move direction of the base action at a tick from a life's film commands (player-timeline.js).
-export function nativeActionDirection(commands,tick){return nativeCommandDirection(commands?.at(tick-NATIVE_LOCOMOTION_COMMAND_DELAY)?.action);}
+// Unit control (playerTimeline.control) when the source has it: a context-0 command never reaches the unit (E4D13).
+export function nativeActionDirection(commands,tick){const t=tick-NATIVE_LOCOMOTION_COMMAND_DELAY;return nativeCommandDirection((commands?.control?commands.control(t):commands?.at(t))?.action);}
 // |run heading . local velocity| (232D40 reads the primary's heading, +0x74..+0x7C).
 export function nativeHeadingSpeed(direction,local){
  const h=HEADINGS[direction];if(!h)throw Error('Native move direction required');
@@ -113,10 +115,26 @@ export class NativeLocomotionTimeline{
  grow(n){
   const copy=(Type,old)=>{const a=new Type(n);if(old)a.set(old.subarray(0,this.length));return a;};
   this.key=copy(Uint16Array,this.key);this.clip=copy(Uint16Array,this.clip);this.since=copy(Int32Array,this.since);
-  this.frame=copy(Float32Array,this.frame);this.weight=copy(Float32Array,this.weight);this.speed=copy(Float32Array,this.speed);this.set=copy(Uint16Array,this.set);this.capacity=n;
+  this.frame=copy(Float32Array,this.frame);this.fast=copy(Uint8Array,this.fast);this.weight=copy(Float32Array,this.weight);this.speed=copy(Float32Array,this.speed);this.set=copy(Uint16Array,this.set);this.capacity=n;
  }
  keyId(key){let id=this.keyIds.get(key);if(id===undefined){id=this.keys.length;this.keys.push(key);this.keyIds.set(key,id);}return id;}
  clipId(c,set){if(!c)return 0;const k=[set?.id??'',c.runFrames,c.walkFrames,c.runSpeed,c.walkSpeed,c.run??'',c.walk??''].join('|');let id=this.clipIds.get(k);if(id===undefined){id=this.clipTable.length;this.clipTable.push(c);this.clipIds.set(k,id);}return id;}
+ // A move action's first tick. The new channel takes the walk weight of the move channel it replaces and rate 1, or
+ // weight 1 and rate 0.25 after anything else (airborne, idle, landing), and eases them toward this tick's targets
+ // like any other tick (26CCDC). Engine channel fields of the recording player over ticks 194..1753 of Cyberdyne
+ // 6eef7f40 (physics probe, base channel rate at +0x14 and companion weight / 0x2000 at +0x28): 39 of 39 starts,
+ // e.g. front -> right at 308: rate 0.998 -> 0.813, weight 0.002 -> 0.252; landing at 584: rate 0.441, weight 0.75.
+ // After a turn clip the fresh values are assumed (no such start in that recording).
+ started(i,clips,input){
+  const target=nativeLocomotionTarget(clips,nativeHeadingSpeed(input.direction,input.local)),prior=i>0?this.clipTable[this.clip[i-1]]:null,carry=prior&&!prior.turn;
+  // The rate restarts from 1 (as on a clip change inside an action, below), not from the replaced channel's rate. Standoff
+  // bffc84a3 owner, engine base channel (unit +0x1EF4): the first two ticks of each start solve to a starting rate of
+  // 1.000 at 477 (left -> front, replaced channel 0.936), 1.00 at 617 (0.993) and 620 (0.745); with it every moving
+  // tick 8..1000 matches to 0.005. The Cyberdyne starts above carried rates near 1, so they fit both. Inferred from the
+  // recordings, not traced. HaloPrototype.nativeMoveStartCarry=true restores the carried rate.
+  const w=carry?this.weight[i-1]:1,r=carry?(globalThis.HaloPrototype?.nativeMoveStartCarry===true?this.speed[i-1]:1):f(.25);
+  return [f(w+f(f(target.weight-w)*NATIVE_LOCOMOTION_EASE)),Math.max(EPSILON,f(r+f(f(target.rate-r)*NATIVE_LOCOMOTION_EASE)))];
+ }
  fill(tick){
   for(let t=this.begin+this.length;t<=tick;t++){
    if(this.length===this.capacity)this.grow(this.capacity*2);
@@ -124,9 +142,9 @@ export class NativeLocomotionTimeline{
    const selected=input?.clipSet??null;let set=0;
    if(selected){if(!this.setIds.has(selected)){this.setIds.set(selected,this.sets.length);this.sets.push(selected);}set=this.setIds.get(selected);}
    const clips=input?.direction?(selected?selected.clips(input.mode,input.direction,t):this.clips(input.mode,input.direction,t)):null,clip=this.clipId(clips,selected);
-   let frame=0,weight=0,speed=1,since=t;
+   let frame=0,weight=0,speed=1,since=t,fast=0;
    if(i>0&&this.key[i-1]===key){
-    since=this.since[i-1];
+    since=this.since[i-1];fast=this.fast[i-1];
     const prior=this.clipTable[this.clip[i-1]];
     // A kept turn advances at rate 1 (frame % frames: a repeated turn restarts at 0, as native-facing.js).
     if(clips?.turn&&prior)frame=f(this.frame[i-1]+this.step)%clips.runFrames;
@@ -136,13 +154,29 @@ export class NativeLocomotionTimeline{
      if(prior.run!==clips.run||prior.runFrames!==clips.runFrames)frame=nativeNormalizedRequestedFrame({frameCount:clips.runFrames},nativeChannelFrameRatio({frameCount:prior.runFrames},frame));
      const target=nativeLocomotionTarget(clips,nativeHeadingSpeed(input.direction,input.local));
      weight=f(this.weight[i-1]+f(f(target.weight-this.weight[i-1])*NATIVE_LOCOMOTION_EASE));
-     speed=Math.max(EPSILON,f(this.speed[i-1]+f(f(target.rate-this.speed[i-1])*NATIVE_LOCOMOTION_EASE)));
-    }else if(clips&&!clips.turn){const target=nativeLocomotionTarget(clips,nativeHeadingSpeed(input.direction,input.local));weight=target.weight;speed=target.rate;}
-   }else if(clips&&!clips.turn){const target=nativeLocomotionTarget(clips,nativeHeadingSpeed(input.direction,input.local));weight=target.weight;speed=target.rate;}
+     // A clip change inside the action (weapon class change) keeps the phase and the walk weight, but the rate
+     // starts again from 1 and eases toward the target from there. Engine base channel of the recording player,
+     // Cyberdyne 6eef7f40 ticks 5..305 and 194..1753, all seven such changes while moving: 132 rate 0.841 -> 0.964,
+     // 739 0.784 -> 0.910, 768 0.926 -> 1.018, 1531 0.817 -> 0.988, 1599 0.467 -> 0.813, 1264 0.987 -> 0.996, 1633
+     // 0.990 -> 0.987; each equals 1 + 0.25 x (target - 1) with the target the neighbouring ticks imply (0.86, 0.64,
+     // 1.07, 0.95, 0.25, 0.98, 0.95), and the weight goes on easing from its own value.
+     const from=prior.run!==clips.run?f(1):this.speed[i-1];
+     speed=Math.max(EPSILON,f(from+f(f(target.rate-from)*NATIVE_LOCOMOTION_EASE)));
+    }else if(clips&&!clips.turn)[weight,speed]=this.started(i,clips,input);
+   }else if(clips&&!clips.turn)[weight,speed]=this.started(i,clips,input);
    // Class/type changes keep channel phase but start a state-change blend,
    // even when both types resolve to the same run/walk animation indices.
    if(i>0&&(this.sets[this.set[i-1]]?.stateKey??null)!==(selected?.stateKey??null))since=t;
-   this.key[i]=key;this.clip[i]=clip;this.set[i]=set;this.since[i]=since;this.frame[i]=frame;this.weight[i]=weight;this.speed[i]=speed;this.length++;
+   // A state change the ground program makes while a landing is in progress (motor M +0x20 != -1) blends over half
+   // the state-change time: 1803CEF3C loads 0.1333 (0x180846B6C) instead of 0.2667 (0x180846C08) then. Standoff
+   // bffc84a3 owner, every unit base-channel blend restart in ticks 4..1563: the 0.133 ones are the restarts inside a
+   // landing window (477 600 617 965 1273 1367 1387 1526 1537) and the jump starts; the restarts an overlay change
+   // makes inside one (468, 603) stay 0.267. OPT-IN (HaloPrototype.nativeLandingHalfBlend=true): pose closer at 477-490 and 617-630, but the closed loop moves the 964 hard landing and 970 jump one tick early.
+   if(since===t)fast=input?.landing&&globalThis.HaloPrototype?.nativeLandingHalfBlend===true?1:0;
+   // input.restart: the unit's state-change blend restarted for another reason (a weapon action started or
+   // ended, see the caller); the channel keeps its phase and the pose blends from the one before.
+   if(i>0&&input?.restart){since=t;fast=0;}
+   this.key[i]=key;this.clip[i]=clip;this.set[i]=set;this.since[i]=since;this.fast[i]=fast;this.frame[i]=frame;this.weight[i]=weight;this.speed[i]=speed;this.length++;
   }
  }
  // State at a tick (integer part of the clock); fraction advances the frame within the tick.
@@ -151,8 +185,11 @@ export class NativeLocomotionTimeline{
   this.fill(tick);const i=tick-this.begin,key=this.keys[this.key[i]],clips=this.clipTable[this.clip[i]];
   const [mode,direction]=key==='none'?[null,null]:key.split(':');
   let frame=this.frame[i];if(clips){frame=f(frame+f(this.speed[i]*this.step*(clock-tick)));frame%=clips.runFrames;}
-  return {tick,clock,key,mode,direction:direction==='idle'?null:direction,clips,clipSet:this.sets[this.set[i]],frame,weight:this.weight[i],rate:this.speed[i],since:this.since[i]};
+  return {tick,clock,key,mode,direction:direction==='idle'?null:direction,clips,clipSet:this.sets[this.set[i]],frame,weight:this.weight[i],rate:this.speed[i],since:this.since[i],fast:this.fast[i]===1};
  }
+ // Forget the states from `tick` on (their inputs changed: a hosted producer replaced the simulated rows they read);
+ // they are integrated again from the state before on the next read. The captured blend poses go with them.
+ rewind(tick){const n=tick-this.begin;if(Number.isInteger(n)&&n<this.length){this.length=Math.max(0,n);locomotionCaptures.delete(this);}}
  // The previous action's state at its last tick (the pose a change blends from), or null.
  previous(state){return state&&state.since>this.begin?this.at(state.since-1):null;}
 }
@@ -185,10 +222,26 @@ export function nativeLandingState(speed,biped=NATIVE_MP_SPARTAN_LANDING,ticksPe
  const raw=f((soft?f(v-minSoft):v)/den),ratio=raw>0?Math.min(1,raw):0;
  return {type:soft?'soft':'hard',ticks:Math.min(127,secondsToTicks(f(f(soft?biped.maxSoftTime:biped.maxHardTime)*ratio),ticksPerSecond)),ratio};
 }
-// Linear captured-pose blend weight after an action change (the unit state-change time, 8/30 s,
-// starting one tick in; animations.js NATIVE_STATE_CHANGE_SECONDS).
+// Landing root dip, unit +0x6B0, n ticks after the landing tick (n = 1..N-1, N = the soft landing's
+// ticks): -0.025 * impact speed * (1 - (n/N)^2) * (1 - 0.5^n). Fitted on the 10 soft landings of the
+// Heretic native-state captures (mcc-tracer-hips-20261103 capture-380-dynamic / capture-80-images,
+// 60 Hz) to 6e-6; hard landings and soft landings of one tick leave it 0, and a new airborne program
+// clears it. It feeds the ground-fitting root offset (381130, native-ground-fitting.js), whose leg
+// solve keeps the feet planted; callers must not lower the skeleton by it outside that pass.
+export function nativeLandingDip(speed,n,biped=NATIVE_MP_SPARTAN_LANDING,ticksPerSecond=60){
+ const s=nativeLandingState(speed,biped,ticksPerSecond);
+ if(s.type!=='soft'||!Number.isInteger(n)||n<1||n>=s.ticks)return 0;
+ return -.025*f(speed)*(1-(n/s.ticks)**2)*(1-.5**n);
+}
+// Captured-pose blend weight after an action change: smoothstep of elapsed / length (the unit state-change time,
+// 8/30 s, starting one tick in; animations.js NATIVE_STATE_CHANGE_SECONDS). The engine's blend timer (unit base
+// channel +0x68 elapsed, +0x6C length) with its pre-IK foot markers, film 6eef7f40 ticks 123..128: the feet sit at
+// 0.245 and 0.32 of the way from the frozen pose to the running pose at 5/16 and 6/16 (smoothstep 0.232, 0.316;
+// linear 0.31, 0.375), and barely move in the first three ticks. The first-person blend is the same curve (exact
+// fit on the camera track, animations.js nativeFirstPersonBlendWeight).
 export function nativeLocomotionBlend(state,clock,rate,seconds){
- return Math.min(1,Math.max(0,f(f((clock-state.since+1)/rate)/seconds)));
+ if(state.fast)seconds=f(seconds*.5);
+ const x=Math.min(1,Math.max(0,f(f((clock-state.since+1)/rate)/seconds)));return x*x*(3-2*x);
 }
 // Timeline state of a life in one mode at a clock (provider: the playback's timeline source). A
 // stance change's captured pose asks for the old mode at the edge tick: the previous action.
@@ -206,6 +259,21 @@ export function nativeLocomotionAt(provider,track,set,clock,mode){
 // an older seek reconstructs deterministically without recursive calls. Never
 // retain clone() output: the caller may allocate it from per-frame scratch.
 const locomotionCaptures=new WeakMap();
+// The outgoing pose of a state-change blend keeps its world direction while the body turns under it. halo3.dll,
+// film 6eef7f40 ticks 128..140 (forward run to left strafe, body turning 8.1 deg per tick): the pelvis node's
+// world yaw stays within 12 deg for the first 8 ticks of the blend while the body turns 65 deg, then swings to
+// the new pose as the blend weight rises. timeline.bodyYaw(tick) -> the body's yaw (rad) when the caller has it;
+// the captured pose's roots are turned about up by the body's turn since the capture (pose axes: x forward,
+// y left, z up).
+const turnRoots=(pose,angle)=>{
+ if(!(Math.abs(angle)>1e-9))return pose;
+ const s=Math.sin(angle/2),c=Math.cos(angle/2),sa=Math.sin(angle),ca=Math.cos(angle);
+ for(let i=0;i<pose.nodes.length;i++){if(pose.nodes[i].parent>=0)continue;const v=pose.poses[i],q=v.q,p=v.p;
+  const x=c*q.x-s*q.y,y=c*q.y+s*q.x,z=c*q.z+s*q.w,w=c*q.w-s*q.z;q.x=x;q.y=y;q.z=z;q.w=w;
+  const px=p.x*ca-p.y*sa,py=p.x*sa+p.y*ca;p.x=px;p.y=py;}
+ return pose;
+};
+const wrapTurn=a=>{while(a>Math.PI)a-=2*Math.PI;while(a<-Math.PI)a+=2*Math.PI;return a;};
 const ownedPose=p=>({...p,poses:p.poses.map(v=>({...v,p:v.p.clone(),q:v.q.clone()}))});
 export function nativeLocomotionPose(timeline,state,clock,{base,idle,ground,mix,clone,blend,seconds,cacheOwner=null}){
  const at=s=>{
@@ -220,17 +288,19 @@ export function nativeLocomotionPose(timeline,state,clock,{base,idle,ground,mix,
  let cache=null;
  if(cacheOwner){let owners=locomotionCaptures.get(timeline);if(!owners){owners=new WeakMap();locomotionCaptures.set(timeline,owners);}
   let entry=owners.get(cacheOwner);if(!entry||entry.seconds!==seconds){entry={seconds,poses:new Map()};owners.set(cacheOwner,entry);}cache=entry.poses;}
+ const yawAt=typeof timeline.bodyYaw==='function'?t=>timeline.bodyYaw(Math.floor(t)):null;
+ const held=(captured,fromTick,toTime)=>{if(!yawAt)return captured;const a=yawAt(fromTick),b=yawAt(toTime);return Number.isFinite(a)&&Number.isFinite(b)?turnRoots(captured,wrapTurn(a-b)):captured;};
  const pending=[];let current=state,time=clock,pose;
  for(;;){
   const weight=nativeLocomotionBlend(current,time,timeline.rate,seconds),previous=timeline.previous(current);
   if(weight>=1||!previous||previous.key==='none'||previous.mode!==current.mode){pose=at(current);break;}
   const captured=cache?.get(current.since);
-  if(captured){pose=blend(clone(captured),at(current),weight);break;}
-  pending.push({state:current,weight});time=current.since-1;current=previous;
+  if(captured){pose=blend(held(clone(captured),current.since-1,time),at(current),weight);break;}
+  pending.push({state:current,weight,time});time=current.since-1;current=previous;
  }
  while(pending.length){const next=pending.pop();
   if(cache){cache.set(next.state.since,ownedPose(pose));if(cache.size>64)cache.delete(cache.keys().next().value);}
-  pose=blend(clone(pose),at(next.state),next.weight);
+  pose=blend(held(clone(pose),next.state.since-1,next.time),at(next.state),next.weight);
  }
  return pose;
 }

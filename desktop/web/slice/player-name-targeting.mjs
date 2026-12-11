@@ -75,7 +75,15 @@ function currentNameVertexSource(record,position,indices,weights){
   record.counts[0]===position.count&&record.counts[1]===indices.count&&record.counts[2]===weights.count&&
   record.lengths[0]===position.array.length&&record.lengths[1]===indices.array.length&&record.lengths[2]===weights.array.length;
 }
-export function preparePlayerNameBounds(meshes){
+// Lazy since the engine sphere (12-05): armor changes (including the shared rig re-armored for every multi-view tile)
+// only note the meshes; the vertex de-duplication runs when the skinned-box fallback actually needs them.
+const awaitingNameBounds=new WeakSet();
+export function preparePlayerNameBounds(meshes){for(const mesh of meshes)awaitingNameBounds.add(mesh);}
+function prepareAwaitingNameBounds(meshes){
+ const due=meshes.filter(mesh=>awaitingNameBounds.has(mesh));
+ if(due.length){for(const mesh of due)awaitingNameBounds.delete(mesh);prepareNameBoundsNow(due);}
+}
+function prepareNameBoundsNow(meshes){
  const stats={vertices:0,uniqueVertices:0};
  for(const mesh of meshes){
   const geometry=mesh.geometry,attributes=geometry&&nameVertexSource(geometry);
@@ -160,10 +168,77 @@ function computeSkinnedBoundingBox(mesh){
   box.expandByPoint(vertex);
  }
 }
-export function playerNameSphere(actor,detailed,query=null){
+// cache (optional, 12-05 latency fix): {map: WeakMap, stamp} shared by the main view's and every multi-view tile's label
+// builder within one draw (preview.js buildNavpointFrame). The exact box is a property of the posed body alone, not of the
+// viewer, so a tile reuses it while the stamp and the body's pose fingerprint (visible meshes, every mesh and bone world
+// matrix) are unchanged. The broad phase still runs per viewer. Before this, each tile CPU-skinned every body again
+// (Sandtrap All 8: 12.4 ms per draw in computeSkinnedBoundingBox, + 8.5 ms GC).
+// Every visible mesh's world matrix and every bone's world matrix (all 16 elements), folded into two position-weighted sums:
+// any pose change between two calls in one draw changes them (a collision would need an exact compensating change).
+function poseFingerprint(meshes){
+ let a=0,b=0,k=1,hidden='';
+ const fold=e=>{for(let i=0;i<16;i++){const x=e[i];a+=x*k;b+=x*(k*0.6180339887+1);k++;}};
+ for(const mesh of meshes){if(!mesh.visible){hidden+='h'+k+';';k++;continue;}fold(mesh.matrixWorld.elements);for(const bone of mesh.skeleton?.bones||[])fold(bone.matrixWorld.elements);}
+ return a+','+b+','+k+hidden;
+}
+// The engine's name target bound (12-05 trace): the name cone 13b6f8 tests object +0x1C (center) / +0x28 (radius), which
+// halo3.dll 349df4 writes every object update:
+//   center = node 0 matrix x definition BoundingOffset (120998: position + scale*(forward*x + left*y + up*z));
+//   radius = definition BoundingRadius x object scale (+0x8C);
+//   then each attached child object, recursively (first child +0x0C, next sibling +0x08), grows the parent's radius to
+//   max(r, |child center - center| + child radius), the child's own center/radius from its node 0 and definition.
+// A player's attached objects in the viewer: the armor gear object (its node 0) and the held weapons (rig.root descendants carrying a
+// weapon tag index, their object root standing in for node 0, as the shadow caster hierarchy reads them). Not modelled: hidden inventory weapons, which the viewer
+// does not place. definitions = the lighting queries ({objects by tag, objectsById}); without the biped definition or a
+// posed node 0 this falls back to the skinned box below.
+const engineV=new T.Vector3(),engineChild=new T.Vector3();
+function engineDefinitionSphere(node,definition,out){
+ const d=definition?.data,radius=d?.BoundingRadius,o=d?.BoundingOffset;
+ if(!node||!Number.isFinite(radius)||radius<0)return -1;
+ node.updateWorldMatrix(true,false);
+ out.set(o?.X??o?.[0]??0,o?.Y??o?.[1]??0,o?.Z??o?.[2]??0).applyMatrix4(node.matrixWorld);
+ return Number.isFinite(out.x+out.y+out.z)?radius:-1; // player and held-object scale is 1
+}
+function engineNameSphere(actor,definitions){
+ const rig=actor.rig,byTag=definitions?.objects,byId=definitions?.objectsById;
+ if(!rig?.bones?.length||!byTag)return null;
+ let radius=engineDefinitionSphere(rig.bones[0],byTag.get(rig.data?.tag),engineV);
+ if(radius<0)return null;
+ const center=[engineV.x,engineV.y,engineV.z];
+ const grow=(node,definition)=>{const r=engineDefinitionSphere(node,definition,engineChild);if(r>=0)radius=Math.max(radius,Math.hypot(engineChild.x-center[0],engineChild.y-center[1],engineChild.z-center[2])+r);};
+ const gear=rig.armorGearRig;
+ if(gear?.root?.visible&&gear.root.parent)grow(gear.bones?.[0]??gear.root,byTag.get(gear.data?.tag));
+ // Held weapons: actor.gun / actor.leftGun (the other actor.guns entries are hidden). A whole-rig traverse per actor per
+ // viewer cost ~0.9 ms per grid draw (Sandtrap 12-05).
+ if(byId)for(const held of [actor.gun,actor.leftGun]){
+  const node=held?.root;
+  if(!node||node.visible===false||!Number.isInteger(node.userData?.nativeFunctionTagIndex))continue;
+  let p=node.parent;for(;p&&p!==rig.root;p=p.parent)if(p.visible===false)break;
+  if(p===rig.root)grow(node,byId.get(node.userData.nativeFunctionTagIndex));
+ }
+ return {center,radius};
+}
+export function playerNameSphere(actor,detailed,query=null,cache=null,definitions=null){
+ if(detailed&&!actor.bodyFallback&&definitions){
+  const engine=engineNameSphere(actor,definitions);
+  if(engine){if(query){query.stats.candidates++;query.stats.engineSpheres=(query.stats.engineSpheres||0)+1;}return engine;}
+ }
  const meshes=detailed&&!actor.bodyFallback?actor.rig.bodyMeshes:
   actor.capsule.root.children.filter(node=>node.isSkinnedMesh);
  if(query){query.stats.candidates++;if(!mayIntersect(meshes,query)){query.stats.broadRejected++;return null;}query.stats.exactBounds++;}
+ let fingerprint=null;
+ if(cache){
+  for(const mesh of meshes)if(mesh.visible)mesh.updateWorldMatrix(true,false);
+  fingerprint=(detailed&&!actor.bodyFallback?'d':'c')+poseFingerprint(meshes);
+  const hit=cache.map.get(actor);
+  if(hit&&hit.stamp===cache.stamp&&hit.fingerprint===fingerprint){cache.hits=(cache.hits||0)+1;return hit.sphere?{center:hit.sphere.center.slice(),radius:hit.sphere.radius}:null;}
+ }
+ prepareAwaitingNameBounds(meshes);
+ const sphereOut=exactNameSphere(meshes);
+ if(cache)cache.map.set(actor,{stamp:cache.stamp,fingerprint,sphere:sphereOut});
+ return sphereOut?{center:sphereOut.center.slice(),radius:sphereOut.radius}:null;
+}
+function exactNameSphere(meshes){
  box.makeEmpty();
  for(const mesh of meshes){
   if(!mesh.visible)continue;

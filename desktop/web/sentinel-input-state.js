@@ -32,6 +32,8 @@
   // proves a request; the film may omit accepted shots, heat and battery wire
   // updates entirely. This summary is inspectable from frame.weaponHeat.
   const nativeRecordKinds={};for(const record of replay.nativeFilmInputs?.records||[])nativeRecordKinds[record.kind]=(nativeRecordKinds[record.kind]||0)+1;
+  // Records the 3D frame dropped to fit its heap (frame-services.js dropPhysicsRecords) still count as evidence.
+  for(const [kind,count] of Object.entries(replay.nativeFilmInputs?.droppedRecordKinds||{}))nativeRecordKinds[kind]=(nativeRecordKinds[kind]||0)+count;
   const sourceEvidence=new Map();
   for(const [lifetime,rows]of byLifetime){
    const track=rows[0].track,tag=rows[0].weaponTagIndex;

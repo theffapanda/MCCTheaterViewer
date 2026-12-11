@@ -8,14 +8,41 @@ import './native-particle-functions.js';
 import {weaponSlotForShot,weaponLightingImports} from './shared-firing-inputs.js';
 import {evaluateObjectFunction} from './native-object-functions.js';
 
-export const SIMPLE_LIGHT_LIMIT=8; // dll 1802A5438: cmp ecx,8 on view +0x1044
-export const SIMPLE_LIGHT_FLOATS=20; // five float4 per light
-export const TICK_SECONDS=1/60;
+const SIMPLE_LIGHT_LIMIT=8; // dll 1802A5438: cmp ecx,8 on view +0x1044
+const SIMPLE_LIGHT_FLOATS=20; // five float4 per light
+const TICK_SECONDS=1/60;
 // 1412D72B8 / 1412D72E8 / 1412D7318, indexed by the definition's char enums (+0x80/+0x81/+0x82).
-export const NEAR_PRIORITY=[5,20,9,8,7,6,5,4,3,2,1,-5],FAR_PRIORITY=[0,10,3,2,1,.5,0,-.5,-1,-2,-3,-10],TRANSITION_EXPONENT=[1,3,1.7,1,.6,.3];
-// render_camera_build 14090139E copies observer_result+0x6C = horizontal fov / 1.2217305 (1404E1D80).
-export const FOV_SCALE_REFERENCE=1.2217304706573486;
+const NEAR_PRIORITY=[5,20,9,8,7,6,5,4,3,2,1,-5],FAR_PRIORITY=[0,10,3,2,1,.5,0,-.5,-1,-2,-3,-10],TRANSITION_EXPONENT=[1,3,1.7,1,.6,.3];
+// Render camera +0x34 = observer +0x6C x 0.785: halo3.dll 1802A628C (player view, from 180282EC4) multiplies the
+// observer's horizontal fov / 1.2217305 (1801815F4) by [846DF0] as it copies it (native-object-lighting.js
+// horizontalFovScale has the trace).
+export const FOV_SCALE_REFERENCE=1.2217304706573486,RENDER_CAMERA_FOV_SCALE=Math.fround(0.7850000262260437);
 const clamp01=v=>v>0?(v<1?v:1):0,FLAG_CPU_LIGHT=1,FLAG_NEVER_PRIORITY_CULL=0x100;
+// Light definition flags tested per view by dll 1803A0148: 4 = first person only, 8 = third person only.
+const FLAG_FIRST_PERSON_ONLY=4,FLAG_THIRD_PERSON_ONLY=8;
+// dll 1803A0148: a light record is drawn only if a colour channel (+0xCC/+0xD0/+0xD4) exceeds 0.08
+// [846B08] and its radius (+0x20) exceeds 0.0001 [84692C].
+const VISIBLE_COLOR=Math.fround(.08),VISIBLE_RADIUS=Math.fround(1e-4);
+
+// dll 1803A0148 per-view visibility, before selection. The person flags compare the light's parent
+// with the view player's unit (dll 18028CDC0: a weapon parent resolves to its holder; true only for
+// the player's own biped). candidate.parentTrackId: a track id, null for a parent that is never a
+// player unit, undefined when unknown. firstPersonTrackId: the track this view shows in first person
+// (null for none, undefined when the caller does not say). Returns null (visible) or the reason.
+export function simpleLightHidden(c,firstPersonTrackId){
+ const color=c.color,f=Math.fround; // float32 compares (comiss)
+ if(!(f(color[0])>VISIBLE_COLOR||f(color[1])>VISIBLE_COLOR||f(color[2])>VISIBLE_COLOR))return 'colour';
+ if(!(f(c.radius)>VISIBLE_RADIUS))return 'radius';
+ const flags=c.flags|0;
+ if(flags&(FLAG_FIRST_PERSON_ONLY|FLAG_THIRD_PERSON_ONLY)){
+  if(c.parentTrackId===undefined)return 'unknown-parent';
+  if(firstPersonTrackId===undefined)return 'unknown-view';
+  const own=c.parentTrackId!==null&&c.parentTrackId===firstPersonTrackId;
+  if((flags&FLAG_FIRST_PERSON_ONLY)&&!own)return 'first-person-only';
+  if((flags&FLAG_THIRD_PERSON_ONLY)&&own)return 'third-person-only';
+ }
+ return null;
+}
 const compareKey=(a,b)=>a[0]-b[0]||Number(a[1]>b[1])-Number(a[1]<b[1]);
 
 // tag_test 14090E300 = dll 1802A4D38. Inputs are the callback's (14090D8E0 / dll 1802A5438) after its
@@ -44,10 +71,12 @@ export function lightPriority({radius,distance,viewScale,near=0,far=0,transition
 }
 
 // 1408B6610 with one full-window view: ((W/w) + (H/h)) * 0.5 * render camera +0x34, the field of view
-// scale. The render_camera_build multiplier (14090139E/140901422) and the +0x84 branch are untraced.
+// scale with the camera build's 0.785 (above). The +0x84 branch is untraced.
 export function viewScaleFromCamera(camera){
  const vertical=(camera.fov??70)*Math.PI/180,horizontal=2*Math.atan(Math.tan(vertical/2)*(camera.aspect??16/9));
- return Math.max(horizontal/FOV_SCALE_REFERENCE,.001);
+ // OPT-IN (HaloPrototype.renderCameraFovScale=true), as native-object-lighting.js horizontalFovScale.
+ const k=(globalThis.window?.HaloPrototype??globalThis.HaloPrototype)?.renderCameraFovScale===true?RENDER_CAMERA_FOV_SCALE:1;
+ return Math.max(horizontal/FOV_SCALE_REFERENCE*k,.001);
 }
 
 // dll 1803671C0: firing sets a barrel's illumination to 1 when its IlluminationRecoveryTime > 0;
@@ -148,11 +177,16 @@ export class FireIndex {
 // (top 16, stable) by priority; the threshold is 0, or priority[min(budget, n-1)] + 0.01 when n
 // exceeds the budget; lights below it fade out over frames (here: dropped), the others keep or
 // regain fade 255 (a new light starts at 255). Callback scale = (min(fade,100)/100 * distance
-// fade)^2 * view +0x1318.
-export function packSimpleLights(candidates,{budget,viewScale,eye,windowScale=1},out=new Float32Array(SIMPLE_LIGHT_LIMIT*SIMPLE_LIGHT_FLOATS)){
- const ranked=[],used=[];let remaining=budget;
+// fade)^2 * view +0x1318. Lights failing the per-view visibility test (simpleLightHidden, dll
+// 1803A0148: colour, radius, distance fade +0xC > 0, person flags) never enter the selection.
+export function packSimpleLights(candidates,{budget,viewScale,eye,windowScale=1,firstPersonTrackId},out=new Float32Array(SIMPLE_LIGHT_LIMIT*SIMPLE_LIGHT_FLOATS)){
+ const ranked=[],used=[],hidden={},unresolved=new Set();let remaining=budget;
  for(const c of candidates){
+  const why=simpleLightHidden(c,firstPersonTrackId);
+  if(why==='unknown-parent'||why==='unknown-view')unresolved.add('light-person-flag-'+why+' (drawn)');
+  else if(why){hidden[why]=(hidden[why]||0)+1;continue;}
   const p=lightPriority({radius:c.radius,distance:Math.hypot(c.position[0]-eye[0],c.position[1]-eye[1],c.position[2]-eye[2]),viewScale,near:c.near,far:c.far,transition:c.transition});
+  if(!(p.distanceFade>0)){hidden.distanceFade=(hidden.distanceFade||0)+1;continue;}
   const entry={...c,...p};
   if(c.flags&FLAG_NEVER_PRIORITY_CULL){used.push(entry);remaining--;}
   else{let i=ranked.length;while(i>0&&ranked[i-1].priority<entry.priority)i--;if(i<16)ranked.splice(i,0,entry);if(ranked.length>16)ranked.pop();}
@@ -164,7 +198,7 @@ export function packSimpleLights(candidates,{budget,viewScale,eye,windowScale=1}
   const f=light.distanceFade,scale=f*windowScale*f;if(!(scale>0))continue;
   simpleLightBlock(out,count*SIMPLE_LIGHT_FLOATS,{...light,color:light.color.map(v=>v*scale)});count++;light.packed=true;
  }
- return {count,data:out,used};
+ return {count,data:out,used,hidden,unresolved};
 }
 
 // 1800D862C (1800D8632..1800D870E): the MCC LightingQuality byte (video settings +0x0A, host
@@ -201,15 +235,27 @@ export function nativeLightCandidates(list,lights){
   if(!Number.isFinite(radius)){issues.add('frustum-light-bounding-sphere');continue;}
   const diffusion=pick('diffusion',def?.DistanceDiffusion);
   if(!Number.isFinite(diffusion)){issues.add('native-light-definition-missing');continue;}
-  candidates.push({source:record.source??'native-light-list',flags,position:record.position,forward:record.forward,color:record.color,diffusion,maximumDistance,radius,
+  candidates.push({source:record.source??'native-light-list',flags,parentTrackId:record.parentTrackId,position:record.position,forward:record.forward,color:record.color,diffusion,maximumDistance,radius,
    fieldOfView:pick('fieldOfView',def?.FrustumFieldOfView>0?def.FrustumFieldOfView:.5),smoothness:pick('smoothness',def?.AngularSmoothness>0?def.AngularSmoothness:1),spherical:pick('spherical',1),
    near:pick('near',def?.NearPriority?.value??0),far:pick('far',def?.FarPriority?.value??0),transition:pick('transition',def?.TransitionDistance?.value??0)});
  }
  return {candidates,issues,cpu};
 }
 export class NativeDynamicLights {
- constructor(){this.data=new Float32Array(SIMPLE_LIGHT_LIMIT*SIMPLE_LIGHT_FLOATS);this.count=0;this.status={state:'idle'};this.fireIndex=null;}
- // frame: {queries, throttle, clock, eye, viewScale, weapons:[{trackId, mode, identity}], markerWorld(trackId, marker, mode),
+ constructor(){this.data=new Float32Array(SIMPLE_LIGHT_LIMIT*SIMPLE_LIGHT_FLOATS);this.unscaled=new Float32Array(SIMPLE_LIGHT_LIMIT*3);this.count=0;this.viewIntensityScale=1;this.status={state:'idle'};this.fireIndex=null;}
+ keepUnscaled(){for(let i=0;i<this.count;i++)for(let k=0;k<3;k++)this.unscaled[i*3+k]=this.data[i*SIMPLE_LIGHT_FLOATS+8+k];this.viewIntensityScale=1;}
+ // view +0x1F48 (dll 1802847A8, 28494D..284944) = 2^(self-illum stops - stops) x script gain, the frame's
+ // profile.selfIlluminationFactor (halo3-exposure.js frameFactors). The main view passes it to the light
+ // selection (285378 -> 2A4EEC, [rsp+30h]) and the callback multiplies every light's colour by it. Applied
+ // to the packed colours once the frame's exposure is resolved (LocalScene.drawNative), before any draw.
+ applyViewScale(scale){
+  if(!Number.isFinite(scale)||scale<0)throw Error('Native view light intensity scale required');
+  const s=Math.fround(scale);
+  for(let i=0;i<this.count;i++)for(let k=0;k<3;k++)this.data[i*SIMPLE_LIGHT_FLOATS+8+k]=Math.fround(this.unscaled[i*3+k]*s);
+  this.viewIntensityScale=s;if(this.status)this.status.viewIntensityScale=s;
+  return this;
+ }
+ // frame: {queries, throttle, clock, eye, viewScale, firstPersonTrackId (track shown in first person, null for none), weapons:[{trackId, mode, identity}], markerWorld(trackId, marker, mode),
  //  shots (shared firing inputs), tracks, weaponInputs (track -> slot -> native state),
  //  effectLights (optional (lights, clock, order) -> {candidates, unresolved, cpu}: built effect-part lights),
  //  nativeLights (optional native light list, NATIVE_LIGHT_LIST_SCHEMA), mccSettings (optional; default host HaloMccVideoSettings)}
@@ -219,20 +265,25 @@ export class NativeDynamicLights {
   // headlights, boost_light, teleporter_active, blade_activate, warning_light, alive,
   // integrated_light_power) that neither the film nor the prepared scene carries; they and the
   // effect-part lights not built by frame.effectLights arrive through frame.nativeLights.
-  const unresolved=new Set(['window-fade-hold-state','view-intensity-scale-view+0x1318','render-camera-fov-scale-multiplier','light-cluster-visibility-list','per-view-gate-0x140ADD3D0','fire-versus-decay-order-within-tick']);
+  // The per-view visibility test (dll 1803A0148) runs in packSimpleLights; byte +0x40 of the light record (0xFF hides
+  // lights without flags 0x84) is not known here. view +0x1F48 is applied later by applyViewScale (the frame's exposure).
+  const unresolved=new Set(['window-fade-hold-state','render-camera-fov-scale-multiplier','light-cluster-visibility-list','light-record-byte-0x40-gate']);
+  const firstPersonTrackId=frame.firstPersonTrackId;this.candidates=null;
   const lights=frame.queries?.lights,objects=frame.queries?.objectsById,native=frame.nativeLights?.schema===NATIVE_LIGHT_LIST_SCHEMA?frame.nativeLights:null;
   if(!native)for(const u of ['object-attachment-lights-need-native-light-list (vehicle/equipment/biped/scenery/crate markers and object functions)',frame.effectLights?'effect-part-lights-of-impact-firing-and-equipment-effects-not-built':'effect-part-lights-need-native-light-list','cpu-light-pass'])unresolved.add(u);
   if(!lights?.size||!objects){this.count=0;this.status={state:'unavailable',reason:lights?'scene object index unavailable':'prepared scene predates light export',unresolved:[...unresolved]};return this;}
-  const tick=Math.floor(frame.clock),settings=frame.mccSettings??globalThis.window?.HaloMccVideoSettings??globalThis.window?.parent?.HaloMccVideoSettings??null;
+  const tick=Math.floor(frame.clock),settings=frame.mccSettings??globalThis.window?.HaloMccVideoSettings??((globalThis.HaloHost||globalThis.window?.parent)||globalThis.window?.parent)?.HaloMccVideoSettings??null;
   const lightBudget=mccLightBudget(frame.throttle?.maxGpuDynamicLights,settings),budget=lightBudget.budget;
   if(budget===null){unresolved.add('throttle-light-budget-not-exported');this.count=0;this.status={state:'unresolved',unresolved:[...unresolved]};return this;}
   if(lightBudget.quality===null)unresolved.add('mcc-lighting-quality-unavailable (light budget unscaled)');
   if(native){
    const built=nativeLightCandidates(native,lights);for(const u of built.issues)unresolved.add(u);
    if(built.cpu)unresolved.add('cpu-light-pass ('+built.cpu+' CPU-path light'+(built.cpu>1?'s':'')+' not drawn)');
-   const packed=packSimpleLights(built.candidates,{budget,viewScale:frame.viewScale,eye:frame.eye},this.data);
-   this.count=packed.count;
-   this.status={state:'ready',source:'native-light-list',candidates:built.candidates.length,count:packed.count,budget,lightingQuality:lightBudget.quality,lights:packed.used.map(l=>({source:l.source,priority:l.priority,distanceFade:l.distanceFade,packed:!!l.packed})),unresolved:[...unresolved]};
+   this.candidates=built.candidates;this.budget=budget;this.firstPersonTrackId=firstPersonTrackId;
+   const packed=packSimpleLights(built.candidates,{budget,viewScale:frame.viewScale,eye:frame.eye,firstPersonTrackId},this.data);
+   for(const u of packed.unresolved)unresolved.add(u);
+   this.count=packed.count;this.keepUnscaled();
+   this.status={state:'ready',source:'native-light-list',candidates:built.candidates.length,hidden:packed.hidden,count:packed.count,budget,lightingQuality:lightBudget.quality,viewIntensityScale:null,lights:packed.used.map(l=>({source:l.source,priority:l.priority,distanceFade:l.distanceFade,packed:!!l.packed})),unresolved:[...unresolved]};
    return this;
   }
   if(!this.fireIndex||this.shots!==frame.shots||this.shotCount!==frame.shots?.length||this.tracks!==frame.tracks){this.shots=frame.shots;this.shotCount=frame.shots?.length;this.tracks=frame.tracks;this.fireIndex=new FireIndex(frame.shots,frame.tracks);}
@@ -244,7 +295,10 @@ export class NativeDynamicLights {
   for(const weapon of sources.values()){
    const definition=objects.get(weapon.identity?.weaponTagIndex);
    if(definition?.group!=='weap'){unresolved.add('weapon-definition-not-in-scene');continue;}
-   const lastFire=barrel=>this.fireIndex.lastFire(weapon.trackId,weapon.identity.weaponTagIndex,weapon.identity.weaponSlot,barrel,tick,frame.order??Infinity,weapon.identity.since);
+   // The light of tick T reads the illumination from before that tick's shot: measured in MCC (Last Resort 18934-18951 and
+   // 16789-16800, battle rifle, 3 shots each), the frame with the new muzzle flash and ammo count has no light on the gun, the next
+   // frame has the strongest, the one after a weaker one (recovery 0.05 s: 2/3, 1/3, 0). So a shot counts from the tick after it.
+   const lastFire=barrel=>this.fireIndex.lastFire(weapon.trackId,weapon.identity.weaponTagIndex,weapon.identity.weaponSlot,barrel,tick-1,Infinity,weapon.identity.since);
    const state=frame.weaponInputs?.[weapon.trackId]?.[weapon.identity.weaponSlot],input=state?.weaponTagIndex===weapon.identity.weaponTagIndex?state:{};
    const imports=weaponLightingImports(input,{definition:definition.data,tick}),illumination=weaponIllumination(definition.data,lastFire,tick,input);
    imports.set('illumination',illumination.value);
@@ -266,7 +320,7 @@ export class NativeDynamicLights {
     let mode=weapon.mode;if(mode==='first'){unresolved.add('first-person-owner-marker-substitute');}
     const matrix=frame.markerWorld(weapon.trackId,attachment.Marker?.text,mode,weapon.identity);if(!matrix){unresolved.add('light-marker-unavailable');continue;}
     const e=matrix.elements,maximumDistance=def.MaximumDistance>0?def.MaximumDistance:5;
-    candidates.push({source:light.tag,trackId:weapon.trackId,weaponSlot:weapon.identity.weaponSlot,weaponTagIndex:weapon.identity.weaponTagIndex,flags:def.Flags.value,position:[e[12],e[13],e[14]],forward:[e[0],e[1],e[2]],
+    candidates.push({source:light.tag,trackId:weapon.trackId,parentTrackId:weapon.trackId,weaponSlot:weapon.identity.weaponSlot,weaponTagIndex:weapon.identity.weaponTagIndex,flags:def.Flags.value,position:[e[12],e[13],e[14]],forward:[e[0],e[1],e[2]],
      color:evaluated.color.map(v=>v*scale),diffusion:def.DistanceDiffusion,maximumDistance,radius:maximumDistance,
      fieldOfView:def.FrustumFieldOfView>0?def.FrustumFieldOfView:.5,smoothness:def.AngularSmoothness>0?def.AngularSmoothness:1,spherical:1,
      near:def.NearPriority?.value??0,far:def.FarPriority?.value??0,transition:def.TransitionDistance?.value??0});
@@ -280,9 +334,12 @@ export class NativeDynamicLights {
    if(effect?.cpu)unresolved.add('cpu-light-pass ('+effect.cpu+' effect CPU-path light'+(effect.cpu>1?'s':'')+' not drawn)');
    for(const c of effect?.candidates||[]){candidates.push(c);effectLights++;}
   }
-  const packed=packSimpleLights(candidates,{budget,viewScale:frame.viewScale,eye:frame.eye},this.data);
-  this.count=packed.count;
-  this.status={state:'ready',source:'reconstructed-weapon-lights',firingInputs:frame.shots?.length??0,candidates:candidates.length,effectLights,count:packed.count,budget,lightingQuality:lightBudget.quality,lights:packed.used.map(l=>({source:l.source,trackId:l.trackId,weaponSlot:l.weaponSlot,weaponTagIndex:l.weaponTagIndex,recordId:l.recordId,priority:l.priority,distanceFade:l.distanceFade,packed:!!l.packed})),unresolved:[...unresolved]};
+  // The candidates before the per-view selection: the host selects per view from them (native-view-objects.js setSimpleLights).
+  this.candidates=candidates;this.budget=budget;this.firstPersonTrackId=firstPersonTrackId;
+  const packed=packSimpleLights(candidates,{budget,viewScale:frame.viewScale,eye:frame.eye,firstPersonTrackId},this.data);
+  for(const u of packed.unresolved)unresolved.add(u);
+  this.count=packed.count;this.keepUnscaled();
+  this.status={state:'ready',source:'reconstructed-weapon-lights',firingInputs:frame.shots?.length??0,candidates:candidates.length,hidden:packed.hidden,effectLights,count:packed.count,budget,viewIntensityScale:null,lightingQuality:lightBudget.quality,lights:packed.used.map(l=>({source:l.source,trackId:l.trackId,weaponSlot:l.weaponSlot,weaponTagIndex:l.weaponTagIndex,recordId:l.recordId,priority:l.priority,distanceFade:l.distanceFade,packed:!!l.packed})),unresolved:[...unresolved]};
   return this;
  }
 }

@@ -68,6 +68,8 @@ export function accelerateMapRaycast(mesh, T) {
    }
   }
   visit(tree);if(hit)hits.push(hit);mesh.userData.environmentRaycast?.(raycaster,hits);
+  // Device machines in their presented pose (preview.js; their baked triangles are masked out of this mesh).
+  mesh.userData.machineRaycast?.(raycaster,hits);
  };
  return tree;
 }

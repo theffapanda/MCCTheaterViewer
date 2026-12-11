@@ -2,13 +2,91 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const setText = (element, value) => { if (element.textContent !== value) element.textContent = value; };
-  const fail = message => { $('loading').classList.remove('hidden'); $('loading').firstElementChild.textContent = 'Unable to open replay'; $('loading').lastElementChild.textContent = message; };
+  let statusMonitor=null,statusElement=null,statusInput={},readPlaybackStatus=null,statusWarning=false;
+  function publishPlaybackStatus() {
+    // An observer failure must never stop playback or its render loop.
+    try {
+      if(!statusMonitor)return;
+      if(readPlaybackStatus)statusInput={...statusInput,...readPlaybackStatus()};
+      const snapshot=statusMonitor.update({...statusInput,observedAt:performance.now()});
+      if(statusElement){setText(statusElement,snapshot.status.message);statusElement.title=snapshot.status.message;statusElement.dataset.state=snapshot.status.code;}
+      loadingTitle.observe(snapshot);
+    } catch(error) { if(!statusWarning){statusWarning=true;console.warn('Playback status unavailable',error);} }
+  }
+  // Window title-bar loading status (host "window-title" message): percent, elapsed time and, once this
+  // map has loaded before, the time left. Percent comes from the opening steps and the playback-status
+  // preparation reasons (with their done/total counts); the remembered duration of the last load of this
+  // map smooths it and gives the estimate. Fully functional = replay open, transport not held and no
+  // blocking preparation (background body detail does not count).
+  const loadingTitle=(()=>{
+    const stagePercent={'renderer-startup':45,'parent-scene':55,'scene-materials':65,'scene-exposure':78,'effect-resources':84,'film-preparation':88,'body-preparation':93,'body-physics':93};
+    const durationsKey='mcc-load-durations-v1';
+    let openingPercent=0,snapshot=null,shown=0,sent=null,firstDone=false,holdStarted=null,readyUntil=0,readyText='',failed=false;
+    const clockText=ms=>{const s=Math.max(0,Math.round(ms/1000));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');};
+    const mapKey=()=>window.HALO_REPLAY?.map?.sha256||null;
+    const durations=()=>{try{return JSON.parse(localStorage.getItem(durationsKey)||'{}')||{};}catch{return {};}};
+    let cachedEstimate,cachedFor;
+    const estimate=()=>{const k=mapKey();if(cachedFor!==k){cachedFor=k;const d=durations();const v=Number(d[k]??d.last);cachedEstimate=v>1000?v:null;}return cachedEstimate;};
+    const remember=ms=>{try{const d=durations();d.last=ms;const k=mapKey();if(k)d[k]=ms;localStorage.setItem(durationsKey,JSON.stringify(d));}catch{}};
+    const send=text=>{if(text===sent)return;sent=text;try{window.MCCDesktop?.native('window-title',{text}).catch(()=>{});}catch{}};
+    // The reason that is holding the view, or null once nothing blocking is left.
+    const loadingReason=s=>{
+      if(!s)return 'opening';
+      if(s.error){failed=true;return null;}
+      if(s.lifecycle==='disposed')return null;
+      if(s.lifecycle!=='ready')return 'opening';
+      for(const r of [s.viewReason,s.transport.blocked?s.transport.blockers.at(-1):null])if(r in stagePercent)return r;
+      const p=s.preparation;
+      if(p.state==='preparing'&&p.nonBlocking!==true)return p.reason in stagePercent?p.reason:'renderer-startup';
+      return null;
+    };
+    function render(){
+      const now=performance.now();
+      if(failed){send('');return;}
+      const reason=loadingReason(snapshot);
+      if(!reason){
+        if(!firstDone){firstDone=true;remember(now);readyText='Ready in '+clockText(now);readyUntil=now+4000;}
+        holdStarted=null;send(now<readyUntil?readyText:'');return;
+      }
+      if(firstDone){
+        // Later holds (seek, POV or map-visual preparation): elapsed timer only, after one second.
+        holdStarted??=now;
+        send(now-holdStarted>=1000?'Preparing '+clockText(now-holdStarted):(now<readyUntil?readyText:''));return;
+      }
+      let percent=reason==='opening'?openingPercent:stagePercent[reason];
+      const p=snapshot?.preparation;
+      if(reason!=='opening'&&p?.state==='preparing'&&p.total>0&&p.done>=0&&p.done<=p.total)percent+=6*p.done/p.total;
+      const total=estimate();
+      if(total)percent=Math.max(percent,100*now/total);
+      shown=Math.max(shown,Math.min(99,Math.floor(percent)));
+      let text='Loading '+shown+'% · '+clockText(now);
+      if(total&&total>now)text+=' · ~'+clockText(total-now)+' left';
+      send(text);
+    }
+    setInterval(render,1000);
+    return {observe(s){snapshot=s;render();},opened(p){openingPercent=Math.max(openingPercent,p);render();}};
+  })();
+  const fail = message => { statusInput.error=message;publishPlaybackStatus();$('loading').classList.remove('hidden'); $('loading').firstElementChild.textContent = 'Unable to open replay'; $('loading').lastElementChild.textContent = message; };
   try {
+    const {createPlaybackStatus}=await import('./playback-status.mjs');
+    statusMonitor=createPlaybackStatus();
+    Object.defineProperty(window,'HaloPlaybackStatus',{value:statusMonitor.api,configurable:true});
+    statusElement=document.createElement('span');statusElement.id='playbackStatus';statusElement.setAttribute('role','status');statusElement.setAttribute('aria-atomic','true');
+    $('timeline').closest('.scrubber').append(statusElement);
+    publishPlaybackStatus();
+    window.addEventListener('pagehide',()=>{readPlaybackStatus=null;statusInput.lifecycle='disposed';publishPlaybackStatus();},{once:true});
     const {PlaybackTransport}=await import('./playback-transport.mjs');
+    const {createPlaybackCommands}=await import('./playback-commands.mjs');
     const {DEFAULT_HORIZONTAL_FOV_DEGREES}=await import('./slice/first-person-fov.mjs');
     const {playerTimeline}=await import('./slice/player-timeline.js');
     const transport=new PlaybackTransport();
+    // Isolated 3D frame (docs/threading-plan.md Stage 1; animated-beta-client.js): behind a flag the
+    // 3D frame and its composer run in their own renderer process. Start it now so its film decode
+    // runs beside this page's.
+    const isolatedFrame=window.HaloAnimatedBetaClient?.isolated()===true;
+    if(isolatedFrame){const filmId=new URLSearchParams(location.search).get('film');if(filmId)window.HaloAnimatedBetaClient.preload({filmId,stage:$('stage')});}
     await window.HaloLibrary.load();
+    loadingTitle.opened(25);
     const replay = window.HALO_REPLAY, map = window.HALO_MAP;
     if (!replay || !map) throw Error('Playback assets are missing. Run node tools/build-playback.cjs from the project folder, then reopen this page.');
     // Film time stays at 60 ticks/s; presentation follows display refresh.
@@ -30,7 +108,7 @@
     const renderScaleInput=$('renderScale');
     if(renderScaleInput){
      try{const saved=localStorage.getItem('mcc-render-scale');if(saved&&[...renderScaleInput.options].some(o=>o.value===saved))renderScaleInput.value=saved;}catch{}
-     renderScaleInput.onchange=()=>{try{localStorage.setItem('mcc-render-scale',renderScaleInput.value);}catch{}document.querySelector('iframe.animated-beta-frame')?.contentWindow?.dispatchEvent(new Event('resize'));};
+     renderScaleInput.onchange=()=>{try{localStorage.setItem('mcc-render-scale',renderScaleInput.value);}catch{}if(window.HaloAnimatedFrameResize)window.HaloAnimatedFrameResize();else document.querySelector('iframe.animated-beta-frame')?.contentWindow?.dispatchEvent(new Event('resize'));};
     }
     // View preferences survive restarts. Camera modes and Follow Player stay per-session.
     const viewPreferencesKey='mcc-view-preferences-v1';
@@ -71,6 +149,7 @@
       mapSha256:replay.map.sha256,vehicleTimeline:replay.vehicles,
       readBytes:async name=>{const response=await fetch('/'+name);if(!response.ok)throw Error('Unable to read vehicle asset '+name);return new Uint8Array(await response.arrayBuffer());}
     }):null;
+    loadingTitle.opened(35);
     // A native capture provider may supply exact-frame state. Film fields alone
     // never supply runtime generation, accepted selection or final node pose.
     const nativeVehicleFrameAt=(clock,order)=>{
@@ -86,12 +165,14 @@
     Object.defineProperty(window,'HaloVisibleVehicleAnimations',{configurable:true,get:()=>renderer.localSceneSource?.vehicleAnimations??null});
     window.HaloGraphicsRecovery?.observe(renderer.canvas);
     const prepareStatus=document.createElement('span');
-    prepareStatus.id='preparePlaybackStatus';prepareStatus.setAttribute('role','status');
+    // Retain the legacy preparation text for embedded-view consumers. The
+    // unified observer owns the timeline's visible/live status announcement.
+    prepareStatus.id='preparePlaybackStatus';prepareStatus.hidden=true;
     $('timeline').closest('.scrubber').append(prepareStatus);
     let lastPlaybackInteraction=performance.now();
     let dolly = null;
     const markPlaybackInteraction=()=>{lastPlaybackInteraction=performance.now();};
-    const animatedBeta=window.HaloAnimatedBeta.attach(replay,map,$('stage'),{
+    const animatedBeta=(isolatedFrame?window.HaloAnimatedBetaClient:window.HaloAnimatedBeta).attach(replay,map,$('stage'),{
       prepareCameraResources:()=>renderer.prepareCameraBvh(),
       deviceAssets:()=>renderer.localSceneSource?.deviceAssets??null,
       weaponStateAssets:()=>renderer.localSceneSource?.weaponStateAssets??null,
@@ -107,12 +188,12 @@
       invalidate:()=>{dirty=true;},
       onPresent:()=>{drawOrbitOverlay();drawXrayOverlay();dolly?.draw();},
       onEnable(){
-        stopFollowCamera();stopFreeCamera();$('follow').checked=false;switchView('3d',true);
+        stopFollowCamera();stopFreeCamera();$('follow').checked=false;leaveHeatmap();switchView('3d',true);
         // Film headers precede the first replicated player sample. Enabling at
         // the beginning should open that player's first frame, not an empty view.
         if(clock<=replay.firstClock){
           const t=replay.tracks.find(t=>t.playerId===cameraPlayerId()&&t.slot>=0&&t.positions.some(p=>!p[7])&&t.aims.length);
-          if(t){clock=Math.max(t.start[0],t.positions.find(p=>!p[7])[0],t.aims[0][0]);order=Infinity;}
+          if(t)playbackController.alignViewStart(Math.max(t.start[0],t.positions.find(p=>!p[7])[0],t.aims[0][0]));
         }
         dirty=true;
       }
@@ -122,6 +203,17 @@
     const xrayCanvas=document.createElement('canvas'),xrayCtx=xrayCanvas.getContext('2d');
     xrayCanvas.id='xrayOverlay';xrayCanvas.hidden=true;xrayCanvas.setAttribute('aria-hidden','true');
     xrayCanvas.style.cssText='position:absolute;inset:0;width:100%;height:100%;z-index:4;pointer-events:none';
+    // Element sizes for the per-frame draws, kept by a ResizeObserver: reading clientWidth/clientHeight after the page's
+    // per-frame DOM text updates forced a synchronous layout on every read (drawLine read it per point). A size not yet
+    // seen (or 0: element hidden) is read live.
+    const layoutSizes = new WeakMap(), layoutSizeObserver = new ResizeObserver(entries => { for (const e of entries) layoutSizes.set(e.target, [e.target.clientWidth, e.target.clientHeight]); });
+    function sizeOf(el) {
+      const known = layoutSizes.get(el); if (known && known[0] > 0 && known[1] > 0) return known;
+      const live = [el.clientWidth, el.clientHeight];
+      if (!known) layoutSizeObserver.observe(el);
+      layoutSizes.set(el, live); return live;
+    }
+    const widthOf = el => sizeOf(el)[0], heightOf = el => sizeOf(el)[1];
     const colors = [[117, 204, 237], [241, 160, 120], [191, 224, 129], [208, 166, 245], [248, 207, 118], [245, 142, 170], [135, 215, 188], [163, 180, 246]];
     const teamNames = ['Red', 'Blue', 'Green', 'Yellow', 'Purple', 'Orange', 'Brown', 'Grey'];
     const teamColors = [[247,108,116],[112,173,255],[117,217,149],[244,218,111],[200,144,237],[249,165,96],[181,142,111],[192,200,211]];
@@ -134,12 +226,26 @@
     // Inspection may be empty; player cameras still require a stable playback target.
     let cameraTarget=selected;
     const cameraPlayerId=()=>selected??cameraTarget;
+    // Multi-view (multi-view.js): first-person tiles of every player; the selected player's is live.
+    window.HaloMultiView?.attach({replay,stage:$('stage'),button:$('multiView'),teamNames,teamColors,selected:cameraPlayerId,inspected:()=>selected,select:id=>selectPlayer(id,true),invalidate:()=>{dirty=true;},deaths:deathRecords,clock:()=>clock,
+      // Auto director: the medal timeline (recorded + reconstructed) scores replays; replays seek and slow the playback speed.
+      medals:()=>medalHud?.timeline?.events||[],seek:at=>seek(at,{preservePlaying:true}),
+      speed:{get:()=>Number($('speed').value)||1,set:v=>{$('speed').value=String(v);}},
+      enableFirstPerson:()=>animatedBeta.enable()});
+    // The grid is a first-person view: every way out of first person closes it (switchView, the following and free cameras,
+    // whoever calls them: buttons, hotkeys, Heatmap, Dolly cam), and so does the First Person button (the single view).
+    function leaveGrid(){window.HaloMultiView?.setActive(false);}
+    // The heatmap is drawn by the page's own map views (2D, 3D orbit). The player cameras (first person and its grid, follow,
+    // Freecam) are drawn by the 3D frame, which has no heatmap: entering one ends it, as turning it on leaves them.
+    function leaveHeatmap(){if(!heatView)return;heatView=false;lastHeatAt=0;}
+    $('animatedBeta').addEventListener('click',leaveGrid);
     const presentation=window.HaloPresentation;
     const playerInfoVisible=()=>presentation.playerInfo;
     const rate = 60;
     let clock = replay.firstClock, order = Infinity, playing = false, lastTime = 0, dirty = true, lastPanelTime = 0;
     firstPersonFov.oninput=()=>{if(!firstPersonFov.validity.valid||firstPersonFov.value==='')return;firstPersonFovHorizontal=Number(firstPersonFov.value);showFirstPersonFov();try{localStorage.setItem('halo3FirstPersonFovOverrideDegrees',firstPersonFov.value);}catch{}dirty=true;};
     let graphicsPaused = false;
+    let parentPresentedClock=null,parentPresentationVisible=false,detailedViewShown=false;
     const playbackDiagnostics = window.HaloPlaybackDiagnostics = { frames: 0, renders: 0, negativeDeltas: 0, loadingHoldMs: 0, maxRenderMs: 0, lastError: null };
     let snapshot = null, hits = [], drag = null, fitted = true, followCamera = false, freeCamera = false, savedXray = null;
     const spawnInfluence=window.HaloSpawnInfluence.attach({replay,map,element:$('spawnInfluencePanel'),invalidate:()=>{dirty=true;}});
@@ -172,10 +278,12 @@
     window.HaloLocalVisuals?.attach(renderer, map, () => { dirty = true; });
     let followSmooth = null, lastCameraTick = 0, cameraSmoothing = false;
     const camera = { mode: '3d', center: [0, 0, 0], scale: 10, azimuth: -.45, elevation: .65 };
+    // Sequence of the orbit camera last streamed to the native view (streamOrbitCamera); later page loads start higher.
+    let orbitStreamSeq = Date.now() * 1000;
     let heatView = false, heatSettings = null, heatResult = null, lastHeatAt = 0;
     let showProjectiles = savedPreference('viewProjectiles', true);
     let showTracers = savedPreference('viewTracers', false);
-    let showVitals = savedPreference('viewVitals', false), showBlasts = savedPreference('viewBlasts', false);
+    let showVitals = savedPreference('viewVitals', false), showBlasts = savedPreference('viewBlasts', false), showRanges = savedPreference('viewRanges', false);
     const combatOverlay = window.HaloCombatOverlays;
     $('viewVitals').disabled = replay.vitalityVersion !== 1;
     $('viewBlasts').disabled = replay.blastVersion !== 1 || !replay.blastSupported;
@@ -194,6 +302,14 @@
       $('viewBlasts').classList.toggle('active', showBlasts);
       $('viewBlasts').setAttribute('aria-pressed', String(showBlasts)); savePreference('viewBlasts', showBlasts); dirty = true;
     };
+    // Weapon range overlay (slice/shot-range-overlay.js): drawn by the 3D frame from its shot inputs.
+    $('viewRanges').disabled = replay.tracerVersion !== 1;
+    if ($('viewRanges').disabled) $('viewRanges').title = 'Reopen this film to decode weapon-fire events';
+    $('viewRanges').onclick = () => {
+      showRanges = !showRanges;
+      $('viewRanges').classList.toggle('active', showRanges);
+      $('viewRanges').setAttribute('aria-pressed', String(showRanges)); savePreference('viewRanges', showRanges); dirty = true;
+    };
     $('viewTracers').disabled = replay.tracerVersion !== 1;
     if (replay.tracerVersion !== 1) $('viewTracers').title = 'Reopen this film to decode weapon-fire events';
     $('viewTracers').onclick = () => {
@@ -209,11 +325,13 @@
       $('viewProjectiles').setAttribute('aria-pressed', String(showProjectiles)); savePreference('viewProjectiles', showProjectiles); dirty = true;
     };
     // A saved overlay stays off for films that lack its decoded data.
-    showTracers &&= !$('viewTracers').disabled; showVitals &&= !$('viewVitals').disabled; showBlasts &&= !$('viewBlasts').disabled;
+    showTracers &&= !$('viewTracers').disabled; showVitals &&= !$('viewVitals').disabled; showBlasts &&= !$('viewBlasts').disabled; showRanges &&= !$('viewRanges').disabled;
     $('vitalityHud').hidden = !showVitals;
-    for(const id of ['viewProjectiles','viewTracers','viewVitals','viewBlasts']) {
-      const active={viewProjectiles:showProjectiles,viewTracers:showTracers,viewVitals:showVitals,viewBlasts:showBlasts}[id];$(id).classList.toggle('active',active);$(id).setAttribute('aria-pressed',String(active));
+    for(const id of ['viewProjectiles','viewTracers','viewVitals','viewBlasts','viewRanges']) {
+      const active={viewProjectiles:showProjectiles,viewTracers:showTracers,viewVitals:showVitals,viewBlasts:showBlasts,viewRanges:showRanges}[id];$(id).classList.toggle('active',active);$(id).setAttribute('aria-pressed',String(active));
     }
+    // Native 3D view: the page's own HUD overlays (kill feed, medals) reach the host as CHUD layers (native-page-hud.js).
+    if(window.HaloPrototype?.nativeView===true)import('./native-page-hud.js').then(()=>{dirty=true;}).catch(e=>{window.nativePageHudError=String(e?.message||e);});
     const nativeKillFeed=window.HaloNativeKillFeed.attach($('killFeed'),()=>{dirty=true;});
     let killFeedEmpty = false;
     const matchTimeline=window.HaloMatchUi.compile(replay);
@@ -234,27 +352,51 @@
     const navpointRoster=window.HaloRoster.forReplay(replay);
     const navpointSkin=window.HaloPlayerNavpointData?.maps?.[replay.map.sha256.toLowerCase()]?.skins?.find(s=>s.type===0);
     let navpointCanvasEmpty=false;
-    function updatePlayerNavpoints(view,viewKey,frame) {
+    // atClock/atOrder: the frame the labels belong to. The isolated 3D frame presents a tick behind
+    // the transport, so its navpoints are drawn for the presented frame rather than the transport clock.
+    function updatePlayerNavpoints(view,viewKey,frame,atClock=clock,atOrder=order) {
       if(view!==navpointView){navpointView=view;syncNavpointVisibility();}
       // Team-relative HUD markers require an inspected player, not the camera's
       // retained playback target. Discard its packet when selection is empty.
       if(selected==null)frame=null;
-      const runtimeFrame=frame&&viewKey&&frame.clock===clock&&frame.order===order&&frame.selectedPlayerId===selected&&frame.view===view;
-      const hasLabels=runtimeFrame&&window.HaloPlayerNavpointRenderer.runtimeLabels(frame,navpointRoster,[clock,order],navpointSkin).length>0;
+      const runtimeFrame=frame&&viewKey&&frame.clock===atClock&&frame.order===atOrder&&frame.selectedPlayerId===selected&&frame.view===view;
+      const hasLabels=runtimeFrame&&window.HaloPlayerNavpointRenderer.runtimeLabels(frame,navpointRoster,[atClock,atOrder],navpointSkin).length>0;
       // A missing native packet or runtime label has no canvas pixels to
       // redraw. Clear once when the last visible label disappears.
       if(!replay.nativePlayerNavpoints&&!runtimeFrame&&!hasLabels&&navpointCanvasEmpty)return;
-      playerNavpoints.update(replay,clock,order,selected,view,navpointRoster,viewKey,frame);
+      playerNavpoints.update(replay,atClock,atOrder,selected,view,navpointRoster,viewKey,frame);
       navpointCanvasEmpty=playerNavpoints.diagnostics.submitted===0;
     }
     window.HaloPlayerNavpointDiagnostics=()=>playerNavpoints.diagnostics;
+    // Multi-view tiles the host draws (native-only mode, multi-view.js tilePlayers): each other shown player's own labels (their
+    // teammates' call signs, objective navpoints), from the tile's label packet (preview.js nativeTileViewList, the tile's camera),
+    // as a page HUD layer of that player drawn by the host in the player's cell (player-navpoint-renderer.js drawTile). 12-03.
+    const tileNavpointPlayers=new Set();
+    function updateTileNavpoints(frames){
+      const tiles=window.HaloMultiView?.tilePlayers?.()??[];
+      for(const id of [...tileNavpointPlayers])if(!tiles.includes(id)){playerNavpoints.clearTile(id);tileNavpointPlayers.delete(id);}
+      for(const id of tiles){const f=frames?.[String(id)]??null;tileNavpointPlayers.add(id);playerNavpoints.drawTile(id,replay,f,navpointRoster,f?[f.clock,f.order]:null,f?.size);}
+    }
+    window.HaloTileNavpointDiagnostics=()=>playerNavpoints.tileDiagnostics();
     const medalHud=window.HaloMedalHud.attach($('stage'),replay,()=>{dirty=true;});
     let medalHudEmpty = false;
+    // The film holds medal events for its recording player only; the other players' medals are reconstructed from kills
+    // (medal-timeline.js reconstruct). Applied now for the name-free medals and again when the map's weapon-state.json
+    // (damage names: the weapon medals) arrives or changes.
+    let medalWeaponState;
+    function syncReconstructedMedals() {
+      const weaponState = renderer.localSceneSource?.weaponStateAssets ?? null;
+      if (weaponState === medalWeaponState) return;
+      medalWeaponState = weaponState;
+      try { window.HaloMedals.applyReconstruction(medalHud.timeline, replay, deathRecords, weaponState); } catch (error) { window.reconstructedMedalsError = String(error?.message || error); }
+      dirty = true;
+    }
+    syncReconstructedMedals();
     function updateKillFeed(entries, countdown) {
       // A hidden, empty HUD has no pixels or text to advance. Its next visible
       // notice still draws immediately, and the last notice clears once.
       // Message flash colours follow the watched unit's CHUD skin: default (Spartan) or dervish (Elite).
-      const species=document.querySelector('.animated-beta-frame')?.contentWindow?.slicePreview?.state?.hud?.unitHud?.species;
+      const species=(window.HaloAnimatedFrameApi?.()??document.querySelector('.animated-beta-frame')?.contentWindow?.slicePreview)?.state?.hud?.unitHud?.species;
       if (entries.length || countdown || !killFeedEmpty) nativeKillFeed.update(entries,$('stage'),animatedBeta.enabled,countdown,species==='elite'?'dervish':'default');
       killFeedEmpty=!entries.length&&!countdown;
     }
@@ -264,6 +406,34 @@
     }
     const notificationTimeline=window.HaloNotifications.compile(replay);
     window.HaloNotificationDebug=notificationTimeline;
+    // Multi-view tiles the host draws (native-only mode, multi-view.js tilePlayers): each other shown player's own notices and
+    // medals, as the selected player gets them above, recorded as page HUD layers of that player (native-page-hud.js layer
+    // groups) and drawn by the host in that player's cell. A player leaving the grid empties their layers once.
+    const tileHudPlayers=new Set();
+    // baseFeed: this tick's P.killFeed (viewer-independent), computed once by the caller; each tile copies it for its own texts.
+    function tileFeed(viewer,recent,baseFeed){
+      const feed=baseFeed.map((item,i)=>({...item,text:window.HaloNativeKillFeed.message(recent[i],clock,order,viewer)}));
+      const medalMessages=medalHud.timeline.events.filter(m=>m.text&&m.playerId===viewer&&P.beforeOrAt(m.key,clock,order)&&clock-m.key[0]<8*rate).map(m=>({key:m.key,text:m.text,opacity:1}));
+      const pickupMessages=window.HaloNativeKillFeed.equipmentPickups(replay,viewer,clock,order,rate).concat(window.HaloNativeKillFeed.weaponPickups(replay,viewer,clock,order,rate));
+      const notices=window.HaloNotifications.sample(notificationTimeline,viewer,clock,order,rate);
+      const deathMessages=feed.map((item,i)=>({...item,key:recent[i].start,flash:recent[i].playerId===viewer||recent[i].killer?.playerId===viewer?'self':null})).filter((item,i)=>!window.HaloNativeKillFeed.deathNotice(notices,recent[i]));
+      const hudResets=window.HaloMedals?.hudUnitChanges?.(replay,viewer)??[];
+      const messages=window.HaloNativeKillFeed.slots(deathMessages.concat(medalMessages,pickupMessages,notices),clock,order,rate,undefined,hudResets);
+      const death=activeDeath(viewer);
+      return {messages,respawn:death?window.HaloNativeKillFeed.respawn(death,clock,order,replay):stateRecentlyStarted(true)};
+    }
+    // "Welcome!" state message (native-kill-feed.js recentlyStarted) for a living watched player: the round start is the
+    // match-state timeline's epoch (match-ui.js: the round-state change that stamps engine globals +0xE11C).
+    function stateRecentlyStarted(focused,at=clock,atOrder=order){
+      if(!focused)return null;
+      const state=window.HaloMatchUi.stateAt(matchTimeline,at,atOrder);
+      return window.HaloNativeKillFeed.recentlyStarted(state?.epoch??null,true,at,atOrder,rate);
+    }
+    function updateTileHuds(recent,feedOf){
+      const tiles=window.HaloMultiView?.tilePlayers?.()??[],baseFeed=tiles.length?feedOf():[];
+      for(const id of [...tileHudPlayers])if(!tiles.includes(id)){nativeKillFeed.updateTile?.(id,[],null);medalHud.updateTile?.(id,null,order);tileHudPlayers.delete(id);}
+      for(const id of tiles){tileHudPlayers.add(id);const f=tileFeed(id,recent,baseFeed);nativeKillFeed.updateTile?.(id,f.messages,f.respawn);medalHud.updateTile?.(id,clock,order);}
+    }
     window.HaloMedalDebug=medalHud;
     const players = new Map(), selectedPlayer = () => replay.players.find(p => p.identifier === selected);
     const bounds = replay.viewBounds.map((a, i) => [a[0] - (i === 2 ? 8 : 10), a[1] + (i === 2 ? 8 : 10)]);
@@ -375,8 +545,33 @@
       $('objectivePlayer').textContent = player?.gamertag ?? 'Selected player';
       $('objectivePoints').textContent = `${s.playerScoresById[player?.identifier] ?? 0} pts`;
     }
-    function pause() { transport.reset(); playing = false; weaponAudio.stop(); $('play').textContent = 'Play'; }
-    function seek(c, o = Infinity, preservePlaying = false) { if(!Number.isFinite(c))return;dolly?.beforeSeek();markPlaybackInteraction();playerNavpoints.resetRuntime('seek');navpointCanvasEmpty=false;if(window.HaloPrototype?.pipelineReadiness||window.HaloPrototype?.pipelineQueries||window.HaloPrototype?.pipelineBackground){const p=window.HaloFramePipeline??={epoch:0,sequence:0};p.epoch++;p.reason='seek';}if(!preservePlaying)pause();weaponAudio.discontinuity();transport.reset();clock = Math.max(replay.firstClock, Math.min(replay.lastClock, c)); order = o; dolly?.onSeek(); followSmooth = null; lastCameraTick = 0; lastTime=performance.now();dirty = true; lastPanelTime = 0; if(window.HaloFrameTrace?.enabled)window.HaloFrameTrace.record('seek',{clock,order:Number.isFinite(order)?order:null,preservePlaying}); }
+    const playbackController=createPlaybackCommands({
+      // Keep existing render readers intact; commands are the sole writers of
+      // these three values after their declaration.
+      state:{get clock(){return clock;},set clock(value){clock=value;},
+        get order(){return order;},set order(value){order=value;},
+        get playing(){return playing;},set playing(value){playing=value;}},
+      firstClock:replay.firstClock,lastClock:replay.lastClock,records:replay.records,
+      recordIndex:(atClock,atOrder)=>P.lastIndex(recordKeys,atClock,atOrder),startClock,
+      transport,audio:weaponAudio,dolly:()=>dolly,
+      effects:{
+        playLabel:value=>{$('play').textContent=value?'Pause':'Play';},
+        resetFrameTime:()=>{lastTime=performance.now();},
+        invalidate:()=>{dirty=true;},
+        beginSeek(){
+          markPlaybackInteraction();playerNavpoints.resetRuntime('seek');navpointCanvasEmpty=false;
+          if(window.HaloPrototype?.pipelineReadiness||window.HaloPrototype?.pipelineQueries||window.HaloPrototype?.pipelineBackground){
+            const p=window.HaloFramePipeline??={epoch:0,sequence:0};p.epoch++;p.reason='seek';
+          }
+        },
+        endSeek({clock,order,preservePlaying}){
+          followSmooth=null;lastCameraTick=0;lastTime=performance.now();dirty=true;lastPanelTime=0;
+          if(window.HaloFrameTrace?.enabled)window.HaloFrameTrace.record('seek',{clock,order:Number.isFinite(order)?order:null,preservePlaying});
+        }
+      }
+    });
+    const {pause,seek,play,toggle:togglePlay,previous,next,start}=playbackController.commands;
+    Object.defineProperty(window,'HaloPlaybackCommands',{value:playbackController.commands,configurable:true});
     function startClock() {
       return Math.min(...replay.tracks.filter(t => t.slot >= 0 && t.positions.length).map(t => t.positions[0][0]));
     }
@@ -392,8 +587,12 @@
       const s = selectedState();
       if (s?.position && s.status !== 'stale') { camera.center = [...s.position]; camera.scale = Math.min($('stage').clientWidth, $('stage').clientHeight) / 15; fitted = false; dirty = true; }
     }
-    function selectPlayer(id) {
-      if(presentation.cleanFeed)return;
+    // fromGrid: the pick comes from the multi-view grid (a tile, its number key, the auto director). The grid's tiles are the
+    // picture, not an information overlay, so they still pick in clean feed; any other pick is the viewer's own and takes
+    // over from the auto director, which would otherwise select its shot again on the next frame.
+    function selectPlayer(id,fromGrid=false) {
+      if(presentation.cleanFeed&&!fromGrid)return;
+      if(!fromGrid&&window.HaloMultiView?.active&&window.HaloMultiView.autoState?.on)window.HaloMultiView.setAuto(false);
       markPlaybackInteraction();
       selected = id; lastPanelTime = 0; lastHeatAt = 0; dirty = true;
       syncNavpointVisibility();
@@ -457,7 +656,7 @@
     }
     function switchView(mode,firstPerson=false) {
       markPlaybackInteraction();
-      if(!firstPerson)animatedBeta.disable();
+      if(!firstPerson){leaveGrid();animatedBeta.disable();}
       stopFollowCamera();
       stopFreeCamera();
       camera.mode = mode; lastHeatAt = 0;
@@ -495,7 +694,7 @@
     $('timeline').min = replay.firstClock; $('timeline').max = replay.lastClock;
     const eventTimeline=window.HaloEventTimeline.attach($('eventTimeline'),replay,event=>{
       // Show the lead-in to the action without interrupting the current transport.
-      seek(event.clock - rate * 0.5, Infinity, true);selectPlayer(event.playerId);
+      seek(event.clock - rate * 0.5, {preservePlaying:true});selectPlayer(event.playerId);
     });
     eventTimeline.select(selected);
     // Team colours follow the roster's recorded-team mode; FFA uses the slot palette.
@@ -503,16 +702,29 @@
       deaths:deathRecords,medals:window.HaloMedals?.compile(replay).events||[],mapName:mapLabel,
       color:(team,slot)=>Number.isInteger(team)&&teamColors[team]&&(slot===null||$('colorMode').value==='team')?teamColors[team]:colors[(slot??0)%colors.length],
       teamName:team=>teamNames[team]?teamNames[team]+' team':'Team '+team,
-      onSeek:(c,atOrder=Infinity)=>seek(c,atOrder,true),onSelect:id=>selectPlayer(id),onWatch:()=>{if(!playing)$('play').click();}});
+      onSeek:(c,atOrder=Infinity)=>seek(c,{order:atOrder,preservePlaying:true}),onSelect:id=>selectPlayer(id),onWatch:play});
     const setMatchAnalysisVisible=visible=>{if(visible)pause();matchAnalysis.setVisible(visible);$('viewMatchAnalysis').classList.toggle('active',visible);$('viewMatchAnalysis').setAttribute('aria-pressed',String(visible));if(visible){matchAnalysis.update({clock,order,selected});$('matchAnalysis').focus();}else $('viewMatchAnalysis').focus();};
     $('viewMatchAnalysis').onclick=()=>setMatchAnalysisVisible(!matchAnalysis.visible);
     matchAnalysis.close.onclick=()=>setMatchAnalysisVisible(false);
+    // Stats covers the stage. A toolbar button for anything shown on the stage leaves Stats for that thing: Stats closes
+    // first, and a button that is already on (the grid, Freecam, Drawing, the scoreboard still up underneath) only shows what
+    // it names; it does not also switch it off. Capture: ahead of the buttons' own handlers.
+    const stageTabs=new Set(['view2d','view3d','animatedBeta','thirdPersonCamera','freeCamera','dollyCamera','multiView','theaterModeToggle','cleanFeed','markupToggle','viewScoreboard','viewHeatmap']);
+    document.querySelector('.option-one-toolbar').addEventListener('click',event=>{
+      const tab=event.target.closest?.('button');
+      if(!tab||!stageTabs.has(tab.id)||!matchAnalysis.visible)return;
+      setMatchAnalysisVisible(false);
+      if(tab.getAttribute('aria-pressed')==='true'&&tab.id!=='animatedBeta'){event.preventDefault();event.stopImmediatePropagation();}
+      tab.focus();
+    },true);
+    // The view hotkeys reach switchView without a click.
+    const leaveStats=()=>{if(matchAnalysis.visible)setMatchAnalysisVisible(false);};
     $('showKD').onchange=()=>{$('eventTimeline').hidden=!$('showKD').checked;};
     if(!$('showKD').checked)$('eventTimeline').hidden=true;
     const powerAnalysis=window.HaloAnalysisOverlays.attachPower({
       replay,items:window.HaloInteractionAssets?.items||[],host:$('powerTimeline'),
       filters:{rockets:$('showRockets'),sniper:$('showSniper'),overshield:$('showOvershield'),camo:$('showCamo')},
-      onSeek:at=>seek(at,Infinity,true),invalidate:()=>{dirty=true;}
+      onSeek:at=>seek(at,{preservePlaying:true}),invalidate:()=>{dirty=true;}
     });
     const weaponRespawns=window.HaloAnalysisOverlays.attachPowerRespawns({sites:powerAnalysis.sites,host:$('weaponRespawnRows'),rate});
     $('weaponRespawnPanel').hidden=!weaponRespawns.count;
@@ -520,7 +732,7 @@
       replay,canvas:$('markupCanvas'),host:$('annotationTimeline'),
       controls:{toggle:$('markupToggle'),tools:$('markupTools'),color:$('markupColor'),size:$('markupSize'),duration:$('markupDuration'),
         undo:$('markupUndo'),clear:$('markupClear'),export:$('markupExport'),import:$('markupImport'),file:$('markupImportFile'),status:$('markupStatus'),show:$('showAnnotations')},
-      getClock:()=>clock,pause,seek:at=>seek(at,Infinity,true),invalidate:()=>{dirty=true;}
+      getClock:()=>clock,pause,seek:at=>seek(at,{preservePlaying:true}),invalidate:()=>{dirty=true;}
     });
     $('sliceHeight').min = Math.floor(bounds[2][0]); $('sliceHeight').max = Math.ceil(bounds[2][1]);
     $('sliceHeight').value = (replay.viewBounds[2][0] + replay.viewBounds[2][1]) / 2;
@@ -536,12 +748,12 @@
     }
     function drawLine(points, stroke, width, dashed = false, target = ctx, viewCamera = camera) {
       if (!points.length) return;
-      target.beginPath(); points.forEach((p, i) => { const q = R.project(p, viewCamera, overlay.clientWidth, overlay.clientHeight); if (i) target.lineTo(q.x, q.y); else target.moveTo(q.x, q.y); });
+      target.beginPath(); points.forEach((p, i) => { const q = R.project(p, viewCamera, widthOf(overlay), heightOf(overlay)); if (i) target.lineTo(q.x, q.y); else target.moveTo(q.x, q.y); });
       target.strokeStyle = stroke; target.lineWidth = width; target.setLineDash(dashed ? [4, 4] : []); target.stroke(); target.setLineDash([]);
     }
     const historyCanvas = document.createElement('canvas'), historyCtx = historyCanvas.getContext('2d');
     let historyKey = '';
-    function drawHistory(w, h, dpr, displayBounds, camera, clock, order) {
+    function drawHistory(w, h, dpr, displayBounds, camera, clock, order, target = ctx) {
       const opt = {...options(),order}, key = JSON.stringify([w, h, dpr, camera, selected, playing ? Math.floor(clock / (rate / 10)) : clock, Number.isFinite(order) ? order : null, rate, opt.seconds, opt.maxGap, $('sampleDots').checked, $('bodies').checked, $('colorMode').value, displayBounds]);
       if (key !== historyKey) {
         if (historyCanvas.width !== overlay.width || historyCanvas.height !== overlay.height) { historyCanvas.width = overlay.width; historyCanvas.height = overlay.height; }
@@ -564,9 +776,9 @@
             }
           }
         }
-        historyKey = key;
+        historyKey = key; historyCanvas.chudVersion = (historyCanvas.chudVersion | 0) + 1;
       }
-      ctx.drawImage(historyCanvas, 0, 0, historyCanvas.width, historyCanvas.height, 0, 0, w, h);
+      target.drawImage(historyCanvas, 0, 0, historyCanvas.width, historyCanvas.height, 0, 0, w, h);
     }
     function updateHeatmap(displayBounds) {
       const now = performance.now();
@@ -590,12 +802,79 @@
         if (heatResult.outsideSeconds > 0) $('heatCoverage').textContent += ` ${heatResult.outsideSeconds.toFixed(1)} player-seconds outside map framing excluded.`;
       }
     }
+    // Native 3D view (HaloPrototype.nativeView): the host places its Direct3D child window over the stage.
+    // The host draws only the 3D frame's views (orbit, follow, first person). Views the page draws itself on its own map
+    // renderer (2D tactical, free camera, 3D heatmap: animatedBeta disabled) must not sit under the host window, so the
+    // page reports an empty rect then (App.cs PlaceNativeView hides the window) and the real rect again on return.
+    let nativeStageKey = '', nativeViewCovers = true;
+    function setNativeViewCovers(covers) { if (covers === nativeViewCovers) return; nativeViewCovers = covers; reportNativeViewStage(); }
+    function reportNativeViewStage() {
+      if (window.HaloPrototype?.nativeView !== true || typeof window.MCCDesktop?.native !== 'function') return;
+      // The loading / error panel lives in the stage: the host window must not cover it (an open or recovery failure was hidden under the 3D picture).
+      const covers = nativeViewCovers && $('loading').classList.contains('hidden');
+      const r = covers ? $('stage').getBoundingClientRect() : {left: 0, top: 0, width: 0, height: 0}, key = [r.left, r.top, r.width, r.height].map(v => Math.round(v)).join(',');
+      if (key === nativeStageKey) return; nativeStageKey = key;
+      const rect = {x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height)};
+      window.MCCDesktop.native('renderer-stage', rect).then(() => { window.nativeViewStage = {rect, ok: true}; }, e => { nativeStageKey = ''; window.nativeViewStage = {rect, error: String(e?.message || e)}; });
+      reportNativeViewHoles();
+    }
+    // Page overlays that must show over the native view (toolbar menus dropping over the stage, the markup tools): their
+    // rectangles, relative to the stage in CSS px, become holes in the host window's region (NativeView.SetPageHoles).
+    // Reported whenever a <details> toggles, the page is clicked or keyed, or the stage moves; only changes are sent.
+    const nativeViewOverlaySelectors = ['details.option-one-menu[open] > :not(summary)', '#markupTools:not([hidden])', '#objectiveHud:not([hidden])', '#matchAnalysis:not([hidden])'];
+    let nativeHolesKey = '', nativeHolesQueued = false;
+    function reportNativeViewHoles() {
+      if (window.HaloPrototype?.nativeView !== true || typeof window.MCCDesktop?.native !== 'function') return;
+      const stage = $('stage').getBoundingClientRect(), rects = [];
+      for (const el of document.querySelectorAll(nativeViewOverlaySelectors.join(','))) {
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        const left = Math.max(r.left, stage.left), top = Math.max(r.top, stage.top), right = Math.min(r.right, stage.right), bottom = Math.min(r.bottom, stage.bottom);
+        if (right - left <= 0 || bottom - top <= 0) continue;
+        rects.push({x: Math.floor(left - stage.left), y: Math.floor(top - stage.top), width: Math.ceil(right - left) + 1, height: Math.ceil(bottom - top) + 1});
+      }
+      const key = JSON.stringify(rects);
+      if (key === nativeHolesKey) return; nativeHolesKey = key;
+      window.MCCDesktop.native('renderer-holes', {rects}).then(() => { window.nativeViewHoles = {rects, ok: true}; }, e => { nativeHolesKey = ''; window.nativeViewHoles = {rects, error: String(e?.message || e)}; });
+    }
+    function queueNativeViewHoles() { if (nativeHolesQueued) return; nativeHolesQueued = true; requestAnimationFrame(() => { nativeHolesQueued = false; reportNativeViewHoles(); }); }
+    for (const type of ['toggle', 'click', 'keydown', 'focusin', 'scroll']) document.addEventListener(type, queueNativeViewHoles, true);
+    // The scoreboard and the Stats screen open without a page event (saved preference, host script) and change size as
+    // their rows fill or the scoreboard expands: their box changes re-report the holes.
+    if (typeof ResizeObserver === 'function') { const overlayBoxes = new ResizeObserver(queueNativeViewHoles); for (const id of ['objectiveHud', 'matchAnalysis']) overlayBoxes.observe($(id)); }
+    // Wheel input over the native view: Chromium drops a WM_MOUSEWHEEL whose cursor sits over a foreign window, so the host
+    // sends the wheel through the bridge (NativeView WndProc -> 'native-view-wheel', CSS px relative to the stage) and the
+    // page dispatches it as a wheel event on the element under that point (the orbit overlay in the 3D views).
+    window.addEventListener('mcc-native-event', e => {
+      const d = e.detail; if (d?.event !== 'native-view-wheel') return;
+      const stage = $('stage').getBoundingClientRect(), clientX = stage.left + d.x, clientY = stage.top + d.y;
+      let target = document.elementFromPoint(clientX, clientY);
+      if (!target || target.tagName === 'IFRAME' || !$('stage').contains(target)) target = overlay;
+      target.dispatchEvent(new WheelEvent('wheel', {clientX, clientY, screenX: clientX, screenY: clientY, deltaX: d.deltaX || 0, deltaY: d.deltaY || 0, deltaMode: 0, ctrlKey: !!d.ctrlKey, shiftKey: !!d.shiftKey, bubbles: true, cancelable: true}));
+    });
     function drawXrayOverlay() {
       const frame=$('xrayMode').checked&&playerInfoVisible()?animatedBeta.xrayFrame:null;
-      const visible=!!frame;
-      xrayCanvas.hidden=!visible;
+      const visible=!!frame,pageHidden=visible&&hostCoversStage();
+      xrayCanvas.hidden=!visible||pageHidden;
+      // Native-only 3D view: the host's Direct3D window covers this canvas, so the boxes also go as sprites into a 'screen'
+      // page HUD layer the host draws over its picture (as the orbit markers below), each anchored to its player's world
+      // midpoint so the host keeps it on the player between the frame's paced state posts. An empty layer clears the host's copy.
+      const sink=overlayMarkerSink(),[stageWidth,stageHeight]=sizeOf($('stage'));
+      const recorder=sink?sink.begin('xray-boxes',xrayLayer):null;
+      if(recorder)sink.layer('xray-boxes').screenSize=[stageWidth,stageHeight];
       if(!visible)return;
-      const width=xrayCanvas.clientWidth,height=xrayCanvas.clientHeight,dpr=Math.min(devicePixelRatio||1,2);
+      const dpr=Math.min(devicePixelRatio||1,2);
+      if(recorder)for(const box of frame.boxes){
+        const [left,top,right,bottom]=box.rect,color=box.enemy?'#ff777d':'#6ed9ff';
+        const x=left*stageWidth-2,y=top*stageHeight-2,w=Math.max(4,(right-left)*stageWidth+4),h=Math.max(4,(bottom-top)*stageHeight+4),pad=8;
+        const anchor=box.center&&box.at?[...box.center,box.at[0]*stageWidth,box.at[1]*stageHeight]:null;
+        mirrorOverlayMarker(recorder,'xray:'+box.trackId,[x-pad,y-pad,x+w+pad,y+h+pad],stageWidth,stageHeight,dpr,g=>{
+          g.strokeStyle=color;g.lineWidth=2;g.shadowColor=color;g.shadowBlur=6;g.strokeRect(x,y,w,h);
+        },anchor,`${x},${y},${w},${h},${color}`);
+      }
+      // The host's window covers the page canvas: its boxes are the sprites above, the canvas would be painted unseen.
+      if(pageHidden&&recorder)return;
+      const [width,height]=sizeOf(xrayCanvas);
       if(xrayCanvas.width!==Math.round(width*dpr)||xrayCanvas.height!==Math.round(height*dpr)){
         xrayCanvas.width=Math.round(width*dpr);xrayCanvas.height=Math.round(height*dpr);
       }
@@ -614,15 +893,16 @@
       // A child readiness callback must not erase that visible map's overlay.
       if(!animatedBeta.orbiting||animatedBeta.fallback)return;
       const presented=animatedBeta.orbitOverlay;
-      if(presented)drawOverlay(presented.units,presented.displayBounds,presented);
+      if(presented){overlayPageHidden=hostCoversStage();try{drawOverlay(presented.units,presented.displayBounds,presented);}finally{overlayPageHidden=false;}}
       else clearMapOverlay();
     }
-    let mapOverlayEmpty = false;
+    let mapOverlayEmpty = false, overlayPageHidden = false;
     function clearMapOverlay() {
       if (mapOverlayEmpty) return;
       ctx.setTransform(1,0,0,1,0,0);
       ctx.clearRect(0,0,overlay.width,overlay.height);
       hits=[];
+      beginOverlayMarkers(widthOf(overlay), heightOf(overlay));
       mapOverlayEmpty = true;
     }
     function drawOverlay(units, displayBounds, view = {camera,clock,order,objectiveState,influenceSnapshot:snapshot}) {
@@ -631,9 +911,16 @@
       // samples that produced the visible image, including retained frames.
       const {camera,clock,order,objectiveState}=view;
       const showPlayerLabels=playerInfoVisible()&&$('playerLabels').checked;
-      const w = overlay.clientWidth, h = overlay.clientHeight, dpr = Math.min(devicePixelRatio || 1, 2);
+      const [w, h] = sizeOf(overlay), dpr = Math.min(devicePixelRatio || 1, 2);
       if (overlay.width !== Math.round(w * dpr) || overlay.height !== Math.round(h * dpr)) { overlay.width = Math.round(w * dpr); overlay.height = Math.round(h * dpr); }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h); hits = [];
+      const markerRecorder = beginOverlayMarkers(w, h);
+      // Host-covered orbit view: player and death markers reach the screen only as host sprites; their page canvas copy
+      // (under the host window) is skipped. Click targets (hits) are still collected.
+      const pageMarkers = !(overlayPageHidden && markerRecorder);
+      // Host-covered: the map annotations below paint the (unseen) page canvas through a recording context; overlayUnderlay.end
+      // sends the painted region to the host as one sprite under the markers.
+      const underlay = pageMarkers ? null : overlayUnderlay.begin(ctx), uc = underlay ?? ctx;
       if(presentation.cleanFeed){
         // Tactical dots are the scene's players, not information overlays.
         if(camera.mode==='2d')for(const s of units){
@@ -646,36 +933,44 @@
       }
       if (map.hasGeometry === false) {
         const step = Math.max(1, 5 * 2 ** Math.floor(Math.log2(35 / Math.max(1, camera.scale) / 5))), z = replay.viewBounds[2][0];
-        for (let x = Math.ceil(bounds[0][0] / step) * step; x <= bounds[0][1]; x += step) drawLine([[x, bounds[1][0], z], [x, bounds[1][1], z]], '#253645', .7, false, ctx, camera);
-        for (let y = Math.ceil(bounds[1][0] / step) * step; y <= bounds[1][1]; y += step) drawLine([[bounds[0][0], y, z], [bounds[0][1], y, z]], '#253645', .7, false, ctx, camera);
+        for (let x = Math.ceil(bounds[0][0] / step) * step; x <= bounds[0][1]; x += step) drawLine([[x, bounds[1][0], z], [x, bounds[1][1], z]], '#253645', .7, false, uc, camera);
+        for (let y = Math.ceil(bounds[1][0] / step) * step; y <= bounds[1][1]; y += step) drawLine([[bounds[0][0], y, z], [bounds[0][1], y, z]], '#253645', .7, false, uc, camera);
       }
       if (heatView && camera.mode === '2d') heatmap.draw(ctx, camera, w, h);
-      if (!heatView) drawHistory(w, h, dpr, displayBounds, camera, clock, order);
-      if(playerInfoVisible())spawnInfluence.draw(ctx,camera,displayBounds,w,h,{selected,clock,order,snapshot:view.influenceSnapshot,deaths:deathRecords,maxGap:Number($('maxGap').value),rate});
+      if (!heatView) drawHistory(w, h, dpr, displayBounds, camera, clock, order, uc);
+      if(playerInfoVisible())spawnInfluence.draw(uc,camera,displayBounds,w,h,{selected,clock,order,snapshot:view.influenceSnapshot,deaths:deathRecords,maxGap:Number($('maxGap').value),rate});
       if(playerInfoVisible())hits.push(...spawnInfluence.hits());
-      if(playerInfoVisible())spawnPrediction.draw(ctx,camera,displayBounds,w,h,{selected,clock,order,snapshot:view.influenceSnapshot,deaths:deathRecords,maxGap:Number($('maxGap').value),rate,showSpawnPoints:$('showSpawnPoints').checked},!followCamera&&(!animatedBeta.enabled||animatedBeta.orbiting)?$('respawnEstimates').value:'off');
+      if(playerInfoVisible())spawnPrediction.draw(uc,camera,displayBounds,w,h,{selected,clock,order,snapshot:view.influenceSnapshot,deaths:deathRecords,maxGap:Number($('maxGap').value),rate,showSpawnPoints:$('showSpawnPoints').checked},!followCamera&&(!animatedBeta.enabled||animatedBeta.orbiting)?$('respawnEstimates').value:'off');
       if(playerInfoVisible())hits.push(...spawnPrediction.hits());
-      powerAnalysis.drawMap(ctx,camera,displayBounds,w,h,R.project,clock);
+      powerAnalysis.drawMap(uc,camera,displayBounds,w,h,R.project,clock);
       if ($('showHill').checked) for (const m of objectiveState?.markers || []) {
         if (m.position.some((v, i) => v < displayBounds[i][0] || v > displayBounds[i][1])) continue;
         const q = R.project(m.position, camera, w, h);
         if (camera.perspective && !q.visible || !$('xray').checked && camera.mode === '3d' && !renderer.cameraCanSee(camera, m.position)) continue;
-        ctx.save(); ctx.strokeStyle = ctx.fillStyle = `rgb(${m.color})`; ctx.lineWidth = 2;
         const label = m.label + (m.carrier&&playerInfoVisible() ? ` · ${m.carrier}` : '') + (m.stale || m.status === 'last recorded' ? ' · last recorded' : '');
-        ctx.font = '600 11px Segoe UI, sans-serif'; ctx.textAlign = 'center';
-        const width = ctx.measureText(label).width + 10;
-        ctx.fillStyle = '#0b151ed9'; ctx.fillRect(q.x-width/2,q.y-29,width,17);
-        ctx.fillStyle = `rgb(${m.color})`; ctx.fillText(label,q.x,q.y-17); ctx.restore();
+        ctx.save(); ctx.font = '600 11px Segoe UI, sans-serif'; const width = ctx.measureText(label).width + 10; ctx.restore();
+        const paintObjective = c => {
+          c.save(); c.font = '600 11px Segoe UI, sans-serif'; c.textAlign = 'center';
+          c.fillStyle = '#0b151ed9'; c.fillRect(q.x-width/2,q.y-29,width,17);
+          c.fillStyle = `rgb(${m.color})`; c.fillText(label,q.x,q.y-17); c.restore();
+        };
+        // Host-covered orbit: a world-anchored sprite (stays on the objective while the host turns its camera), as the unit markers.
+        if (pageMarkers) paintObjective(ctx);
+        if (markerRecorder) mirrorOverlayMarker(markerRecorder, 'objective:' + markerRecorder.commands.length, [q.x - width / 2 - 1, q.y - 30, q.x + width / 2 + 1, q.y - 11], w, h, dpr, paintObjective, [...m.position, q.x, q.y], `${q.x},${q.y},${width},${m.color},${label}`);
       }
       if ($('showHill').checked && objectiveState?.hill) {
         const hill = objectiveState.hill, z = Math.min(hill.zRange[1], displayBounds[2][1]);
         if (z >= Math.max(hill.zRange[0], displayBounds[2][0])) {
           const point = [hill.center[0], hill.center[1], z], q = R.project(point, camera, w, h);
           if ((!camera.perspective || q.visible) && (!followCamera || renderer.cameraCanSee(camera, point)) && q.x > 35 && q.x < w - 35 && q.y > 15 && q.y < h - 15) {
-            const label = `HILL ${hill.hill}`;
-            ctx.font = '600 10px Segoe UI, sans-serif'; ctx.textAlign = 'center';
-            ctx.fillStyle = '#0b151ed9'; ctx.fillRect(q.x - 27, q.y - 9, 54, 17);
-            ctx.fillStyle = `rgb(${objectiveState.color})`; ctx.fillText(label, q.x, q.y + 3); ctx.textAlign = 'left';
+            const label = `HILL ${hill.hill}`, tint = `rgb(${objectiveState.color})`;
+            const paintHill = c => {
+              c.save(); c.font = '600 10px Segoe UI, sans-serif'; c.textAlign = 'center';
+              c.fillStyle = '#0b151ed9'; c.fillRect(q.x - 27, q.y - 9, 54, 17);
+              c.fillStyle = tint; c.fillText(label, q.x, q.y + 3); c.restore();
+            };
+            if (pageMarkers) paintHill(ctx);
+            if (markerRecorder) mirrorOverlayMarker(markerRecorder, 'hill:' + markerRecorder.commands.length, [q.x - 28, q.y - 10, q.x + 28, q.y + 9], w, h, dpr, paintHill, [...point, q.x, q.y], `${q.x},${q.y},${tint},${label}`);
           }
         }
       }
@@ -700,51 +995,185 @@
         if (q.x < -30 || q.x > w + 30 || q.y < -30 || q.y > h + 30) continue;
         const t = replay.tracks.find(track => track.playerId === d.playerId && track.slot >= 0) || { slot: -1 };
         const tint = cssColor(t);
-        ctx.strokeStyle = tint; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(q.x - 7, q.y - 7); ctx.lineTo(q.x + 7, q.y + 7); ctx.moveTo(q.x + 7, q.y - 7); ctx.lineTo(q.x - 7, q.y + 7); ctx.stroke();
+        let deathText = null;
         if (showPlayerLabels) {
-          ctx.font = '600 11px Segoe UI, sans-serif'; ctx.fillStyle = tint; ctx.fillText(`${d.name} · ${countdown(d,clock)}`, q.x + 11, q.y - 9);
-          ctx.font = '11px Segoe UI, sans-serif'; ctx.fillText(P.killerLabel(d, clock, order), q.x + 11, q.y + 6);
+          deathText = [`${d.name} · ${countdown(d,clock)}`, P.killerLabel(d, clock, order)];
+          ctx.font = '600 11px Segoe UI, sans-serif'; const w0 = ctx.measureText(deathText[0]).width;
+          ctx.font = '11px Segoe UI, sans-serif'; deathText.width = Math.max(w0, ctx.measureText(deathText[1]).width);
         }
+        const paintDeath = c => {
+          c.strokeStyle = tint; c.lineWidth = 3; c.beginPath(); c.moveTo(q.x - 7, q.y - 7); c.lineTo(q.x + 7, q.y + 7); c.moveTo(q.x + 7, q.y - 7); c.lineTo(q.x - 7, q.y + 7); c.stroke();
+          if (deathText) {
+            c.font = '600 11px Segoe UI, sans-serif'; c.fillStyle = tint; c.fillText(deathText[0], q.x + 11, q.y - 9);
+            c.font = '11px Segoe UI, sans-serif'; c.fillText(deathText[1], q.x + 11, q.y + 6);
+          }
+        };
+        if (pageMarkers) paintDeath(ctx);
+        if (markerRecorder) mirrorOverlayMarker(markerRecorder, 'death:' + markerRecorder.commands.length, [q.x - 10, q.y - (deathText ? 22 : 10), q.x + (deathText ? 14 + deathText.width : 10), q.y + (deathText ? 11 : 10)], w, h, dpr, paintDeath, [...d.position, q.x, q.y], `${q.x},${q.y},${tint},${deathText ? deathText.join('|') : ''}`);
       }
       projected.sort((a, b) => a.q.depth - b.q.depth);
       for (const { s, q, alpha, chosen, isBody } of projected) {
         const uncertain = !['recorded', 'interpolated'].includes(s.status);
         const marker = camera.mode === '2d' || $('xray').checked || s.status === 'stale';
-        if (marker) {
-          ctx.strokeStyle = cssColor(s.track, alpha); ctx.fillStyle = cssColor(s.track, alpha); ctx.lineWidth = chosen ? 2.5 : 1.5;
-          ctx.beginPath(); ctx.arc(q.x, q.y, isBody ? 3 : 5, 0, Math.PI * 2); if (!uncertain) ctx.fill(); ctx.stroke();
-        }
-        if (chosen) { ctx.strokeStyle = `rgba(235,243,218,${alpha})`; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(q.x, q.y, 10, 0, Math.PI * 2); ctx.stroke(); }
+        // One marker's drawing, on the overlay canvas and (native-only view) its host sprite; box = its extent in stage px.
+        const box = [q.x - 12, q.y - 12, q.x + 12, q.y + 12], grow = (x0, y0, x1, y1) => { box[0] = Math.min(box[0], x0); box[1] = Math.min(box[1], y0); box[2] = Math.max(box[2], x1); box[3] = Math.max(box[3], y1); };
+        let arrow = null, label = null, vitals = null;
         if (showPlayerLabels && s.aim && s.status !== 'stale' && marker) {
           const dir = s.aim.direction, tip = s.position.map((v, i) => v + dir[i] * Math.max(.8, 18 / camera.scale));
-          drawLine([s.position, tip], cssColor(s.track, alpha), chosen ? 2 : 1.4, false, ctx, camera);
-          const a = R.project(tip, camera, w, h), ang = Math.atan2(a.y - q.y, a.x - q.x);
-          ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(a.x - Math.cos(ang - .5) * 5, a.y - Math.sin(ang - .5) * 5); ctx.lineTo(a.x - Math.cos(ang + .5) * 5, a.y - Math.sin(ang + .5) * 5); ctx.closePath(); ctx.fillStyle = cssColor(s.track, alpha); ctx.fill();
+          const a = R.project(tip, camera, w, h);
+          arrow = {tip, a, ang: Math.atan2(a.y - q.y, a.x - q.x)}; grow(a.x - 8, a.y - 8, a.x + 8, a.y + 8);
         }
         if (!isBody) {
           hits.push({ x: q.x, y: q.y, id: s.track.playerId });
           ctx.font = `${chosen ? '600 ' : ''}11px Segoe UI, sans-serif`;
-          const label = `${s.track.name}  z ${format(s.position[2], 1)}`;
-          const tw = ctx.measureText(label).width;
+          const text = `${s.track.name}  z ${format(s.position[2], 1)}`;
+          const tw = ctx.measureText(text).width;
           const x = Math.max(4, Math.min(w - tw - 10, q.x + 13)), y = Math.max(16, q.y - 8);
-          if (showPlayerLabels) {
-            ctx.fillStyle = `rgba(9,16,24,${alpha * .86})`; ctx.fillRect(x - 4, y - 12, tw + 8, 17);
-            ctx.fillStyle = cssColor(s.track, Math.max(.35, alpha)); ctx.fillText(label, x, y);
-          }
+          if (showPlayerLabels) { label = {text, tw, x, y}; grow(x - 5, y - 13, x + tw + 5, y + 6); }
           if (playerInfoVisible() && showVitals && (camera.mode === '2d' || $('xray').checked || renderer.cameraCanSee(camera, [s.position[0], s.position[1], s.position[2] + .65]))) {
-            combatOverlay.bars(ctx, combatOverlay.vitality(s.track, clock, order), Math.min(w - 94, x), y + 9, 86, alpha);
+            vitals = {value: combatOverlay.vitality(s.track, clock, order), x: Math.min(w - 94, x), y: y + 9}; grow(vitals.x - 4, vitals.y - 4, vitals.x + 91, vitals.y + 30);
           }
         }
+        const paintUnit = c => {
+          if (marker) {
+            c.strokeStyle = cssColor(s.track, alpha); c.fillStyle = cssColor(s.track, alpha); c.lineWidth = chosen ? 2.5 : 1.5;
+            c.beginPath(); c.arc(q.x, q.y, isBody ? 3 : 5, 0, Math.PI * 2); if (!uncertain) c.fill(); c.stroke();
+          }
+          if (chosen) { c.strokeStyle = `rgba(235,243,218,${alpha})`; c.lineWidth = 1; c.beginPath(); c.arc(q.x, q.y, 10, 0, Math.PI * 2); c.stroke(); }
+          if (arrow) {
+            const {a, ang} = arrow;
+            drawLine([s.position, arrow.tip], cssColor(s.track, alpha), chosen ? 2 : 1.4, false, c, camera);
+            c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(a.x - Math.cos(ang - .5) * 5, a.y - Math.sin(ang - .5) * 5); c.lineTo(a.x - Math.cos(ang + .5) * 5, a.y - Math.sin(ang + .5) * 5); c.closePath(); c.fillStyle = cssColor(s.track, alpha); c.fill();
+          }
+          if (label) {
+            c.font = `${chosen ? '600 ' : ''}11px Segoe UI, sans-serif`;
+            c.fillStyle = `rgba(9,16,24,${alpha * .86})`; c.fillRect(label.x - 4, label.y - 12, label.tw + 8, 17);
+            c.fillStyle = cssColor(s.track, Math.max(.35, alpha)); c.fillText(label.text, label.x, label.y);
+          }
+          if (vitals) combatOverlay.bars(c, vitals.value, vitals.x, vitals.y, 86, alpha);
+        };
+        if (pageMarkers) paintUnit(ctx);
+        if (markerRecorder && (marker || chosen || label || vitals)) mirrorOverlayMarker(markerRecorder, 'unit:' + markerRecorder.commands.length, box, w, h, dpr, paintUnit, [...s.position, q.x, q.y],
+          `${q.x},${q.y},${marker},${uncertain},${chosen},${isBody},${cssColor(s.track, alpha)},${cssColor(s.track, Math.max(.35, alpha))},${alpha}|${arrow ? arrow.a.x + ',' + arrow.a.y : ''}|${label ? label.text + ',' + label.x + ',' + label.y : ''}|${vitals ? vitals.value?.health + ',' + vitals.value?.shield + ',' + vitals.x + ',' + vitals.y : ''}`);
       }
       // Axis orientation is projected from the same basis as the scene.
       const anchor = [w - 55, h - 60], o = R.project(camera.center, camera, w, h);
       for (const [i, name, tint] of [[0, 'X', '#ea9b91'], [1, 'Y', '#badd82'], [2, 'Z', '#8bc5ee']]) {
         if (i === 2 && camera.mode === '2d') continue;
         const p = [...camera.center]; p[i] += 25 / camera.scale; const q = R.project(p, camera, w, h);
-        ctx.strokeStyle = tint; ctx.beginPath(); ctx.moveTo(...anchor); ctx.lineTo(anchor[0] + q.x - o.x, anchor[1] + q.y - o.y); ctx.stroke(); ctx.fillStyle = tint; ctx.font = '10px monospace'; ctx.fillText(name, anchor[0] + q.x - o.x + 3, anchor[1] + q.y - o.y);
+        uc.strokeStyle = tint; uc.beginPath(); uc.moveTo(...anchor); uc.lineTo(anchor[0] + q.x - o.x, anchor[1] + q.y - o.y); uc.stroke(); uc.fillStyle = tint; uc.font = '10px monospace'; uc.fillText(name, anchor[0] + q.x - o.x + 3, anchor[1] + q.y - o.y);
       }
+      if (underlay) overlayUnderlay.end(markerRecorder, overlay, dpr);
       $('visibleCount').textContent = heatView && !$('heatMarkers').checked ? 'Current markers hidden' : `${projected.filter(p => !p.isBody).length} player markers`;
     }
+    // Native-only 3D view (native-page-hud.js): the host's Direct3D window covers this overlay canvas in orbit, so the
+    // player markers (names, facing arrows, death markers, vitals) are also drawn as small sprites, one per marker, into a
+    // 'screen' page HUD layer the host draws over its picture. Same drawing code and pixels as the canvas; the canvas keeps
+    // its own copy for the views the host does not cover (2D, free camera, heatmap: host window hidden, layer unseen).
+    const overlayMarkerLayer = {order: 38, mode: 'screen'}, xrayLayer = {order: 37, mode: 'screen'}, overlayMarkerSprites = new Map(), overlayMarkerStats = window.overlayMarkerStats = {painted: 0, reused: 0};
+    const overlayMarkerSink = () => { const hud = globalThis.HaloNativePageHud; return hud?.active?.() ? hud : null; };
+    // The host's Direct3D window is placed over the stage (native-only view, real rect reported, no loading panel): page
+    // canvases under it are unseen.
+    const hostCoversStage = () => !!overlayMarkerSink() && nativeViewCovers && $('loading').classList.contains('hidden') && window.nativeViewStage?.ok === true && window.nativeViewStage.rect?.width > 0 && window.nativeViewStage.rect.height > 0;
+    function beginOverlayMarkers(w, h) {
+      const sink = overlayMarkerSink(); if (!sink) return null;
+      const r = sink.begin('orbit-markers', overlayMarkerLayer); sink.layer('orbit-markers').screenSize = [w, h]; return r;
+    }
+    // box: [x0, y0, x1, y1] in stage CSS px; paint(c) draws the marker in stage coordinates. Sprites are pooled by key.
+    // anchor: [x, y, z, qx, qy] = the marker's world point and where it projected (stage px): the host moves the sprite with its own
+    // camera each frame (native-view-hud.js anchors), so names stay on their players while the orbit turns between page packets.
+    // sig: a string of everything paint draws (positions, text, colors); a sprite whose sig and placement are unchanged keeps
+    // its pixels and version, so the host transport does not read it back and re-upload it (native-view-hud.js sent versions).
+    function mirrorOverlayMarker(recorder, key, box, w, h, dpr, paint, anchor = null, sig = null) {
+      const x0 = Math.max(0, Math.floor(box[0])), y0 = Math.max(0, Math.floor(box[1])), x1 = Math.min(w, Math.ceil(box[2])), y1 = Math.min(h, Math.ceil(box[3]));
+      if (!(x1 > x0 && y1 > y0)) return;
+      let sprite = overlayMarkerSprites.get(key); if (!sprite) { sprite = document.createElement('canvas'); sprite.getContext('2d', {willReadFrequently: true}); overlayMarkerSprites.set(key, sprite); }
+      const cw = Math.ceil((x1 - x0) * dpr), ch = Math.ceil((y1 - y0) * dpr), full = sig === null ? null : x0 + ',' + y0 + ',' + cw + ',' + ch + ',' + dpr + '|' + sig;
+      if (full === null || sprite.chudSig !== full) {
+        if (sprite.width !== cw || sprite.height !== ch) { sprite.width = cw; sprite.height = ch; }
+        const g = sprite.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cw, ch); g.setTransform(dpr, 0, 0, dpr, -x0 * dpr, -y0 * dpr);
+        g.save(); paint(g); g.restore();
+        sprite.chudVersion = (sprite.chudVersion | 0) + 1; sprite.chudSig = full;
+        overlayMarkerStats.painted++;
+      } else overlayMarkerStats.reused++;
+      const at = recorder.commands.length; recorder.drawImage(sprite, 0, 0, cw, ch, x0, y0, cw / dpr, ch / dpr);
+      if (anchor && anchor.every(Number.isFinite)) for (let i = at; i < recorder.commands.length; i++) recorder.commands[i].anchor = anchor;
+    }
+    // Host-covered orbit view: the map annotations (history trails, spawn influence and prediction, power analysis, objective
+    // and hill labels, the axis gizmo) are the only things left on the page canvas there (markers go as their own sprites). They
+    // draw through begin()'s context, which forwards every call to the canvas and records the call list (method, rounded
+    // arguments, style values, source image versions) and the device-pixel box it paints. end() copies that box of the canvas into
+    // one sprite under the markers ('orbit-markers' layer, unanchored), re-read and re-sent only when the recorded drawing changed;
+    // a box larger than UNDERLAY_BYTES of RGBA is scaled down to fit (the page HUD region is 4 MiB).
+    const overlayUnderlay = (() => {
+      const UNDERLAY_BYTES = 3 << 20, readOnly = new Set(['measureText', 'getTransform', 'getLineDash', 'isPointInPath', 'isPointInStroke', 'getImageData', 'createLinearGradient', 'createRadialGradient', 'createConicGradient', 'createPattern', 'createImageData', 'getContextAttributes']);
+      const moves = new Set(['setTransform', 'transform', 'translate', 'scale', 'rotate', 'resetTransform', 'save', 'restore']);
+      const imageIds = new WeakMap(); let nextId = 1, target = null, proxy = null, calls = [], box = null, matrix = null, lastKey = null, sprite = null;
+      const stats = window.overlayUnderlayStats = {painted: 0, reused: 0, empty: 0, bytes: 0};
+      const token = v => {
+        if (typeof v === 'number') return Math.round(v * 10) / 10;
+        if (v === null || typeof v !== 'object' && typeof v !== 'function') return String(v);
+        if (Array.isArray(v)) return '[' + v.map(token).join(',') + ']';
+        // Images by identity and version (a source without chudVersion is new every call); gradients / patterns are never reused.
+        let id = imageIds.get(v); if (!id) { id = nextId++; imageIds.set(v, id); }
+        return 'o' + id + ':' + (v.chudVersion ?? nextId++);
+      };
+      const point = (x, y, pad) => {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        const m = matrix ??= target.getTransform(), X = m.a * x + m.c * y + m.e, Y = m.b * x + m.d * y + m.f, r = Math.hypot(m.a, m.b) * pad;
+        box ??= [Infinity, Infinity, -Infinity, -Infinity]; box[0] = Math.min(box[0], X - r); box[1] = Math.min(box[1], Y - r); box[2] = Math.max(box[2], X + r); box[3] = Math.max(box[3], Y + r);
+      };
+      function paints(name, a) {
+        const pad = (Number(target.lineWidth) || 1) / 2 + (Number(target.shadowBlur) || 0) + 2;
+        switch (name) {
+          case 'moveTo': case 'lineTo': point(a[0], a[1], pad); break;
+          case 'arc': case 'ellipse': point(a[0] - a[2], a[1] - (a[3] ?? a[2]), pad); point(a[0] + a[2], a[1] + (name === 'ellipse' ? a[3] : a[2]), pad); break;
+          case 'arcTo': case 'quadraticCurveTo': case 'bezierCurveTo': for (let i = 0; i + 1 < a.length; i += 2) point(a[i], a[i + 1], pad + (name === 'arcTo' ? a[4] || 0 : 0)); break;
+          case 'rect': case 'fillRect': case 'strokeRect': case 'roundRect': point(a[0], a[1], pad); point(a[0] + a[2], a[1] + a[3], pad); break;
+          case 'fillText': case 'strokeText': {
+            // Alignment and baseline vary: the box covers the text on either side of x and a line above / below y.
+            const width = target.measureText(String(a[0])).width, size = parseFloat(/(\d+(?:\.\d+)?)px/.exec(target.font)?.[1]) || 12;
+            point(a[1] - width, a[2] - size * 1.5, pad); point(a[1] + width, a[2] + size * .6, pad); break;
+          }
+          case 'drawImage': {
+            const d = a.length >= 9 ? a.slice(5, 9) : a.length >= 5 ? a.slice(1, 5) : [a[1], a[2], a[0]?.width ?? 0, a[0]?.height ?? 0];
+            point(d[0], d[1], 0); point(d[0] + d[2], d[1] + d[3], 0); break;
+          }
+        }
+      }
+      function begin(context) {
+        target = context; calls = []; box = null; matrix = null;
+        proxy ??= new Proxy({}, {
+          get(_, p) {
+            const v = target[p]; if (typeof v !== 'function') return v;
+            return (...a) => {
+              if (!readOnly.has(p)) { calls.push(p + '(' + a.map(token).join(',') + ')'); paints(p, a); }
+              const r = v.apply(target, a); if (moves.has(p)) matrix = null; return r;
+            };
+          },
+          set(_, p, v) { target[p] = v; calls.push(p + '=' + token(v)); return true; }
+        });
+        return proxy;
+      }
+      // recorder: the 'orbit-markers' page HUD recorder; canvas: the page overlay canvas (device px); dpr: its scale.
+      function end(recorder, canvas, dpr) {
+        const b = box; box = null; target = null;
+        const x0 = b ? Math.max(0, Math.floor(b[0])) : 0, y0 = b ? Math.max(0, Math.floor(b[1])) : 0, x1 = b ? Math.min(canvas.width, Math.ceil(b[2])) : 0, y1 = b ? Math.min(canvas.height, Math.ceil(b[3])) : 0;
+        if (!(x1 > x0 && y1 > y0)) { stats.empty++; lastKey = null; return; }
+        const bw = x1 - x0, bh = y1 - y0, s = Math.min(1, Math.sqrt(UNDERLAY_BYTES / (bw * bh * 4))), sw = Math.max(1, Math.round(bw * s)), sh = Math.max(1, Math.round(bh * s));
+        const key = x0 + ',' + y0 + ',' + bw + ',' + bh + ',' + sw + ',' + sh + '|' + calls.join(';');
+        if (key !== lastKey || !sprite) {
+          sprite ??= document.createElement('canvas');
+          if (sprite.width !== sw || sprite.height !== sh) { sprite.width = sw; sprite.height = sh; }
+          const g = sprite.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, sw, sh); g.drawImage(canvas, x0, y0, bw, bh, 0, 0, sw, sh);
+          sprite.chudVersion = (sprite.chudVersion | 0) + 1; lastKey = key; stats.painted++; stats.bytes = sw * sh * 4;
+        } else stats.reused++;
+        // Under the markers: the new command moves to the front of the layer.
+        const at = recorder.commands.length; recorder.drawImage(sprite, 0, 0, sw, sh, x0 / dpr, y0 / dpr, bw / dpr, bh / dpr);
+        recorder.commands.unshift(...recorder.commands.splice(at));
+      }
+      return {begin, end};
+    })();
     function updatePanels() {
       weaponRespawns.update(clock,order);
       if(matchAnalysis.visible)matchAnalysis.update({clock,order,selected});
@@ -810,7 +1239,7 @@
         const e = replay.events[i]; if (clock - e.clock > rate * 6) break;
         if (!$('allEvents').checked && !e.participants.some(ref => ref.slot === p?.slot)) continue;
         const item = textElement('div', '', 'event'), button = textElement('button', timeText(e.clock));
-        button.onclick = () => seek(e.clock, e.order); button.title = `Seek to update ${e.update}, queue order ${e.order}`;
+        button.onclick = () => seek(e.clock, {order:e.order}); button.title = `Seek to update ${e.update}, queue order ${e.order}`;
         const vehicleHit=replay.vehicles?.weaponHits?.find(h=>h.key[0]===e.clock&&h.key[1]===e.order);
         item.append(button, document.createTextNode(vehicleHit?'Vehicle weapon hit / '+vehicleHit.weaponPath.split('\\').at(-1):e.name.replaceAll('_', ' ')));
         item.append(textElement('small', e.participants.filter(ref => ref.datum).map(ref => `ref ${ref.index}: ${ref.name || ref.datum}`).join(' · ') || 'No unit references'));
@@ -843,10 +1272,11 @@
       const feed = P.killFeed(deathRecords, clock, { order, rate });
       const recent=deathRecords.filter(d=>P.beforeOrAt(d.start,clock,order)&&clock-d.start[0]<8*rate).slice(-4);
       feed.forEach((item,i)=>{item.text=window.HaloNativeKillFeed.message(recent[i],clock,order,(animatedBeta.enabled||followCamera)?selected:null);});
+      syncReconstructedMedals();
       const medals=window.HaloMedals.sample(medalHud.timeline,selected,clock,order);
       // Medal text is a feed message with the native message lifetime, not the medal sprite's.
       const medalMessages=medalHud.timeline.events.filter(m=>m.text&&m.playerId===selected&&P.beforeOrAt(m.key,clock,order)&&clock-m.key[0]<8*rate).map(m=>({key:m.key,text:m.text,opacity:1}));
-      const pickupMessages=window.HaloNativeKillFeed.equipmentPickups(replay,selected,clock,order,rate);
+      const pickupMessages=window.HaloNativeKillFeed.equipmentPickups(replay,selected,clock,order,rate).concat(window.HaloNativeKillFeed.weaponPickups(replay,selected,clock,order,rate));
       const notices=window.HaloNotifications.sample(notificationTimeline,(animatedBeta.enabled||followCamera)?selected:null,clock,order,rate);
       // A resolved native kill notice takes precedence over the reconstructed
       // death notice for the same victim/tick. Other deaths remain diagnostic.
@@ -859,12 +1289,21 @@
       const hudResets=feedViewer!=null?window.HaloMedals?.hudUnitChanges?.(replay,feedViewer)??[]:[];
       const messages=window.HaloNativeKillFeed.slots(deathMessages.concat(medalMessages,pickupMessages,notices),clock,order,rate,undefined,hudResets);
       const focusedDeath=(followCamera||animatedBeta.enabled)?activeDeath(selected):null;
-      const respawnHud=focusedDeath?window.HaloNativeKillFeed.respawn(focusedDeath,clock,order,replay):null;
-      updateKillFeed(messages,respawnHud);
+      // The state message: the respawn countdown while dead, "Welcome!" for the first 3 s of the round while alive.
+      const respawnHud=focusedDeath?window.HaloNativeKillFeed.respawn(focusedDeath,clock,order,replay):stateRecentlyStarted(followCamera||animatedBeta.enabled,clock,order);
+      // While the respawn-time scoreboard is up the engine draws no CHUD messages: no countdown, no feed rows (engine
+      // recording, Assembly asq_descent ticks 2130-2215: board only; 2115 still shows "Respawn in 1" and the feed).
+      // The board opens on the first tick with respawn seconds <= 1 (native-scoreboard.js respawnState, same inputs) and its
+      // widgets fade in over ui fade_in_250 (alpha 0 until 125 ms, 1 at 250 ms); the messages fade out against it.
+      let boardAlpha=0;
+      if(focusedDeath&&animatedBeta.enabled&&!followCamera&&respawnHud?.timerZero!=null&&Math.floor(clock)>3*rate){const ms=(clock-(respawnHud.timerZero-2*rate+1))*1000/rate;boardAlpha=ms>=250?1:ms>125?(ms-125)/125:0;}
+      const messageAlpha=1-boardAlpha;
+      updateKillFeed(boardAlpha>=1?[]:boardAlpha>0?messages.map(m=>({...m,opacity:(m.opacity??1)*messageAlpha})):messages,boardAlpha>=1?null:boardAlpha>0&&respawnHud?{...respawnHud,opacity:messageAlpha}:respawnHud);
       const introSelection=window.HaloMatchUi.select(replay,matchTimeline,selectedPlayer(),clock,order,rate);
       window.HaloMatchUiDebug.selection=introSelection;
       matchIntro.update(introSelection,$('stage'));
       updateMedalHud(medals);
+      updateTileHuds(recent,()=>P.killFeed(deathRecords, clock, { order, rate }));
       if (followCamera && followAnchor?.position) {
         const aimAngles = followAimAngles(followAnchor);
         const nowSeconds = now / 1000, dt = lastCameraTick ? Math.min(.1, Math.max(0, nowSeconds - lastCameraTick)) : .1;
@@ -900,58 +1339,89 @@
       if (heatView) updateHeatmap(displayBounds);
       // Follow uses full level geometry with normal frustum/depth occlusion.
       // Tactical height slices and the replay crop apply only to overview views.
-      const theaterProjectiles = window.HaloProjectiles.sample(replay, clock, order, $('interpolate').checked, rate);
-      const projectiles = showProjectiles ? theaterProjectiles : [];
-      const tracers = showTracers&&!presentation.cleanFeed ? window.HaloTracers.sample(replay, clock, order, renderer, rate) : [];
-      const blasts = showBlasts&&!presentation.cleanFeed ? combatOverlay.blasts(replay, clock, order, rate) : [];
+      // World overlays for the 3D frame (replay-overlay-sampling.js, shared with the isolated frame).
+      const worldOverlays=window.HaloReplayOverlaySampling.sample({replay,clock,order,rate,interpolate:$('interpolate').checked,samplingOptions:options(),
+        showSpawnPoints:$('showSpawnPoints').checked,showProjectiles,showTracers,showBlasts,showRanges,showVitals,showHill:$('showHill').checked,cleanFeed:presentation.cleanFeed,playerInfo:playerInfoVisible(),
+        objectiveState,environmentState:renderer.environmentState,vehicles:window.HaloVisibleVehicleFrame,obstruction:renderer,controlled:snapshot?.controlled??null});
+      const {projectiles,tracers,blasts}=worldOverlays;
       const detailedOrbit=camera.mode==='3d'&&!followCamera&&!freeCamera&&(!heatView||presentation.cleanFeed)&&(!animatedBeta.enabled||animatedBeta.orbiting);
-      if(detailedOrbit)animatedBeta.enableOrbit(()=>({...camera}));else if(animatedBeta.orbiting)animatedBeta.disable();
+      if(detailedOrbit)animatedBeta.enableOrbit(()=>({...camera,cameraSeq:orbitStreamSeq}));else if(animatedBeta.orbiting)animatedBeta.disable();
       $('stage').classList.toggle('detailed-orbit',detailedOrbit);
       animatedBeta.update(clock,order,s,options(), {
         dollyPath: dolly?.visible === true&&!presentation.cleanFeed,
         orbitOverlay:detailedOrbit?{units:drawUnits,displayBounds,objectiveState,influenceSnapshot:{controlled:snapshot.controlled}}:null,
-        environment: renderer.environmentState, vehicles: window.HaloVisibleVehicleFrame,
-        projectiles, theaterProjectiles, detonations: replay.detonations||[], tracers, blasts, rings: combatOverlay.rings(blasts),
-        objective: $('showHill').checked&&!presentation.cleanFeed ? window.HaloObjectives.mesh(objectiveState, replay.viewBounds) : null,
-        vitals: showVitals&&playerInfoVisible() ? snapshot.controlled.map(unit => ({trackId:unit.track.id,position:unit.position,value:combatOverlay.vitality(unit.track,clock,order)})) : [],
-        showVitals:showVitals&&playerInfoVisible(), showProjectiles, showTracers:showTracers&&!presentation.cleanFeed, showBlasts:showBlasts&&!presentation.cleanFeed, showSpawnPoints: $('showSpawnPoints').checked&&!presentation.cleanFeed
+        ...worldOverlays
       });
        // The child retains its completed image through asynchronous seek work.
        // Only explicit orbit/follow views expose the parent map as a fallback.
        const showingFallback=!animatedBeta.enabled||animatedBeta.fallback&&(animatedBeta.orbiting||animatedBeta.following);
+       setNativeViewCovers(animatedBeta.enabled);
        // A temporary child hold must not upload a second map in the parent GL
        // context. A selected parent view or unavailable child still needs it;
        // an attested source failure can leave the child's loading flag set.
        if(showingFallback&&(!animatedBeta.enabled||!animatedBeta.loading||window.HaloAnimatedPresentation?.visualsError))renderer.ensureLocalScene?.().catch(()=>{});
-       const authoredFallbackPending=animatedBeta.enabled&&showingFallback&&!!renderer.localSceneSource&&!renderer.localScene;
-       $('stage').classList.toggle('authored-fallback-pending',authoredFallbackPending);
+       // Until the detailed 3D view first appears, the grid map (renderer.js map mesh) stays drawn and usable: orbit, zoom,
+       // select and play on it while the detailed view loads. A badge says the detailed view is on its way; no full-stage cover
+       // (11-24: the cover turned the grid black for the whole detailed load).
+       if(animatedBeta.enabled&&window.HaloAnimatedPresentation?.visible)detailedViewShown=true;
+       // One loading label: while the badge shows, the bottom status note is hidden (analysis-overlays.css). A failure
+       // drops the badge so the note can say what went wrong.
+       const detailedLoadPending=animatedBeta.enabled&&showingFallback&&!detailedViewShown&&!animatedBeta.error&&!window.HaloAnimatedPresentation?.visualsError;
+       $('stage').classList.toggle('detailed-view-loading',detailedLoadPending);
        $('stage').classList.toggle('animated-fallback',animatedBeta.fallback&&(animatedBeta.orbiting||animatedBeta.following));
       const navpointPresentation=window.HaloAnimatedPresentation;
+      // The isolated frame's presented clock trails the transport by a tick; its labels follow the presented frame.
+      const navpointsPresented=navpointPresentation?.visible&&(isolatedFrame||navpointPresentation.presentedClock===clock);
+      const navpointFrame=navpointsPresented?animatedBeta.navpointFrame:null;
       updatePlayerNavpoints(animatedBeta.following?'follow':animatedBeta.enabled&&!animatedBeta.orbiting?'first':'map',
-        navpointPresentation?.visible&&navpointPresentation.presentedClock===clock?animatedBeta.navpointViewKey:null,
-        navpointPresentation?.visible&&navpointPresentation.presentedClock===clock?animatedBeta.navpointFrame:null);
+        navpointsPresented?animatedBeta.navpointViewKey:null,navpointFrame,
+        isolatedFrame&&navpointFrame?navpointFrame.clock:clock,isolatedFrame&&navpointFrame?navpointFrame.order:order);
+      updateTileNavpoints(navpointsPresented?animatedBeta.tileNavpointFrames:null);
       $('combatOverlayStatus').hidden = !showBlasts && !showVitals;
       setText($('combatOverlayStatus'), [showBlasts ? `${blasts.length} frag/plasma blast ranges · walls can block damage` : '', showVitals ? 'H: health · S: shields · ≈ recorded % · — unknown' : ''].filter(Boolean).join(' | '));
       $('tracerCount').hidden = !showTracers;
       setText($('tracerCount'), `${tracers.length} approximate shot tracers`);
       $('projectileCount').hidden = !showProjectiles;
       setText($('projectileCount'), `● ${projectiles.length} projectiles`);
-       if(showingFallback&&!authoredFallbackPending)renderer.draw(camera, displayBounds, drawUnits, { deadTracks: ['googlyEyes','ghost','spider'].some(id=>$(id).checked) ? replay.players.map(p=>window.HaloPlayback.animatedFocus(replay,p.identifier,clock,{order})).filter(a=>a?.mode==='death').map(a=>a.bodyTrack.id) : [], beanFun: Object.fromEntries(["googlyEyes","witchHat","squigglyArms","ghost","spider"].map(id=>[id,$(id).checked])), effectTime: clock/rate, environment: window.HaloEnvironment?.sample(replay.environment,clock,order,replay.mapVariant,$('showSpawnPoints').checked&&!presentation.cleanFeed), groundWeapons: window.HaloGroundWeapons?.sample(replay.groundWeapons,clock,order)||[], projectiles: projectiles.concat(tracers, camera.mode === '3d' ? combatOverlay.rings(blasts) : []), clipGeometry: !followCamera, xray: $('xray').checked&&!presentation.cleanFeed, heightRange: replay.viewBounds[2], color, objective: $('showHill').checked&&!presentation.cleanFeed ? objectiveState : null, heatVolume: heatView&&!presentation.cleanFeed && camera.mode === '3d' ? heatmap.volume : null });
-       if(showingFallback&&!authoredFallbackPending)drawOverlay(drawUnits, displayBounds);else if(animatedBeta.orbiting&&!showingFallback)drawOrbitOverlay();else clearMapOverlay();
+       if(showingFallback)renderer.draw(camera, displayBounds, drawUnits, { deadTracks: ['googlyEyes','ghost','spider'].some(id=>$(id).checked) ? replay.players.map(p=>window.HaloPlayback.animatedFocus(replay,p.identifier,clock,{order})).filter(a=>a?.mode==='death').map(a=>a.bodyTrack.id) : [], beanFun: Object.fromEntries(["googlyEyes","witchHat","squigglyArms","ghost","spider"].map(id=>[id,$(id).checked])), effectTime: clock/rate, environment: window.HaloEnvironment?.sample(replay.environment,clock,order,replay.mapVariant,$('showSpawnPoints').checked&&!presentation.cleanFeed), groundWeapons: window.HaloGroundWeapons?.sample(replay.groundWeapons,clock,order)||[], projectiles: projectiles.concat(tracers, camera.mode === '3d' ? combatOverlay.rings(blasts) : []), clipGeometry: !followCamera, xray: $('xray').checked&&!presentation.cleanFeed, heightRange: replay.viewBounds[2], color, objective: $('showHill').checked&&!presentation.cleanFeed ? objectiveState : null, heatVolume: heatView&&!presentation.cleanFeed && camera.mode === '3d' ? heatmap.volume : null });
+       parentPresentationVisible=showingFallback;
+       if(parentPresentationVisible)parentPresentedClock=clock;
+       if(showingFallback)drawOverlay(drawUnits, displayBounds);else if(animatedBeta.orbiting&&!showingFallback)drawOrbitOverlay();else clearMapOverlay();
       drawXrayOverlay();
-      if (camera.mode === '2d' && showProjectiles) window.HaloProjectiles.draw2d(ctx, projectiles, camera, overlay.clientWidth, overlay.clientHeight, displayBounds);
-      if (camera.mode === '2d' && showBlasts) combatOverlay.draw2d(ctx, blasts, camera, overlay.clientWidth, overlay.clientHeight, displayBounds);
-      if (camera.mode === '2d' && showTracers) window.HaloTracers.draw2d(ctx, tracers, camera, overlay.clientWidth, overlay.clientHeight, displayBounds);
+      if (camera.mode === '2d' && showProjectiles) window.HaloProjectiles.draw2d(ctx, projectiles, camera, widthOf(overlay), heightOf(overlay), displayBounds);
+      if (camera.mode === '2d' && showBlasts) combatOverlay.draw2d(ctx, blasts, camera, widthOf(overlay), heightOf(overlay), displayBounds);
+      if (camera.mode === '2d' && showTracers) window.HaloTracers.draw2d(ctx, tracers, camera, widthOf(overlay), heightOf(overlay), displayBounds);
       $('timeline').value = clock; setText($('time'), timeText(clock));
       screenAnnotations.draw(clock);
+      window.HaloNativePageHud?.present(...sizeOf($('stage')));
       dolly?.refresh();
        if (now - lastPanelTime > 100 || !playing) { if (!hasFrameSnapshot) sampleParentSnapshot(true); updatePanels(); lastPanelTime = now; }
     }
-    function transportBlocked(){return animatedBeta.enabled?animatedBeta.transportBlocked:renderer.localSceneLoading===true;}
+    // The first detailed load does not hold the film: the grid map is the picture until the detailed view first appears, and the
+    // detailed view joins at the clock it is handed then. Later holds (seeks, POV changes) keep the detailed view in step as before.
+    function transportBlocked(){
+      if(animatedBeta.enabled&&!detailedViewShown&&animatedBeta.fallback&&(animatedBeta.orbiting||animatedBeta.following))return false;
+      return animatedBeta.enabled?animatedBeta.transportBlocked:renderer.localSceneLoading===true;
+    }
+    readPlaybackStatus=()=>{
+      const detail=window.HaloFrameHandoff?.status,enabled=animatedBeta.enabled;
+      const source=renderer.localSceneSource,recovery=window.HaloGraphicsRecovery;
+      const detailedVisible=enabled&&detail?.visible;
+      const parentVisible=parentPresentationVisible&&(!enabled||animatedBeta.fallback&&(animatedBeta.orbiting||animatedBeta.following));
+      return {playing,blocked:transportBlocked(),blockReason:enabled?detail?.blockReason:renderer.localSceneLoading?'parent-scene':null,
+        hidden:document.hidden,speed:Math.max(0,Number($('speed').value)||0),atEnd:clock>=replay.lastClock,
+        clock,order,clockSource:transport.last?.source,filmSha256:replay.film.sha256,mapSha256:replay.map.sha256,
+        seekEpoch:window.HaloFramePipeline?.epoch,sourceRevision:source?.revision,sourceUrl:source?.url,
+        graphicsPending:recovery?.pending,graphicsPaused,recovery:recovery?.status,
+        viewReason:enabled?detail?.viewReason:renderer.localSceneLoading?'parent-scene':null,viewError:enabled?detail?.error:source?.error,
+        presentation:{visible:!!detailedVisible||!!parentVisible,mode:detailedVisible?'detailed':enabled?'fallback':'map',
+          retained:!!detailedVisible&&detail.retained,clock:detailedVisible?detail.presentedClock:parentPresentedClock,frameId:detailedVisible?detail.frameId:null},
+        preparation:enabled?detail?.preparation:renderer.localSceneLoading?{state:'preparing',reason:'parent-scene',nonBlocking:false}:null};
+    };
     function advanceTransport(){
       const speed=Math.max(0,Number($('speed').value)||0);
       const value=transport.sample({clock,now:performance.now(),playing:playing&&!document.hidden&&!graphicsPaused,blocked:transportBlocked(),speed,rate,epoch:window.HaloFramePipeline?.epoch??0,audioContext:weaponAudio.enabled?weaponAudio.context:null});
-      if(playing&&value!==clock){clock=Math.max(replay.firstClock,Math.min(replay.lastClock,value));order=Infinity;dirty=true;if(clock>=replay.lastClock)pause();}
+      playbackController.advance(value);
       dolly?.sync();
       window.HaloTransport={...transport.last,clock,blocked:transportBlocked()};
       if(window.HaloFrameTrace?.enabled)window.HaloFrameTrace.record('transport',{clock,playing,blocked:window.HaloTransport.blocked,speed,dirty});
@@ -968,7 +1438,7 @@
         state=listenPlayer?replay.tracks.filter(t=>t.slot>=0&&t.playerId===selected).map(t=>P.sampleTrack(t,clock,{rate,...options(),order})).find(Boolean):null;
       let listener=animatedBeta.audioListener;
       if(listenPlayer&&state?.position)listener={position:state.position.map((v,i)=>v+(i===2?.62:0)),forward:playerTimeline(replay.playerInputFrames,state.track).frame(clock,order).direction||state.aim?.direction||[0,1,0],up:[0,0,1]};
-      else if(!listener){const m=R.basis(camera),distance=camera.perspective?(camera.safeDistance??camera.distance):Math.max(4,overlay.clientHeight/(camera.scale||10)/2);listener={position:camera.center.map((v,i)=>v+[m[2],m[5],m[8]][i]*distance),forward:[-m[2],-m[5],-m[8]],up:[m[1],m[4],m[7]]};}
+      else if(!listener){const m=R.basis(camera),distance=camera.perspective?(camera.safeDistance??camera.distance):Math.max(4,heightOf(overlay)/(camera.scale||10)/2);listener={position:camera.center.map((v,i)=>v+[m[2],m[5],m[8]][i]*distance),forward:[-m[2],-m[5],-m[8]],up:[m[1],m[4],m[7]]};}
       weaponAudio.update({clock,order,playing:playing&&!document.hidden,holding:transportBlocked(),speed:Number($('speed').value),rate,focusTrack:state?.track.id,focusPlayerId:listenPlayer?selected:null,listener,personal:listenPlayer});
       if(audioSettings.open&&weaponAudio.enabled)audioEvidence.textContent=`${weaponAudio.sources.size} active sounds · ${weaponAudio.cues.length.toLocaleString()} timed cues · ${Math.round((weaponAudio.stats.decodedBytes||0)/1048576)} MB prepared`;
     }
@@ -981,7 +1451,7 @@
     function frame(now) {
       lastAnimationFrameAt=performance.now();
       if(window.HaloFrameTrace?.enabled)window.HaloFrameTrace.record('parent-raf',{clock,playing,dirty});
-      if (graphicsPaused || window.HaloGraphicsRecovery?.pending) { lastTime=now; requestAnimationFrame(frame); return; }
+      if (graphicsPaused || window.HaloGraphicsRecovery?.pending) { publishPlaybackStatus();lastTime=now; requestAnimationFrame(frame); return; }
       try {
         // rAF timestamps are sampled before callbacks. A seek/play event may set
         // lastTime later in the same browser frame; that must never rewind time.
@@ -990,6 +1460,8 @@
         if(now < lastTime)playbackDiagnostics.negativeDeltas++;
         if(playing && transportBlocked())playbackDiagnostics.loadingHoldMs+=elapsed;
         advanceTransport();
+        // Multi-view auto director: switch to this tick's shot before the draw (multi-view.js direct).
+        window.HaloMultiView?.direct?.(clock);
         // Schedule audio before the expensive synchronous draw. The 25 ms
         // pump also services asynchronous render waits between display frames.
         syncAudio();
@@ -1008,26 +1480,19 @@
         Object.assign(playbackDiagnostics,{clock,playing,loading:sceneLoading(),order:Number.isFinite(order)?order:null});
         if (followCamera && cameraSmoothing) dirty = true;
       } catch (e) { pause(); dirty = false; playbackDiagnostics.lastError=e.stack||e.message;fail(e.message); }
-      finally { requestAnimationFrame(frame); }
-    }
-    function togglePlay() {
-      if (playing) pause();
-      else { transport.reset(); if (clock >= replay.lastClock) clock = startClock(); playing = true; order = Infinity; lastTime = performance.now(); $('play').textContent = 'Pause'; dolly?.onPlay(); }
-      dirty = true;
-    }
-    function step(delta) {
-      const i = P.lastIndex(recordKeys, clock, order), index = Math.max(0, Math.min(replay.records.length - 1, i + delta));
-      const r = replay.records[index]; seek(r[0], r[2]);
+      finally { publishPlaybackStatus();requestAnimationFrame(frame); }
     }
     $('view2d').onclick = () => switchView('2d'); $('view3d').onclick = () => switchView('3d');
     $('viewHeatmap').onclick = () => { heatView = !heatView; if(heatView&&animatedBeta.enabled)switchView('3d'); lastHeatAt = 0; updateViewControls(); dirty = true; };
-    $('play').onclick = togglePlay; $('start').onclick = () => seek(startClock()); $('previous').onclick = () => step(-1); $('next').onclick = () => step(1);
-    $('timeline').oninput = e => seek(Number(e.target.value),Infinity,true);
+    $('play').onclick = togglePlay; $('start').onclick = start; $('previous').onclick = previous; $('next').onclick = next;
+    $('timeline').oninput = e => seek(Number(e.target.value),{preservePlaying:true});
     function toggleFollowCamera(thirdPerson = false) {
+      leaveGrid();
       stopFreeCamera();
       if (followCamera && !!camera.thirdPerson !== thirdPerson) stopFollowCamera();
       else if (followCamera) { stopFollowCamera(); dirty = true; return; }
       if (camera.mode !== '3d') switchView('3d');
+      leaveHeatmap();
       {
         animatedBeta.disable();
         followCamera = true;
@@ -1052,6 +1517,7 @@
     $('thirdPersonCamera').onclick = () => toggleFollowCamera(true);
     function toggleFreeCamera() {
       if (freeCamera) { stopFreeCamera(); dirty = true; return; }
+      leaveGrid();
       // Keep the current viewpoint when leaving orbit or a player camera.
       const m=R.basis(camera);
       const distance=camera.perspective?(camera.safeDistance??camera.distance):Math.max(4,overlay.clientHeight/(camera.scale||10)/2);
@@ -1066,6 +1532,7 @@
       }
       stopFollowCamera();
       if(camera.mode!=='3d')switchView('3d');
+      leaveHeatmap();
       animatedBeta.disable();
       freeCamera=true;
       const freeBasis=R.basis(camera);
@@ -1082,7 +1549,7 @@
     }
     $('freeCamera').onclick=toggleFreeCamera;
     dolly = window.HaloDollyCamera.attach({replay,camera,stage:$('stage'),inspector:document.querySelector('.inspector'),button:$('dollyCamera'),
-      getClock:()=>clock,isPlaying:()=>playing,seek,pause,play:()=>{if(!playing)togglePlay();},
+      getClock:()=>clock,isPlaying:()=>playing,seek,pause,play,
       ensureFree:()=>{if(!freeCamera)toggleFreeCamera();},invalidate:()=>{dirty=true;},
       presentedView:()=>animatedBeta.dollyView,isDetailed:()=>animatedBeta.enabled&&!animatedBeta.fallback});
     window.HaloDollyDebug=dolly;
@@ -1122,6 +1589,23 @@
     const cancelMapDrag=e=>{drag=null;if(overlay.hasPointerCapture(e.pointerId))overlay.releasePointerCapture(e.pointerId);};
     const nativeFollowInput=e=>{if(!mapInputReady()||!followCamera)return;const input=e.detail;if(input.deltaY!==undefined)zoomFollowCamera(input.deltaY);else {camera.followYawOffset=(camera.followYawOffset||0)-input.dx*.007;camera.followPitchOffset=(camera.followPitchOffset||0)+input.dy*.007;}fitted=false;dirty=true;};
     window.addEventListener('halo-follow-camera-input',nativeFollowInput);window.addEventListener('pagehide',()=>window.removeEventListener('halo-follow-camera-input',nativeFollowInput),{once:true});
+    // Orbit input goes straight to the native view. The host draws its retained picture every vsync, but its camera used to
+    // arrive only with a frame presentation (page draw -> packet -> 3D frame draw with every body posed -> capture -> bridge),
+    // so a drag turned at the presentation rate. The page now sends the orbit camera itself ('renderer-camera', matrices from
+    // HaloRenderer.orbitMatrices = the frame's applyOrbitCamera) with a sequence number; every packet carries the sequence its
+    // camera was read at (enableOrbit provider), and the host keeps the streamed camera over a presentation of an older one.
+    // One message in flight, the newest waiting. HaloPrototype.orbitCameraStream=false turns it off.
+    let orbitStreamBusy=false,orbitStreamNext=null;
+    function streamOrbitCamera(){
+      if(window.HaloPrototype?.nativeView!==true||window.HaloPrototype?.orbitCameraStream===false||typeof window.MCCDesktop?.native!=='function')return;
+      if(!animatedBeta.orbiting||camera.mode!=='3d'||followCamera||freeCamera)return;
+      const [width,height]=sizeOf($('stage'));if(!(width>0&&height>0))return;
+      const message={...R.orbitMatrices(camera,width,height),seq:++orbitStreamSeq};
+      if(orbitStreamBusy){orbitStreamNext=message;return;}
+      const send=m=>{orbitStreamBusy=true;window.MCCDesktop.native('renderer-camera',m).then(r=>{window.nativeOrbitStream=r;},e=>{window.nativeOrbitStream={error:String(e?.message||e)};})
+        .finally(()=>{orbitStreamBusy=false;const next=orbitStreamNext;orbitStreamNext=null;if(next)send(next);});};
+      send(message);
+    }
     overlay.onwheel = e => {
       e.preventDefault();
       markPlaybackInteraction();
@@ -1133,7 +1617,7 @@
         camera.center=camera.center.map((value,i)=>value-[m[2],m[5],m[8]][i]*step);
       }
       else camera.scale = Math.max(1, Math.min(250, camera.scale * Math.exp(-e.deltaY * .001)));
-      fitted = false; dirty = true;
+      fitted = false; dirty = true; streamOrbitCamera();
     };
     overlay.onpointerdown = e => { markPlaybackInteraction();if (e.button !== 0||!mapInputReady())return; if(freeCamera)dolly?.manual(); drag = { x: e.clientX, y: e.clientY, center: [...camera.center], azimuth: camera.azimuth, elevation: camera.elevation, shift: e.shiftKey, moved: false }; overlay.setPointerCapture(e.pointerId); };
     overlay.onpointermove = e => {
@@ -1160,7 +1644,7 @@
         $('follow').checked = false;
         if (followCamera) stopFollowCamera();
       }
-      fitted = false; dirty = true;
+      fitted = false; dirty = true; streamOrbitCamera();
     };
     overlay.onpointerup = e => {
       if(!mapInputReady()){cancelMapDrag(e);return;}
@@ -1179,22 +1663,23 @@
       if (followCamera) stopFollowCamera();
       $('follow').checked = false;
       camera.center = camera.center.map((value, axis) => value + delta[axis]);
-      fitted = false; dirty = true;
+      fitted = false; dirty = true; streamOrbitCamera();
     }});
     $('deselectPlayer').onclick=deselectPlayer;
-    presentation.configure({deselect:deselectPlayer,play:togglePlay,previous:()=>step(-1),next:()=>step(1),tactical:()=>switchView('2d'),orbit:()=>switchView('3d'),fit,
-      changed:()=>{fitted=false;dirty=true;syncNavpointVisibility();}});
-    new ResizeObserver(() => { if (fitted) fit(); dirty = true; }).observe($('stage'));
-    document.addEventListener('visibilitychange', () => { if (document.hidden) { pause(); dirty = true; } lastTime = performance.now(); });
+    presentation.configure({deselect:deselectPlayer,play:togglePlay,previous,next,tactical:()=>{leaveStats();switchView('2d');},orbit:()=>{leaveStats();switchView('3d');},fit,
+      // Clean feed by its hotkey (the button is a stage tab above): Stats would stay over the clean picture.
+      changed:()=>{if(presentation.cleanFeed&&matchAnalysis.visible){matchAnalysis.setVisible(false);$('viewMatchAnalysis').classList.remove('active');$('viewMatchAnalysis').setAttribute('aria-pressed','false');}fitted=false;dirty=true;syncNavpointVisibility();}});
+    new ResizeObserver(() => { if (fitted) fit(); dirty = true; reportNativeViewStage(); }).observe($('stage'));
+    window.addEventListener('resize', reportNativeViewStage); new MutationObserver(reportNativeViewStage).observe($('loading'), {attributes: true, attributeFilter: ['class']}); reportNativeViewStage();
+    document.addEventListener('visibilitychange', () => { if (document.hidden) { pause(); dirty = true; } lastTime = performance.now();publishPlaybackStatus(); });
     // Open at the earliest clock with a recorded first sample for every known player.
-    clock = Math.max(...replay.players.map(p => Math.min(...replay.tracks.filter(t => t.slot >= 0 && t.playerId === p.identifier && t.positions.length).map(t => t.positions[0][0]))));
-    if (!Number.isFinite(clock)) clock = startClock();
+    playbackController.initializePosition(Math.max(...replay.players.map(p => Math.min(...replay.tracks.filter(t => t.slot >= 0 && t.playerId === p.identifier && t.positions.length).map(t => t.positions[0][0])))));
     window.HaloGraphicsRecovery?.configure({
       identity:{filmSha256:replay.film.sha256,mapSha256:replay.map.sha256},
       snapshot:()=>({clock,order:Number.isFinite(order)?order:null,selected:cameraPlayerId(),inspectedPlayer:selected,cleanFeed:presentation.cleanFeed,playing,
         view:camera.mode==='2d'?'2d':freeCamera?'freecam':animatedBeta.following?(camera.thirdPerson?'third':'follow'):animatedBeta.enabled&&!animatedBeta.orbiting?'first':'orbit',
         camera:{...camera,center:[...camera.center]}}),
-      onWaiting:()=>{graphicsPaused=true;pause();prepareStatus.textContent='Graphics device reset; restoring playback…';},
+      onWaiting:()=>{graphicsPaused=true;pause();publishPlaybackStatus();},
       onBlocked:message=>{graphicsPaused=true;pause();fail(message);}
     });
     const resume=window.HaloGraphicsRecovery?.takeResume();
@@ -1214,10 +1699,10 @@
         }
         fitted=false;
       }
-      seek(resume.clock,resume.order===null?Infinity:resume.order);
-      playing=resume.playing===true;lastTime=performance.now();$('play').textContent=playing?'Pause':'Play';
+      playbackController.restore(resume);
       if(resume.cleanFeed)presentation.setCleanFeed(true);
     }
+    statusInput.lifecycle='ready';publishPlaybackStatus();
     if(!graphicsPaused)$('loading').classList.add('hidden');requestAnimationFrame(frame);
   } catch (e) { fail(e.message); }
 })();

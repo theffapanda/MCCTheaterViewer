@@ -39,8 +39,10 @@
     const owner = occupants.length === 1 ? occupants[0] : null;
     const ownerTrack = owner && replay?.tracks?.find(t => t.slot >= 0 && t.slot === owner.slot && (owner.identifier == null || t.playerId === owner.identifier)
       && at(t.start, clock, order) && (!t.end || !at(t.end, clock, order)));
-    const hillPrimaryColor = ownerTrack ? latest(ownerTrack.appearance || [], clock, order)?.channels?.[0] ?? null : null;
-    return { hill, markers, phase, ended, mask, occupants, seconds: clock / (replay?.rate?.value || 60), hillTicksRemaining: hillTimer?.ticks ?? null,
+    // Recorded selectors are palette index + 1 (halo3.dll encoder 18003DCB8).
+    const hillSelector = ownerTrack ? latest(ownerTrack.appearance || [], clock, order)?.channels?.[0] : null;
+    const hillPrimaryColor = Number.isInteger(hillSelector) ? hillSelector - 1 : null;
+    return { hill, markers, phase, ended, mask, occupants, seconds: clock / (replay?.rate?.value || 60), clock, tickRate: replay?.rate?.value || 60, hillTicksRemaining: hillTimer?.ticks ?? null,
       teamsEnabled: replay?.gameVariant?.teamsEnabled ?? null, hillPrimaryColor,
       gameSecondsRemaining: timer?.seconds ?? null, gameTimerSource: timer?.sourceBit ?? null,
       status: ended ? 'Round complete' : data.mode !== undefined && data.mode !== 4 ? `${markers.length} objective${markers.length === 1 ? '' : 's'} visible` : !hill ? 'Hill location unresolved' : mask === null ? 'Awaiting hill occupancy' : !occupants.length ? 'Hill empty' : teams.length > 1 ? 'Contested' : (['Red','Blue','Green','Yellow','Purple','Orange','Brown','Grey'][teams[0]] || 'Player') + ' in hill',
@@ -51,6 +53,34 @@
     const P = root.HaloPlayback, markers = [], live = replay.tracks.filter(t => at(t.start, clock, order) && (!t.end || !at(t.end, clock, order)));
     const sampleTrack = t => P.sampleTrack({ ...t, aims: t.aims || [] }, clock, { rate: replay.rate.value, ...options, order });
     const marker = (kind, position, status, sourceBit, extra = {}) => ({ kind, position, status, sourceBit, label: {flag:'FLAG',ball:'ODDBALL',bomb:'BOMB'}[kind] || kind.toUpperCase(), color: kind === 'flag' ? [120, 237, 204] : [255, 207, 112], ...extra });
+    // Owning team of an objective weapon: its replicated objective slot (weapon
+    // +0x182, game-mode-state weaponObjectiveSlots) is a team designator slot,
+    // and the designator table names the team. A carried weapon is a new
+    // object, so a carried marker takes the slot of the item that ended at
+    // the pickup.
+    const G = root.HaloGameModeState, mode = G?.forReplay?.(replay), designators = mode ? G.designators(mode, [clock, order]) : null;
+    const teamOf = datum => {
+      const slot = latest(mode?.weaponObjectiveSlots?.[datum] || [], clock, order)?.slot;
+      const team = Number.isInteger(slot) && designators && designators.activeMask & (1 << slot) ? designators.teams[slot] : null;
+      return Number.isInteger(team) && team >= 0 ? team : null;
+    };
+    const pickedUp = (kind, key) => {
+      let best = null;
+      for (const t of data.objects || []) if (t.kind === kind && t.end && t.end[0] <= key[0] + 1 && t.end[0] >= key[0] - 2 && (!best || at(best.end, t.end[0], t.end[1]))) best = t;
+      return best ? teamOf(best.datum) : null;
+    };
+    // Stand-attached item drawn where the engine puts it: parent node 0 transform x the replicated node-local
+    // offset and orientation (the navpoint attachedPosition rule: stand placement yaw, pitch/roll < 0.01 rad).
+    // Without those inputs the model stays at the schematic marker position, facing +x.
+    let boundaryList = null;
+    const standModel = attachment => {
+      if (attachment.node !== 0 || !Array.isArray(attachment.local) || !G?.boundaries || !mode) return null;
+      boundaryList ??= G.boundaries(mode, [clock, order]);
+      const b = boundaryList.find(x => x.datum === attachment.parent), r = b?.rotation;
+      if (!b?.position || !Array.isArray(r) || Math.abs(r[1]) > .01 || Math.abs(r[2]) > .01) return null;
+      const c = Math.cos(r[0]), sn = Math.sin(r[0]), [x, y, z] = attachment.local, f = attachment.localOrientation?.forward;
+      return { position: [b.position[0] + c * x - sn * y, b.position[1] + sn * x + c * y, b.position[2] + z], yaw: r[0] + (Array.isArray(f) ? Math.atan2(f[1], f[0]) : 0), localOrientation: !!f };
+    };
     const carriers = new Set();
     for (const t of live) {
       if (t.slot < 0) continue;
@@ -60,7 +90,7 @@
       if (!s?.position) continue;
       for (const kind of row.kinds) {
         carriers.add(t.datum + ':' + kind);
-        markers.push(marker(kind, s.position.map((v, i) => v + (i === 2 ? .9 : 0)), 'carried', row.sourceBit, { carrier: t.name, datum: t.datum, carrierDatum: t.datum, stale: s.status === 'stale', positionSourceBit: s.sample[6] }));
+        markers.push(marker(kind, s.position.map((v, i) => v + (i === 2 ? .9 : 0)), 'carried', row.sourceBit, { carrier: t.name, datum: t.datum, carrierDatum: t.datum, team: pickedUp(kind, row.key), stale: s.status === 'stale', positionSourceBit: s.sample[6] }));
       }
     }
     for (const t of data.objects || []) {
@@ -74,13 +104,13 @@
         if (!s?.position) continue;
         // carrierDatum / attachment (parent, node, node-local offset) feed the native objective
         // navpoint producers; the drawn marker position stays schematic.
-        markers.push(marker(t.kind, s.position.map((v, i) => v + (i === 2 ? unit ? .9 : .2 : 0)), unit ? 'carried' : 'attached', attachment.sourceBit, { datum: t.datum, carrier: unit?.name, carrierDatum: unit?.datum ?? null, stale: !!unit && s.status === 'stale', positionSourceBit: s.sample[6], mapSourceFileOffset: parent.mapSourceFileOffset,
-          attachment: { parent: attachment.parent, node: attachment.node ?? null, local: attachment.local ?? null } }));
+        markers.push(marker(t.kind, s.position.map((v, i) => v + (i === 2 ? unit ? .9 : .2 : 0)), unit ? 'carried' : 'attached', attachment.sourceBit, { datum: t.datum, team: teamOf(t.datum), carrier: unit?.name, carrierDatum: unit?.datum ?? null, stale: !!unit && s.status === 'stale', positionSourceBit: s.sample[6], mapSourceFileOffset: parent.mapSourceFileOffset,
+          attachment: { parent: attachment.parent, node: attachment.node ?? null, local: attachment.local ?? null }, model: unit ? null : standModel(attachment) }));
       } else {
         const s = sampleTrack(t);
         if (!s?.position || attachment && !at(attachment.key, s.sample[0], s.sample[1])) continue;
         // Preserve the last explicitly recorded position of a resting item.
-        markers.push(marker(t.kind, s.position, s.status === 'stale' ? 'last recorded' : s.status, s.sample[6], { datum: t.datum }));
+        markers.push(marker(t.kind, s.position, s.status === 'stale' ? 'last recorded' : s.status, s.sample[6], { datum: t.datum, team: teamOf(t.datum) }));
       }
     }
     return markers;

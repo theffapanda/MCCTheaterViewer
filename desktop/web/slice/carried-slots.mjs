@@ -8,11 +8,3 @@ export function createCarriedTimeline(rows){
  }));
 }
 
-export function resolveCapturedCarry(state,frame,catalog){
- if(!state||!frame||!catalog||!Number.isInteger(frame.sequence))return [];
- const rows=catalog.associations||[];
- return state.slots.flatMap(slot=>{
-  const match=rows.find(r=>r.sequence===frame.sequence&&r.clock===frame.clock&&r.unitDatum===frame.datum&&r.slot===slot.slot&&r.tagIndex===slot.tagIndex);
-  return match?[{...slot,identity:'generation-verified',unitDatum:match.unitDatum,weaponDatum:match.weaponDatum}]:[];
- });
-}

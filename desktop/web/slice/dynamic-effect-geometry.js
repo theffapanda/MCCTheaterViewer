@@ -13,6 +13,11 @@ export function updateEffectGeometry(geometry,attributes){
   }
   attribute.array.set(values);attribute.clearUpdateRanges();attribute.addUpdateRange(0,values.length);attribute.needsUpdate=true;
  }
+ // A sequential index over the capacity (0..n-1) so the geometry is pass-eligible (object-bindless-pass.js takes
+ // indexed geometry only, 11-20); three and the pass draw the range's first count indices, as the non-indexed
+ // draw did. The index grows with the attribute capacity.
+ const capacity=geometry.getAttribute(attributes[0][0]).array.length/attributes[0][2];
+ if(!geometry.index||geometry.index.count<capacity){const index=new Uint32Array(capacity);for(let i=0;i<capacity;i++)index[i]=i;geometry.setIndex(new T.BufferAttribute(index,1));}
  geometry.setDrawRange(0,attributes[0][1].length/attributes[0][2]);
  // Keep a current conservative visibility bound separate from Three's existing
  // sort center. Updating that center would change transparent submission order.

@@ -114,9 +114,20 @@ internal sealed class EmbeddedAssets : IDisposable
             return physicalOutput;
         }
     }
+    // A group that was ensured in the last minute is not walked again. Every native-world-open ensures three groups
+    // (626 files on Guardian), and each file's Ensure re-inspects every path component under the one gate: with the
+    // corpse bake opening six to nine worlds at once that pinned as many pool threads at 100 % for about 2 s each and
+    // held up asset serving behind the gate (11-25, 81 opens in 35 s). The live inspection still runs once a minute.
+    private readonly Dictionary<string, DateTime> ensuredGroups = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+    private readonly object groupGate = new object();
     public void EnsureGroup(string prefix)
     {
-        foreach (var name in files.Keys.Where(name => name.StartsWith(prefix, StringComparison.Ordinal))) Ensure(name);
+        lock (groupGate)
+        {
+            if (ensuredGroups.TryGetValue(prefix, out var at) && DateTime.UtcNow - at < TimeSpan.FromSeconds(60)) return;
+            foreach (var name in files.Keys.Where(name => name.StartsWith(prefix, StringComparison.Ordinal))) Ensure(name);
+            ensuredGroups[prefix] = DateTime.UtcNow;
+        }
     }
     public object TrimUnused(bool clear)
     {

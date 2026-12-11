@@ -102,6 +102,15 @@ internal sealed class ViewerWindow : Window
     private string PrototypeFlagsJson()
     {
         var flags = new Dictionary<string, object> { ["mode"] = "all", ["navpoints"] = true, ["geometry"] = true, ["geometryMerge"] = true, ["dds"] = true, ["readiness"] = true, ["submissionMode"] = "map", ["mapGrouping"] = true, ["portalCulling"] = true, ["worldSubmission"] = true, ["pipelineMode"] = "combined", ["pipelineReadiness"] = true, ["pipelineQueries"] = true, ["pipelineBackground"] = false };
+        // The 3D frame and its composer run in their own renderer process by default (docs/threading-plan.md
+        // Stage 1), which is also what gives multi-view its tile processes. Smoke reports read the embed
+        // through the page and keep the single-process path; feature-flags.json or --prototype
+        // isolatedFrame=false opts out.
+        flags["isolatedFrame"] = smokeReport == null;
+        // The native 3D view (NativeRenderer.cs: the host draws the world, objects, HUD and the multi-view grid from the page's
+        // packets; the page issues no GL draws) is the default since 2026-11-23; feature-flags.json or --prototype nativeView=false
+        // restores the browser renderer, nativeViewMirror=true keeps both for comparisons.
+        flags["nativeView"] = true;
         void Set(string key, object value) { if (Regex.IsMatch(key, "^[A-Za-z][A-Za-z0-9]{0,63}$") && Array.IndexOf(PipelinePrototypeKeys, key) < 0) flags[key] = value; }
         try
         {
@@ -183,6 +192,177 @@ internal sealed class ViewerWindow : Window
     private SharedRuntime sharedRuntime = null!;
     private LocalBitmaps localBitmaps = null!;
     private readonly NativePhysicsBridge nativePhysics = new();
+    // Native 3D view (NativeRenderer.cs; HaloPrototype.nativeView=true): a Direct3D 11 child window over the page's stage.
+    private readonly Grid rootGrid = new();
+    private NativeView? nativeView;
+    // The native view's shared buffer (WebView2 shared memory): the 3D frame writes its per-tick object packet into it
+    // (slice/native-view-objects.js) and "renderer-objects" reads it in place; posted to the frame on "renderer-enable".
+    private CoreWebView2SharedBuffer? nativeSharedBuffer; private const ulong NativeSharedBytes = 68UL << 20; // 64 MiB frame layout (slice/preview.js) + the page's 4 MiB HUD region (native-page-hud.js)
+    // First-level frames alive now (FrameCreated/Destroyed): the shared buffer is posted to the page and to each of them, so the
+    // 3D frame holds it whichever frame carried the enable request (the embed asks through its parent frame's bridge).
+    private readonly List<CoreWebView2Frame> frames = new();
+    private NativeView EnsureNativeView()
+    {
+        if (nativeView != null) return nativeView;
+        nativeView = new NativeView { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Width = 16, Height = 16, Visibility = Visibility.Hidden };
+        // Mouse input over the view goes to the WebView2 (orbit drags, wheel zoom); its popups (select lists) show through the view.
+        nativeView.PageHostWindow = () => browser.Handle;
+        nativeView.FocusPage = () => { if (!browser.IsKeyboardFocusWithin) browser.Focus(); };
+        nativeView.PostEvent = json => { try { browser.CoreWebView2?.PostWebMessageAsJson(json); } catch (InvalidOperationException) { /* page gone */ } };
+        rootGrid.Children.Add(nativeView);
+        return nativeView;
+    }
+    // Native view visibility (the window sits over the page, so a stale picture shows over whatever page is under it):
+    //   Hidden   - no stage rect (2D / free camera views, another page);
+    //   Awaiting - the page reported a stage rect, but this page has not presented a frame that reached the swap chain yet;
+    //   Shown.
+    // A navigation hides the view, pauses its frame thread and drops the page holes; the next page's stage rect waits for that
+    // page's first presentation (renderer-present) and for the frame thread to draw it, so the previous film's last picture or
+    // the old map under the new camera never shows. A view re-covering the stage within the same page (2D -> 3D) waits for a
+    // fresh frame too, up to NativeViewSameRevealMs, then shows the picture it has.
+    private enum NativeViewState { Hidden, Awaiting, Shown }
+    private NativeViewState nativeViewState = NativeViewState.Hidden;
+    private bool nativePresentedThisPage; private long nativeRevealFrame = -1; private DateTime nativeAwaitStarted;
+    private const double NativeViewSameRevealMs = 250;
+    private System.Windows.Threading.DispatcherTimer? nativeRevealTimer;
+    private void PlaceNativeView(double x, double y, double width, double height)
+    {
+        var view = EnsureNativeView();
+        if (width < 1 || height < 1) { SetNativeViewState(NativeViewState.Hidden); return; }
+        view.Margin = new Thickness(x, y, 0, 0); view.Width = width; view.Height = height;
+        if (nativeViewState == NativeViewState.Shown) { view.Raise(); view.RefreshPopups(); return; }
+        if (nativeViewState == NativeViewState.Hidden) { nativeRevealFrame = nativePresentedThisPage ? view.Renderer.Frames + 2 : -1; nativeAwaitStarted = DateTime.UtcNow; }
+        SetNativeViewState(NativeViewState.Awaiting);
+    }
+    private void SetNativeViewState(NativeViewState next)
+    {
+        nativeViewState = next;
+        if (nativeView != null) nativeView.Renderer.Suspended = next == NativeViewState.Hidden && !nativePresentedThisPage;
+        if (next == NativeViewState.Awaiting) { nativeRevealTimer ??= CreateNativeRevealTimer(); nativeRevealTimer.Start(); TryRevealNativeView(); return; }
+        nativeRevealTimer?.Stop();
+        if (nativeView == null) return;
+        if (next == NativeViewState.Hidden) nativeView.Visibility = Visibility.Hidden;
+        else { nativeView.Visibility = Visibility.Visible; nativeView.SyncWindowSize(); nativeView.Raise(); nativeView.RefreshPopups(); }
+    }
+    private System.Windows.Threading.DispatcherTimer CreateNativeRevealTimer()
+    {
+        var timer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
+        timer.Tick += (_, _) => TryRevealNativeView();
+        return timer;
+    }
+    // Awaiting -> Shown once the frame thread has drawn two frames after this page's presentation (the first may still be the
+    // old swap-chain content) on a ready scene; within the same page also after NativeViewSameRevealMs without one.
+    private void TryRevealNativeView()
+    {
+        if (nativeViewState != NativeViewState.Awaiting || nativeView == null) return;
+        var renderer = nativeView.Renderer;
+        bool drawn = nativeRevealFrame >= 0 && renderer.Frames >= nativeRevealFrame && renderer.Status == "ready";
+        bool samePageTimeout = nativePresentedThisPage && (DateTime.UtcNow - nativeAwaitStarted).TotalMilliseconds >= NativeViewSameRevealMs;
+        if (drawn || samePageTimeout) SetNativeViewState(NativeViewState.Shown);
+    }
+    private void NoteNativePresent()
+    {
+        if (nativeView == null) return;
+        if (!nativePresentedThisPage) { nativePresentedThisPage = true; nativeView.Renderer.Suspended = false; }
+        if (nativeViewState == NativeViewState.Awaiting && nativeRevealFrame < 0) nativeRevealFrame = nativeView.Renderer.Frames + 2;
+    }
+    private void ResetNativeViewForNavigation()
+    {
+        nativePresentedThisPage = false; nativeRevealFrame = -1;
+        SetNativeViewState(NativeViewState.Hidden);
+        nativeView?.SetPageHoles(Array.Empty<(double, double, double, double)>());
+        nativeView?.Renderer.ResetPageOverlay();
+    }
+    private int nativePresentCount;
+        // Native view messages: the object packet (renderer-objects), the HUD packet (renderer-hud) and the camera + frame state
+        // (renderer-frame); renderer-present carries all three of a presentation in one message (objects, HUD, then the frame)
+        // and answers with the slim per-frame snapshot.
+        private object? ApplyObjectsMessage(JsonElement root, string? storeKey = null)
+        {
+            if (nativeView == null || nativeSharedBuffer == null) throw new InvalidOperationException("Native view is not enabled");
+            var renderer = nativeView.Renderer;
+            // The packet's slot in the object region (two presentations in flight, slice/preview.js NATIVE_VIEW_SLOTS).
+            long objectsOffset = root.TryGetProperty("offset", out var oo) && oo.ValueKind == JsonValueKind.Number ? (long)oo.GetDouble() : 0;
+            if (objectsOffset < 0 || objectsOffset % 16 != 0 || objectsOffset + 32 + 16 * 16 > (long)nativeSharedBuffer.Size) throw new IOException("Object packet offset outside the shared buffer");
+            var data = renderer.ApplyObjects(nativeSharedBuffer.Buffer + (int)objectsOffset, (long)nativeSharedBuffer.Size - objectsOffset, root, storeKey);
+            if (root.TryGetProperty("textures", out var textureList) && textureList.ValueKind == JsonValueKind.Array)
+            foreach (var t in textureList.EnumerateArray())
+            {
+                var textureId = t.GetProperty("id").GetInt32(); var relative = t.GetProperty("file").GetString() ?? ""; var srgb = t.TryGetProperty("srgb", out var sg) && sg.ValueKind == JsonValueKind.True;
+                // An authored environment cube block (per_pixel environment_mapping): its layout rides the record as `cube`.
+                NativeRenderer.CubeLayout? cube = null;
+                if (t.TryGetProperty("cube", out var cubeElement) && cubeElement.ValueKind == JsonValueKind.Object)
+                {
+                    cube = new NativeRenderer.CubeLayout { View = cubeElement.GetProperty("view").GetString() ?? "", Width = cubeElement.GetProperty("width").GetInt32(), Height = cubeElement.GetProperty("height").GetInt32(), Mips = cubeElement.GetProperty("mips").GetInt32() };
+                    foreach (var p in cubeElement.GetProperty("subresources").EnumerateArray()) cube.Parts.Add((p.GetProperty("face").GetInt32(), p.GetProperty("mip").GetInt32(), p.GetProperty("offset").GetInt32(), p.GetProperty("length").GetInt32()));
+                }
+                renderer.ObjectTexturePending(textureId, storeKey);
+                _ = Task.Run(async () => { string? file = null; try { file = await LocalFileFor(relative); } catch (Exception ex) { renderer.ObjectTextureFailed(textureId, relative + ": " + ex.Message, storeKey); return; } if (cube != null) renderer.LoadObjectCube(textureId, file, cube, relative, storeKey); else renderer.LoadObjectTexture(textureId, file, srgb, relative, storeKey); });
+            }
+            return data;
+        }
+        // Lighting query buffers shared with the page (one per request; disposed when the top-level page navigates).
+        private readonly List<CoreWebView2SharedBuffer> lightingQueryBuffers = new(); private int lightingQuerySequence;
+        private static readonly System.Text.RegularExpressions.Regex LightingQueryFile = new(@"^query-[a-zA-Z0-9-]+\.(bin|dds)$");
+        private async Task<object> LightingQueryBuffers(JsonElement root, Action<CoreWebView2SharedBuffer, string>? postShared)
+        {
+            if (postShared == null) throw new IOException("No shared buffer channel for this sender");
+            var hash = root.GetProperty("hash").GetString() ?? "";
+            if (!System.Text.RegularExpressions.Regex.IsMatch(hash, "^[0-9a-f]{16,128}$")) throw new IOException("Invalid scene hash");
+            var directory = localScenes.DirectoryForSourceMap(hash) ?? Path.GetDirectoryName(localScenes.Resolve(hash, "scene.json")) ?? throw new IOException("Scene directory missing");
+            var names = new List<string>();
+            foreach (var f in root.GetProperty("files").EnumerateArray())
+            {
+                var name = f.GetString() ?? "";
+                // The page's own read() rule (native-object-lighting.js), minus JSON: local query files only.
+                if (!LightingQueryFile.IsMatch(name) || Path.GetFileName(name) != name) throw new IOException("Unsafe lighting resource " + name);
+                names.Add(name);
+            }
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            // Each file starts on a 16-byte boundary: the page wraps them as Uint16Array / Float32Array / DataView views.
+            var offsets = new long[names.Count]; var lengths = new long[names.Count]; long total = 0;
+            for (int i = 0; i < names.Count; i++) { var length = new FileInfo(Path.Combine(directory, names[i])).Length; offsets[i] = total; lengths[i] = length; total += (length + 15) & ~15L; }
+            var buffer = browser.CoreWebView2.Environment.CreateSharedBuffer((ulong)Math.Max(16, total));
+            try
+            {
+                var basePointer = buffer.Buffer.ToInt64();
+                await Task.Run(() =>
+                {
+                    var chunk = new byte[1 << 20];
+                    for (int i = 0; i < names.Count; i++)
+                    {
+                        using var stream = new FileStream(Path.Combine(directory, names[i]), FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
+                        long done = 0;
+                        while (done < lengths[i]) { int n = stream.Read(chunk, 0, (int)Math.Min(chunk.Length, lengths[i] - done)); if (n <= 0) throw new IOException("Lighting resource truncated: " + names[i]); System.Runtime.InteropServices.Marshal.Copy(chunk, 0, new IntPtr(basePointer + offsets[i] + done), n); done += n; }
+                    }
+                });
+            }
+            catch { buffer.Dispose(); throw; }
+            lightingQueryBuffers.Add(buffer);
+            var channel = "lighting-query:" + hash + ":" + (++lightingQuerySequence);
+            postShared(buffer, JsonSerializer.Serialize(new { channel, bytes = total }, Json));
+            var files = new object[names.Count]; for (int i = 0; i < names.Count; i++) files[i] = new object[] { names[i], offsets[i], lengths[i] };
+            return new { channel, bytes = total, files, readMs = started.Elapsed.TotalMilliseconds };
+        }
+        private object? ApplyHudMessage(JsonElement root)
+        {
+            if (nativeView == null || nativeSharedBuffer == null) throw new InvalidOperationException("Native view is not enabled");
+            long hudOffset = root.TryGetProperty("offset", out var ho) && ho.ValueKind == JsonValueKind.Number ? (long)ho.GetDouble() : 0;
+            if (hudOffset < 0 || hudOffset + 64 > (long)nativeSharedBuffer.Size) throw new IOException("HUD region outside the shared buffer");
+            return nativeView.Renderer.ApplyHud(nativeSharedBuffer.Buffer + (int)hudOffset, (long)nativeSharedBuffer.Size - hudOffset, root);
+        }
+        private object? ApplyFrameMessage(JsonElement root, bool fullSnapshot)
+        {
+        // Native-only mode: the browser's exposure meter request for this frame (local-scene.js requestHostMeter); measured by the host.
+            if (nativeView != null && root.TryGetProperty("meters", out var meterList) && meterList.ValueKind == JsonValueKind.Array) foreach (var meterElement in meterList.EnumerateArray()) nativeView.Renderer.RequestMeter(meterElement.GetProperty("resourceId").GetInt32(), meterElement.GetProperty("sequence").GetInt32(), (float)meterElement.GetProperty("sensitivity").GetDouble(), meterElement.TryGetProperty("rect", out var meterRect) && meterRect.ValueKind == JsonValueKind.Array ? Floats(meterRect) : null);
+            if (nativeView != null && root.TryGetProperty("post", out var postElement) && postElement.ValueKind == JsonValueKind.Object) nativeView.Renderer.SetPost(postElement);
+            if (nativeView != null && root.TryGetProperty("grading", out var gradingElement) && gradingElement.ValueKind == JsonValueKind.Array) foreach (var g in gradingElement.EnumerateArray()) nativeView.Renderer.SetGrading(g.GetProperty("slot").GetInt32(), Convert.FromBase64String(g.GetProperty("rgba").GetString() ?? ""));
+            if (nativeView != null) nativeView.Renderer.SetViews(root.TryGetProperty("views", out var viewsElement) ? viewsElement : default, root.TryGetProperty("viewsLayout", out var viewsLayoutElement) && viewsLayoutElement.ValueKind == JsonValueKind.Number ? (long?)(long)viewsLayoutElement.GetDouble() : null, root.TryGetProperty("anchorPoints", out var anchorPointsElement) ? anchorPointsElement : default);
+            nativeView?.Renderer.SetCamera(Floats(root.GetProperty("view")), Floats(root.GetProperty("projection")), root.TryGetProperty("position", out var eye) ? Floats(eye) : Array.Empty<float>(), root.TryGetProperty("clock", out var clockValue) ? clockValue.GetDouble() : 0, root.TryGetProperty("exposure", out var exposureValue) && exposureValue.ValueKind == JsonValueKind.Number ? (float)exposureValue.GetDouble() : 1f,
+                root.TryGetProperty("cameraSeq", out var cameraSeqValue) && cameraSeqValue.ValueKind == JsonValueKind.Number ? (long?)(long)cameraSeqValue.GetDouble() : null);
+            return nativeView?.Renderer.Snapshot(fullSnapshot);
+        }
+    private static float[] Floats(JsonElement e) { var list = new List<float>(); if (e.ValueKind == JsonValueKind.Array) foreach (var v in e.EnumerateArray()) list.Add((float)v.GetDouble()); return list.ToArray(); }
     private bool ready, closing;
     private string? smokeReport;
 
@@ -193,7 +373,12 @@ internal sealed class ViewerWindow : Window
         startupDiagnostics = Argument("--startup-diagnostics");
         smokeReport = Argument("--animation-smoke-report") ?? Argument("--focused-smoke-report") ?? Argument("--map-switch-smoke-report") ?? Argument("--map-storage-report") ?? Argument("--clear-prepared-maps-report") ?? Argument("--prepare-installed-maps-report") ?? Argument("--smoke-report") ?? Argument("--map-smoke-report") ?? Argument("--local-scene-smoke-report") ?? Argument("--startup-smoke-report");
         RecordStartupEvent("window-created");
-        Title = "MCCTheaterViewer \u00B7 Beta"; Width = 1440; Height = 960; MinWidth = 920; MinHeight = 650;
+        Title = BaseTitle; Width = 1440;
+        // Title-bar loading status: elapsed time while the host starts up; the replay page takes over with
+        // percent / elapsed / estimated time left through the "window-title" message (app.js loadingTitle).
+        var startupClock = Stopwatch.StartNew();
+        startupTitleTimer.Tick += (_, _) => { if (ready || closing) { startupTitleTimer.Stop(); return; } SetLoadingTitle("Starting\u2026 " + TitleClock(startupClock.Elapsed)); };
+        startupTitleTimer.Start(); Height = 960; MinWidth = 920; MinHeight = 650;
         WindowStartupLocation = WindowStartupLocation.CenterScreen; Background = new SolidColorBrush(Color.FromRgb(12, 17, 24));
         SourceInitialized += (_, _) => ApplyWindowAppearance();
         LoadPreferences();
@@ -232,10 +417,13 @@ internal sealed class ViewerWindow : Window
             var remaining = a.RootElement.GetProperty("remainingBytes").GetDouble()+b.RootElement.GetProperty("remainingBytes").GetDouble()+c.RootElement.GetProperty("remainingBytes").GetDouble();
             status.Text = $"Cleared {removed/1048576:F0} MiB; generated scenes/assets use {remaining/1048576:F0} MiB. Open assets were kept.";
         });
-        Content = browser;
+        // The pages' own background (ui-modern.css / home.css #0c1010) behind every navigation: WebView2 paints its default
+        // white between one page's teardown and the next page's first paint (the library <-> viewer flash).
+        browser.DefaultBackgroundColor = System.Drawing.Color.FromArgb(12, 16, 16);
+        rootGrid.Children.Add(browser); Content = rootGrid;
         Loaded += async (_, _) => await Initialize();
         Closing += (_, _) => SaveWindowPlacement();
-        Closed += (_, _) => { closing = true; nativePhysics.Dispose(); localScenes?.Dispose(); localBitmaps?.Dispose(); browser.Dispose(); assetStore?.Dispose(); foreach (var stream in responses.Keys) stream.Dispose(); };
+        Closed += (_, _) => { closing = true; nativeView?.Dispose(); nativePhysics.Dispose(); localScenes?.Dispose(); localBitmaps?.Dispose(); browser.Dispose(); assetStore?.Dispose(); foreach (var stream in responses.Keys) stream.Dispose(); };
         AllowDrop = true;
         Drop += async (_, e) => {
             try {
@@ -261,6 +449,14 @@ internal sealed class ViewerWindow : Window
         RecordStartupEvent("window-appearance", new { caption = "#e7bb72", text = "#211a10", captionResult, textResult });
     }
 
+    private const string BaseTitle = "MCCTheaterViewer · Beta";
+    private readonly System.Windows.Threading.DispatcherTimer startupTitleTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private static string TitleClock(TimeSpan t) => $"{(int)t.TotalMinutes}:{t.Seconds:00}";
+    private void SetLoadingTitle(string? text)
+    {
+        var title = string.IsNullOrWhiteSpace(text) ? BaseTitle : text!.Trim() + " — " + BaseTitle;
+        if (Title != title) Title = title;
+    }
     private string? Argument(string name) { var index = Array.IndexOf(args, name); return index >= 0 && index + 1 < args.Length ? args[index + 1] : null; }
     private void ShowError(string message) { status.Text = message; if (smokeReport == null) MessageBox.Show(this, message, "MCCTheaterViewer Beta", MessageBoxButton.OK, MessageBoxImage.Information); }
     private async Task Initialize()
@@ -311,6 +507,7 @@ internal sealed class ViewerWindow : Window
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
             core.WebResourceRequested += ResourceRequested;
             core.WebMessageReceived += MessageReceived;
+            core.FrameCreated += FrameCreated;
             bool maintenanceStarted = false;
             core.NavigationCompleted += (_, _) => {
                 if (maintenanceStarted) return;
@@ -322,11 +519,16 @@ internal sealed class ViewerWindow : Window
             };
             core.NavigationStarting += (_, e) => {
                 if (!IsLocal(e.Uri)) { e.Cancel = true; return; }
+                ResetNativeViewForNavigation();
+                // The page's views of the lighting query buffers go away with it.
+                foreach (var queryBuffer in lightingQueryBuffers) queryBuffer.Dispose();
+                lightingQueryBuffers.Clear();
+                SetLoadingTitle(null);
                 foreach (var stream in responses.Keys) stream.Dispose();
             };
             core.NewWindowRequested += (_, e) => e.Handled = true;
             core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
-            ready = true; status.Text = "Beta \u00B7 Local playback \u00B7 Choose a Halo 3 .mov recording";
+            ready = true; startupTitleTimer.Stop(); SetLoadingTitle(null); status.Text = "Beta \u00B7 Local playback \u00B7 Choose a Halo 3 .mov recording";
             if (Argument("--prepare-installed-maps-report") != null)
             {
                 var selected = Argument("--prepare-installed-maps-maps")?.Split(',');
@@ -377,7 +579,15 @@ internal sealed class ViewerWindow : Window
         }
         catch (Exception e) { if (smokeReport != null) { WriteSmoke(new { ok = false, error = e.ToString() }); Close(); } else ShowError(e.Message); }
     }
-    private static bool IsLocal(string address) => Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Scheme == "https" && uri.Host == "mcc-theater.local" && uri.IsDefaultPort;
+    // The 3D frame may be served from its own host so Chromium site isolation gives it a renderer
+    // process (and main thread) of its own (docs/threading-plan.md). Same files, same handler.
+    // Multi-view tile frames (animated-beta-client.js) are the same frame.html on hosts of their own,
+    // mcc-theater-3d-1.local .. -8.local: a different registrable domain each, so every tile view gets
+    // its own renderer process instead of sharing the 3D frame's thread.
+    public const int TileFrameHosts = 8;
+    private static readonly string[] LocalHosts = new[] { "mcc-theater.local", "mcc-theater-3d.local" }.Concat(Enumerable.Range(1, TileFrameHosts).Select(i => "mcc-theater-3d-" + i + ".local")).ToArray();
+    private static readonly string FrameSources = string.Join(" ", LocalHosts.Select(host => "https://" + host));
+    private static bool IsLocal(string address) => Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Scheme == "https" && Array.IndexOf(LocalHosts, uri.Host) >= 0 && uri.IsDefaultPort;
     private void Navigate(string path) { if (ready && !closing) { RecordStartupEvent("navigation-start", new { path }); browser.CoreWebView2.Navigate(Origin + "/" + path); } }
     private void RecordStartupEvent(string phase, object? details = null)
     {
@@ -468,13 +678,116 @@ internal sealed class ViewerWindow : Window
         var mapInfo = new FileInfo(mapFile);
         var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(file.ToLowerInvariant())))[..20].ToLowerInvariant();
         var geometryIdentity = geometries.TryGetValue(map, out var geometryAsset) ? assetStore.ContentIdentity(geometryAsset) : "no-geometry";
-        var key = string.Join('|', "replay-inputs-v1", assetStore.ContentIdentity("decoder-worker.js"), decoderReferencesIdentity, geometryIdentity, file, info.Length, info.LastWriteTimeUtc.Ticks, mapFile, mapInfo.Exists ? mapInfo.Length : 0, mapInfo.Exists ? mapInfo.LastWriteTimeUtc.Ticks : 0);
+        var key = string.Join('|', "replay-inputs-v4", assetStore.ContentIdentity("decoder-worker.js"), decoderReferencesIdentity, geometryIdentity, file, info.Length, info.LastWriteTimeUtc.Ticks, mapFile, mapInfo.Exists ? mapInfo.Length : 0, mapInfo.Exists ? mapInfo.LastWriteTimeUtc.Ticks : 0);
         key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant();
         var reason = !mapInfo.Exists ? $"Matching map is missing: {map}.map. Choose your MCC halo3/maps folder." : !geometries.ContainsKey(map) ? "This map is not included in the embedded multiplayer maps." : null;
         var entry = new FilmEntry(id, info.Name, map, info.Length, info.LastWriteTimeUtc.ToString("O"), reason == null, reason,
             geometries.ContainsKey(map), $"{Origin}/input/{id}/film.mov", $"{Origin}/input/{id}/map.map", $"{Origin}/input/{id}/map-metadata.json", geometries.ContainsKey(map) ? Origin + "/" + geometries[map] : null, key,
             metadata?.GameType, metadata?.GameVariantName);
         sources[id] = new(entry, file, mapFile); return entry;
+    }
+    // Free RAM and dedicated GPU memory for the page's multi-view process budget (animated-beta-client.js
+    // tiles.measure): each tile process holds a decoded replay and a scene of its own, so the grid sizes its
+    // process count from what is free when it opens. RAM from GlobalMemoryStatusEx; the GPU's dedicated size
+    // from DXGI (the first hardware adapter) and its system-wide dedicated usage from the "GPU Adapter Memory"
+    // performance counters (Task Manager's "Dedicated GPU memory"), summed over that adapter's instances.
+    // Parts that cannot be read are null with a reason; the page then budgets on what it has.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MemoryStatusEx { public uint dwLength, dwMemoryLoad; public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual; }
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx buffer);
+    [DllImport("dxgi.dll")]
+    private static extern int CreateDXGIFactory1(ref Guid riid, out IntPtr factory);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DxgiAdapterDesc1 { [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Description; public uint VendorId, DeviceId, SubSysId, Revision; public UIntPtr DedicatedVideoMemory, DedicatedSystemMemory, SharedSystemMemory; public long AdapterLuid; public uint Flags; }
+    [ComImport, Guid("770aae78-f26f-4dba-a829-253c83d1b387"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDXGIFactory1
+    {
+        void SetPrivateData(); void SetPrivateDataInterface(); void GetPrivateData(); void GetParent();
+        void EnumAdapters(); void MakeWindowAssociation(); void GetWindowAssociation(); void CreateSwapChain(); void CreateSoftwareAdapter();
+        [PreserveSig] int EnumAdapters1(uint index, out IntPtr adapter);
+    }
+    [ComImport, Guid("29038f61-3839-4626-91fd-086879011a05"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDXGIAdapter1
+    {
+        void SetPrivateData(); void SetPrivateDataInterface(); void GetPrivateData(); void GetParent();
+        void EnumOutputs(); void GetDesc(); void CheckInterfaceSupport();
+        [PreserveSig] int GetDesc1(out DxgiAdapterDesc1 desc);
+    }
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] private static extern uint PdhOpenQueryW(string? source, IntPtr userData, out IntPtr query);
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] private static extern uint PdhAddEnglishCounterW(IntPtr query, string path, IntPtr userData, out IntPtr counter);
+    [DllImport("pdh.dll")] private static extern uint PdhCollectQueryData(IntPtr query);
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] private static extern uint PdhGetFormattedCounterArrayW(IntPtr counter, uint format, ref uint bufferSize, out uint itemCount, IntPtr buffer);
+    [DllImport("pdh.dll")] private static extern uint PdhCloseQuery(IntPtr query);
+    private static object SystemMemory()
+    {
+        long? totalRam = null, availableRam = null; string? ramReason = null;
+        try
+        {
+            var status = new MemoryStatusEx { dwLength = (uint)Marshal.SizeOf<MemoryStatusEx>() };
+            if (GlobalMemoryStatusEx(ref status)) { totalRam = (long)(status.ullTotalPhys >> 20); availableRam = (long)(status.ullAvailPhys >> 20); }
+            else ramReason = "GlobalMemoryStatusEx failed";
+        }
+        catch (Exception e) { ramReason = e.Message; }
+        object? gpu = null; string? gpuReason = null;
+        try { gpu = GpuMemory(); if (gpu == null) gpuReason = "No hardware adapter with dedicated memory"; }
+        catch (Exception e) { gpuReason = e.Message; }
+        return new { totalRamMB = totalRam, availableRamMB = availableRam, ramReason, gpu, gpuReason };
+    }
+    private static object? GpuMemory()
+    {
+        var iid = typeof(IDXGIFactory1).GUID;
+        if (CreateDXGIFactory1(ref iid, out var factoryPointer) != 0) return null;
+        var factory = (IDXGIFactory1)Marshal.GetObjectForIUnknown(factoryPointer); Marshal.Release(factoryPointer);
+        try
+        {
+            for (uint i = 0; factory.EnumAdapters1(i, out var adapterPointer) == 0; i++)
+            {
+                var adapter = (IDXGIAdapter1)Marshal.GetObjectForIUnknown(adapterPointer); Marshal.Release(adapterPointer);
+                try
+                {
+                    // Flags bit 1: DXGI_ADAPTER_FLAG_SOFTWARE (the Basic Render Driver).
+                    if (adapter.GetDesc1(out var desc) != 0 || (desc.Flags & 2) != 0 || desc.DedicatedVideoMemory == UIntPtr.Zero) continue;
+                    var dedicated = (long)((ulong)desc.DedicatedVideoMemory >> 20);
+                    var used = GpuDedicatedUsageMB(desc.AdapterLuid);
+                    return new { name = desc.Description, dedicatedMB = dedicated, usedMB = used, freeMB = used == null ? null : (long?)Math.Max(0, dedicated - used.Value) };
+                }
+                finally { Marshal.ReleaseComObject(adapter); }
+            }
+            return null;
+        }
+        finally { Marshal.ReleaseComObject(factory); }
+    }
+    // Sum of "\GPU Adapter Memory(luid_0x<high>_0x<low>_phys_*)\Dedicated Usage" for the adapter, in MB; null when
+    // the counters are unavailable. PDH_FMT_LARGE items are {LPWSTR name; DWORD status; LONGLONG value} (24 bytes).
+    private static long? GpuDedicatedUsageMB(long luid)
+    {
+        if (PdhOpenQueryW(null, IntPtr.Zero, out var query) != 0) return null;
+        try
+        {
+            if (PdhAddEnglishCounterW(query, @"\GPU Adapter Memory(*)\Dedicated Usage", IntPtr.Zero, out var counter) != 0) return null;
+            if (PdhCollectQueryData(query) != 0) return null;
+            uint size = 0;
+            var status = PdhGetFormattedCounterArrayW(counter, 0x400, ref size, out _, IntPtr.Zero);
+            if (status != 0x800007D2 && status != 0) return null;
+            var buffer = Marshal.AllocHGlobal((int)size);
+            try
+            {
+                if (PdhGetFormattedCounterArrayW(counter, 0x400, ref size, out var count, buffer) != 0) return null;
+                var prefix = string.Format("luid_0x{0:X8}_0x{1:X8}_", (uint)(luid >> 32), (uint)(luid & 0xFFFFFFFF));
+                long bytes = 0; var matched = false;
+                for (var i = 0; i < count; i++)
+                {
+                    var item = buffer + i * 24;
+                    var name = Marshal.PtrToStringUni(Marshal.ReadIntPtr(item)) ?? "";
+                    if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || Marshal.ReadInt32(item, 8) != 0) continue;
+                    bytes += Marshal.ReadInt64(item, 16); matched = true;
+                }
+                return matched ? bytes >> 20 : null;
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+        finally { PdhCloseQuery(query); }
     }
     private object Catalog()
     {
@@ -568,17 +881,32 @@ internal sealed class ViewerWindow : Window
         _ = localScenes.StartPrewarm(maps, text => Dispatcher.BeginInvoke(new Action(() => { if (!closing) status.Text = text; })));
         return maps.Length;
     }
-    private async void MessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    // A string message is a request whose JSON text the page built itself (library.js __rawRequest: the corpse bake
+    // worker serializes its own host requests); it is parsed like any other request.
+    private static string RequestText(string json, Func<string> asString) => json.Length > 0 && json[0] == '"' ? asString() : json;
+    private void MessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e) => HandleMessage(e.Source, RequestText(e.WebMessageAsJson, e.TryGetWebMessageAsString), json => browser.CoreWebView2.PostWebMessageAsJson(json), text => browser.CoreWebView2.PostWebMessageAsString(text), (buffer, json) => browser.CoreWebView2.PostSharedBufferToScript(buffer, CoreWebView2SharedBufferAccess.ReadWrite, json));
+    // A first-level iframe served from the 3D-frame host (docs/threading-plan.md) talks to the host
+    // through the same chrome.webview channel; its replies go back to that frame.
+    private void FrameCreated(object? sender, CoreWebView2FrameCreatedEventArgs e)
     {
-        if (!IsLocal(e.Source)) return;
-        string? id = null;
+        var frame = e.Frame;
+        frames.Add(frame); frame.Destroyed += (_, _) => frames.Remove(frame);
+        frame.WebMessageReceived += (_, m) => HandleMessage(m.Source, RequestText(m.WebMessageAsJson, m.TryGetWebMessageAsString), json => { try { frame.PostWebMessageAsJson(json); } catch (InvalidOperationException) { /* frame already gone */ } }, text => { try { frame.PostWebMessageAsString(text); } catch (InvalidOperationException) { /* frame already gone */ } }, (buffer, json) => { try { frame.PostSharedBufferToScript(buffer, CoreWebView2SharedBufferAccess.ReadWrite, json); } catch (InvalidOperationException) { /* frame already gone */ } });
+    }
+    private async void HandleMessage(string source, string messageJson, Action<string> reply, Action<string> replyString, Action<CoreWebView2SharedBuffer, string>? postShared = null)
+    {
+        if (!IsLocal(source)) return;
+        string? id = null; long messageStarted = System.Diagnostics.Stopwatch.GetTimestamp(); bool present = false;
+        double PhaseMs(long from) => (System.Diagnostics.Stopwatch.GetTimestamp() - from) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         try
         {
-            using var message = JsonDocument.Parse(e.WebMessageAsJson); var root = message.RootElement;
+            using var message = JsonDocument.Parse(messageJson); var root = message.RootElement;
+            present = messageJson.Length < 400000 && messageJson.Contains("\"renderer-present\""); if (present) nativeView?.Renderer.NoteBridge("parse", PhaseMs(messageStarted));
             id = root.GetProperty("id").GetString(); var action = root.GetProperty("action").GetString(); object? data;
             switch (action)
             {
                 case "catalog": data = Catalog(); break;
+                case "system-memory": data = SystemMemory(); break;
                 case "native-world-open":
                     if (!sources.TryGetValue(root.GetProperty("filmId").GetString() ?? "", out var nativeSource)) throw new IOException("Open a local replay first.");
                     // extractor/ carries the exporter for maps without packaged native assets.
@@ -592,26 +920,34 @@ internal sealed class ViewerWindow : Window
                 case "map-storage-report": data = await Task.Run(() => localScenes.StorageReport(InstalledSceneMaps())); break;
                 case "theater-map-targets": data = new { movies = preferences.Movies, maps = TheaterSceneMaps().Select(map => new { name = map.Name, recordings = map.Recordings }).ToArray() }; break;
                 case "map-cache-budget":
-                    if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var budgetHome) || budgetHome.AbsolutePath != "/home.html") throw new IOException("Open the library to change the map cache limit.");
+                    if (!Uri.TryCreate(source, UriKind.Absolute, out var budgetHome) || budgetHome.AbsolutePath != "/home.html") throw new IOException("Open the library to change the map cache limit.");
                     var budgetMiB = root.GetProperty("mib").GetInt32();
                     if (budgetMiB != 8192 && budgetMiB != 16384 && budgetMiB != 24576 && budgetMiB != 32768) throw new IOException("Unsupported map cache limit.");
                     preferences.SceneCacheMiB = budgetMiB; SavePreferences(); localScenes.SetCacheBudget(budgetMiB * 1024L * 1024L);
                     data = new { cacheBudgetMiB = budgetMiB }; break;
                 case "prepare-theater-maps":
-                    if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var prepareHome) || prepareHome.AbsolutePath != "/home.html") throw new IOException("Open the library to prepare maps.");
+                    if (!Uri.TryCreate(source, UriKind.Absolute, out var prepareHome) || prepareHome.AbsolutePath != "/home.html") throw new IOException("Open the library to prepare maps.");
                     data = new { started = true, count = StartMapPreparation() }; break;
                 case "stop-map-preparation": localScenes.CancelPrewarm(); data = null; break;
                 case "clear-prepared-maps":
-                    if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var home) || home.AbsolutePath != "/home.html") throw new IOException("Open the library to clear prepared maps.");
+                    if (!Uri.TryCreate(source, UriKind.Absolute, out var home) || home.AbsolutePath != "/home.html") throw new IOException("Open the library to clear prepared maps.");
                     data = await localScenes.ClearPrepared(); break;
-                case "scene-state": data = localScenes.Status(SceneName(root)); break;
+                case "campaign-maps": data = await Task.Run(CampaignMaps); break;
+                case "campaign-section":
+                    {
+                        var target = SceneTarget(root);
+                        if (target.Section is not int sectionIndex) throw new IOException("Unknown campaign map section.");
+                        var sections = MapSections(target.MapFile);
+                        var sectionHash = await Task.Run(() => localScenes.SourceHash(target.MapFile));
+                        data = new { name = target.Name, map = Path.GetFileNameWithoutExtension(target.MapFile), section = sectionIndex, count = sections.Length, sourceMapHash = sectionHash, bounds = sections[sectionIndex].Bounds };
+                        break;
+                    }
+                case "scene-state": data = localScenes.Status(SceneStateName(root)); break;
                 case "scene-disable": preferences.LocalVisuals = false; SavePreferences(); localScenes.Cancel(); data = null; break;
                 case "scene-prepare":
-                    var sceneName = SceneName(root);
+                    var sceneTarget = SceneTarget(root);
                     preferences.LocalVisuals = true; SavePreferences();
-                    var sceneMap = Path.Combine(preferences.Maps, sceneName + ".map");
-                    if (!File.Exists(sceneMap)) sceneMap = Path.Combine(preferences.Maps, "REMOVED_" + sceneName + ".map");
-                    localScenes.Start(sceneName, sceneMap); data = localScenes.Status(sceneName); break;
+                    localScenes.Start(sceneTarget.Name, sceneTarget.MapFile, sceneTarget.Section); data = localScenes.Status(sceneTarget.Name); break;
                 case "pick-film": var file = PickFilm(); if (file != null) await OpenFilm(file); data = null; break;
                 case "pick-maps": PickFolder(true); data = Catalog(); break;
                 case "pick-movies": PickFolder(false); data = Catalog(); break;
@@ -619,18 +955,151 @@ internal sealed class ViewerWindow : Window
                     moreMenu.PlacementTarget = browser;
                     moreMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
                     moreMenu.IsOpen = true; data = null; break;
+                // Native 3D view messages (preview.js nativeViewFrame, app.js stage rect).
+                case "renderer-enable":
+                {
+                    var hash = root.GetProperty("hash").GetString() ?? "";
+                    var directory = localScenes.DirectoryForSourceMap(hash) ?? Path.GetDirectoryName(localScenes.Resolve(hash, "scene.json")) ?? throw new IOException("Scene directory missing");
+                    var view = EnsureNativeView(); _ = view.Renderer.LoadScene(directory);
+                    nativeSharedBuffer ??= browser.CoreWebView2.Environment.CreateSharedBuffer(NativeSharedBytes);
+                    var sharedInfo = JsonSerializer.Serialize(new { channel = "native-view", bytes = NativeSharedBytes }, Json);
+                    browser.CoreWebView2.PostSharedBufferToScript(nativeSharedBuffer, CoreWebView2SharedBufferAccess.ReadWrite, sharedInfo);
+                    foreach (var f in frames.ToArray()) { try { f.PostSharedBufferToScript(nativeSharedBuffer, CoreWebView2SharedBufferAccess.ReadWrite, sharedInfo); } catch (InvalidOperationException) { /* frame gone */ } }
+                    data = new { directory, sharedBytes = NativeSharedBytes }; break;
+                }
+                // Phase 3 (objects): the frame's packet in the shared buffer (header, geometry / material / draw / bone sections) and
+                // the texture files it names (resolved like page requests: scene cache files or packaged assets).
+                case "renderer-objects": data = ApplyObjectsMessage(root); break;
+                // The object-lighting query buffers (native-object-lighting.js, halo3-playback-probes.js loadQueryBuffers): read
+                // once here into one shared buffer instead of ~1,200 page fetches through the resource callback (11-27: 3.8 s).
+                case "lighting-query-buffers": data = await LightingQueryBuffers(root, postShared); break;
+                case "renderer-stage": PlaceNativeView(root.GetProperty("x").GetDouble(), root.GetProperty("y").GetDouble(), root.GetProperty("width").GetDouble(), root.GetProperty("height").GetDouble()); data = null; break;
+                case "renderer-holes": EnsureNativeView().SetPageHoles(root.TryGetProperty("rects", out var holeList) && holeList.ValueKind == JsonValueKind.Array ? holeList.EnumerateArray().Select(r => (r.GetProperty("x").GetDouble(), r.GetProperty("y").GetDouble(), r.GetProperty("width").GetDouble(), r.GetProperty("height").GetDouble())).ToArray() : Array.Empty<(double, double, double, double)>()); data = null; break;
+                case "renderer-frame": data = ApplyFrameMessage(root, fullSnapshot: true); NoteNativePresent(); break;
+                // The orbit camera streamed by the page during a drag (app.js streamOrbitCamera), ahead of the next presentation.
+                case "renderer-camera": data = nativeView?.Renderer.SetDirectCamera(Floats(root.GetProperty("view")), Floats(root.GetProperty("projection")), root.TryGetProperty("position", out var directEye) ? Floats(directEye) : Array.Empty<float>(), (long)root.GetProperty("seq").GetDouble()); break;
+                case "renderer-hud": data = ApplyHudMessage(root); break;
+                case "renderer-overlay": data = nativeView?.Renderer.ApplyOverlay(root); break;
+                case "renderer-fp":
+                    if (root.TryGetProperty("release", out var fpRelease) && fpRelease.ValueKind == JsonValueKind.True) data = nativeView?.Renderer.ReleaseTiles();
+                    else if (root.TryGetProperty("clear", out var fpClear) && fpClear.ValueKind == JsonValueKind.True) data = nativeView?.Renderer.ClearFp(root.TryGetProperty("player", out var fpPlayer) && fpPlayer.ValueKind == JsonValueKind.String ? fpPlayer.GetString() : null);
+                    else data = ApplyObjectsMessage(root, "fp");
+                    break;
+                case "renderer-present":
+                {
+                    object? objectsReply = null, hudReply = null; if (nativeView != null) nativeView.Renderer.UiPhase = "present.begin";
+                    if (nativeView != null && (++nativePresentCount % 30) == 0) nativeView.Raise();
+                    // The message is one picture: the frame thread takes none of it until all of it is applied (NativeRenderer.BeginPresent).
+                    var presentRenderer = nativeView?.Renderer; presentRenderer?.BeginPresent(); long frameStarted;
+                    try
+                    {
+                    if (root.TryGetProperty("objects", out var objectsElement) && objectsElement.ValueKind == JsonValueKind.Object) objectsReply = ApplyObjectsMessage(objectsElement);
+                    if (root.TryGetProperty("hud", out var hudElement) && hudElement.ValueKind == JsonValueKind.Object) hudReply = ApplyHudMessage(hudElement);
+                    // The tiles' live shield meter widgets (preview.js nativeTileShieldPacket; store "tileShield" in the descriptor).
+                    object? tileShieldReply = null; if (root.TryGetProperty("tileShield", out var tileShieldElement) && tileShieldElement.ValueKind == JsonValueKind.Object) tileShieldReply = ApplyHudMessage(tileShieldElement);
+                    frameStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                    data = new { frame = ApplyFrameMessage(root, fullSnapshot: false), objects = objectsReply, hud = hudReply, tileShield = tileShieldReply };
+                    }
+                    finally { presentRenderer?.EndPresent(); }
+                    NoteNativePresent();
+                    nativeView?.Renderer.NoteBridge("frame", PhaseMs(frameStarted)); nativeView?.Renderer.NoteBridge("message", PhaseMs(messageStarted));
+                    break;
+                }
+                // {lean:true}: the per-frame reply snapshot (flare draws/tests, patchy fog, tile flares), which the full one omits.
+                case "renderer-status": data = nativeView?.Renderer.Snapshot(!(root.ValueKind == JsonValueKind.Object && root.TryGetProperty("lean", out var leanValue) && leanValue.ValueKind == JsonValueKind.True)); break;
+                // Diagnostic (11-28): host private-memory breakdown; {collect:true} runs a full GC first (blocks briefly).
+                case "renderer-memory": data = nativeView?.Renderer.MemoryBreakdown(root.TryGetProperty("collect", out var mc) && mc.ValueKind == JsonValueKind.True, root.TryGetProperty("trim", out var mt) && mt.ValueKind == JsonValueKind.True); break;
+                case "renderer-input": data = nativeView?.InputSnapshot(); break;
+                case "renderer-draws": data = nativeView?.Renderer.DrawDump(root.TryGetProperty("max", out var dm) && dm.ValueKind == JsonValueKind.Number ? dm.GetInt32() : 400, root.TryGetProperty("store", out var ds) && ds.ValueKind == JsonValueKind.String ? ds.GetString() : null, root.TryGetProperty("player", out var dp) && dp.ValueKind == JsonValueKind.String ? dp.GetString() : null); break;
+                case "renderer-ablate": { if (nativeView != null) nativeView.Renderer.AblateMask = root.TryGetProperty("mask", out var am) && am.ValueKind == JsonValueKind.Number ? am.GetInt32() : 0; data = new { mask = nativeView?.Renderer.AblateMask ?? 0 }; break; }
+                // Diagnostic (NativeRenderer SkipMask / SkipMaterials / SkipMapMaterials): {mask, materials:[object material ids], mapMaterials:[map material indices]}; {} clears.
+                case "renderer-skip": { if (nativeView != null) { var rr = nativeView.Renderer; HashSet<int>? Ids(string name) { if (!root.TryGetProperty(name, out var a) || a.ValueKind != JsonValueKind.Array) return null; var h = new HashSet<int>(); foreach (var x in a.EnumerateArray()) if (x.ValueKind == JsonValueKind.Number) h.Add(x.GetInt32()); return h.Count > 0 ? h : null; } rr.SkipMaterials = Ids("materials"); rr.SkipMapMaterials = Ids("mapMaterials"); rr.SkipMask = root.TryGetProperty("mask", out var sm) && sm.ValueKind == JsonValueKind.Number ? sm.GetInt32() : 0; } data = new { mask = nativeView?.Renderer.SkipMask ?? 0, materials = nativeView?.Renderer.SkipMaterials?.Count ?? 0, mapMaterials = nativeView?.Renderer.SkipMapMaterials?.Count ?? 0 }; break; }
+                case "renderer-capture": { var capturePath = Path.Combine(dataRoot, "native-view-capture.png"); nativeView?.Renderer.Capture(capturePath); data = new { path = capturePath }; break; }
+                case "renderer-meter-dump": { var rr = nativeView?.Renderer; if (rr == null) { data = null; break; } if (root.TryGetProperty("request", out var mdr) && mdr.ValueKind == JsonValueKind.True) { rr.MeterDump = null; rr.MeterDumpRequested = true; data = new { requested = true }; } else data = rr.MeterDump; break; }
+                // Consecutive presented frames as PNGs under <dataRoot>/native-view-record (flicker diagnostics); renderer-status reports record / recordSaved.
+                case "renderer-record": { if (nativeView == null) throw new InvalidOperationException("Native view is not enabled"); var recordDir = Path.Combine(dataRoot, "native-view-record"); data = nativeView.Renderer.StartRecord(root.TryGetProperty("frames", out var rf) && rf.ValueKind == JsonValueKind.Number ? rf.GetInt32() : 60, root.TryGetProperty("stride", out var rs) && rs.ValueKind == JsonValueKind.Number ? rs.GetInt32() : 1, recordDir); break; }
+                // Diagnostic (11-30): the pacing of the pictures on screen; {skipIdentical:false} restores the redraw of every refresh, {reset:true} restarts the statistics.
+                case "renderer-pacing": { if (nativeView != null && root.TryGetProperty("skipIdentical", out var si) && (si.ValueKind == JsonValueKind.True || si.ValueKind == JsonValueKind.False)) nativeView.Renderer.SkipIdentical = si.ValueKind == JsonValueKind.True; data = nativeView?.Renderer.Pacing(root.TryGetProperty("reset", out var pr) && pr.ValueKind == JsonValueKind.True); break; }
+                case "renderer-disable": if (nativeView != null) { SetNativeViewState(NativeViewState.Hidden); rootGrid.Children.Remove(nativeView); nativeView.Dispose(); nativeView = null; } data = null; break;
                 case "status": status.Text = root.GetProperty("text").GetString(); data = null; break;
+                case "window-title": SetLoadingTitle(root.TryGetProperty("text", out var titleText) && titleText.ValueKind == JsonValueKind.String ? titleText.GetString() : null); data = null; break;
                 default: throw new InvalidOperationException("Unsupported desktop request.");
             }
-            if (!closing) browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { id, ok = true, data }, Json));
+            // Native world results arrive as finished JSON text built off this thread. They go to the page as a string
+            // message ("R" + id + "\n" + text, library.js), so the browser never parses the body snapshots on the render
+            // thread: the corpse bake worker parses them on its own heap (2026-11-20; the parsed objects were garbage
+            // the render thread produced and cloned every exchange).
+            // Any renderer message but the read-only ones may change what the native view draws: its frame loop draws on change (NativeRenderer.Invalidate);
+            // the side streams (HUD packets, tile arm poses, the grid overlay) ride on the next picture (InvalidateSoft).
+            if (action != null && action.StartsWith("renderer-", StringComparison.Ordinal) && action != "renderer-status" && action != "renderer-memory" && action != "renderer-input" && action != "renderer-draws" && action != "renderer-disable") { if (action == "renderer-hud" || action == "renderer-fp" || action == "renderer-overlay") nativeView?.Renderer.InvalidateSoft(); else nativeView?.Renderer.Invalidate(); }
+            if (closing) return;
+            if (data is NativePhysicsBridge.RawJson raw) replyString("R" + id + "\n" + raw.Text);
+            else { long serializeStarted = System.Diagnostics.Stopwatch.GetTimestamp(); var json = JsonSerializer.Serialize(new { id, ok = true, data }, Json); if (present) nativeView?.Renderer.NoteBridge("serialize", PhaseMs(serializeStarted)); reply(json); if (present) { nativeView?.Renderer.NoteBridge("total", PhaseMs(messageStarted)); if (nativeView != null) nativeView.Renderer.UiPhase = "present.replied"; } }
         }
-        catch (Exception ex) { if (!closing) browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { id, ok = false, error = ex.Message }, Json)); }
+        catch (Exception ex) { if (!closing) reply(JsonSerializer.Serialize(new { id, ok = false, error = ex.Message }, Json)); }
+    }
+    // Campaign maps: installed maps with several sections (scenario structure BSPs), opened from Maps
+    // one section at a time. A section scene is named "<map>@<section index>".
+    private static readonly Regex SectionSceneName = new("^([a-z0-9_]+)@([0-9]{1,2})$", RegexOptions.Compiled);
+    private readonly ConcurrentDictionary<string, (long Bytes, long Ticks, MapMetadata.Section[] Sections)> mapSections = new(StringComparer.OrdinalIgnoreCase);
+    private MapMetadata.Section[] MapSections(string mapFile)
+    {
+        var info = new FileInfo(mapFile);
+        if (mapSections.TryGetValue(mapFile, out var saved) && saved.Bytes == info.Length && saved.Ticks == info.LastWriteTimeUtc.Ticks) return saved.Sections;
+        var sections = MapMetadata.ReadSections(mapFile);
+        mapSections[mapFile] = (info.Length, info.LastWriteTimeUtc.Ticks, sections);
+        return sections;
+    }
+    private object CampaignMaps()
+    {
+        var maps = new List<object>();
+        if (!Directory.Exists(preferences.Maps)) return maps;
+        foreach (var file in Directory.GetFiles(preferences.Maps, "*.map").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        {
+            var name = Path.GetFileNameWithoutExtension(file);
+            if (!Regex.IsMatch(name, "^[a-z0-9_]+$") || geometries.ContainsKey(name)) continue;
+            // shared.map and campaign.map hold no scenario; any unreadable file is simply not listed.
+            try { var sections = MapSections(file); if (sections.Length > 1) maps.Add(new { name, sections = sections.Select(s => new { index = s.Index, bounds = s.Bounds }).ToArray() }); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or OverflowException or ArgumentException) { }
+        }
+        return maps;
+    }
+    private string SceneStateName(JsonElement message)
+    {
+        var name = message.GetProperty("map").GetString() ?? "";
+        return SectionSceneName.IsMatch(name) ? name : SceneName(message);
+    }
+    private (string Name, string MapFile, int? Section) SceneTarget(JsonElement message)
+    {
+        var name = message.GetProperty("map").GetString() ?? "";
+        var match = SectionSceneName.Match(name);
+        if (!match.Success)
+        {
+            name = SceneName(message);
+            var file = Path.Combine(preferences.Maps, name + ".map");
+            if (!File.Exists(file)) file = Path.Combine(preferences.Maps, "REMOVED_" + name + ".map");
+            return (name, file, null);
+        }
+        var map = match.Groups[1].Value; var section = int.Parse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+        var mapFile = Path.Combine(preferences.Maps, map + ".map");
+        if (geometries.ContainsKey(map) || !File.Exists(mapFile)) throw new IOException("Unknown campaign map.");
+        var sections = MapSections(mapFile);
+        if (sections.Length < 2 || section >= sections.Length) throw new IOException("Unknown campaign map section.");
+        return (name, mapFile, section);
     }
     private string SceneName(JsonElement message)
     {
         var name = message.GetProperty("map").GetString() ?? "";
         if (!Regex.IsMatch(name, "^[a-z0-9_]+$") || !geometries.ContainsKey(name)) throw new IOException("Unknown multiplayer map.");
         return name;
+    }
+    private async Task<string> LocalFileFor(string relative)
+    {
+        var parts = relative.Split('/');
+        if (parts.Length == 3 && parts[0] == "local-scene") return localScenes.Resolve(parts[1], parts[2]);
+        if (parts.Length == 3 && parts[0] == "input" && sources.TryGetValue(parts[1], out var source)) return parts[2] switch { "film.mov" => source.FilmPath, "map.map" => source.MapPath, _ => throw new FileNotFoundException(relative) };
+        if (parts[0] == "mcc-emblems" || relative.EndsWith("map-metadata.json")) throw new FileNotFoundException("Not a file: " + relative);
+        return localBitmaps.Contains(relative) ? await localBitmaps.Ensure(relative, preferences.Maps) : await Task.Run(() => assetStore.Ensure(relative));
     }
     private async void ResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
     {
@@ -670,7 +1139,9 @@ internal sealed class ViewerWindow : Window
             // Stream local binary inputs directly; avoid base64 copies over WebMessage.
             var stream = new ResponseStream(file, s => responses.TryRemove(s, out _)); responses[stream] = 0;
             var headers = $"Content-Type: {type}\r\nContent-Length: {stream.Length}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n";
-            headers += "Content-Security-Policy: default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self';\r\n";
+            // frame-src: the 3D frame may be served from its own host (docs/threading-plan.md); without this
+            // entry default-src blocks the cross-host iframe with a Chromium error page.
+            headers += "Content-Security-Policy: default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' " + FrameSources + ";\r\n";
             e.Response = browser.CoreWebView2.Environment.CreateWebResourceResponse(stream, 200, "OK", headers);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or OperationCanceledException)

@@ -13,7 +13,7 @@
 const f=Math.fround,EPS=f(1e-4);
 const clear=r=>{r.elapsed=0;r.duration=0;r.flags=0;};
 export function initializeNativeGraphTransition(){return {elapsed:0,duration:0,curve:0,flags:0};}
-export function advanceNativeGraphTransition(r,dt){
+function advanceNativeGraphTransition(r,dt){
  if(r.duration===0||(r.flags&2))return false;
  if(r.flags&1){
   r.elapsed=f(f(dt)+r.elapsed);
@@ -36,7 +36,7 @@ export function nativeGraphTransitionRatio(r){
  const m=x>0?x:0;
  return 1>m?m:1;
 }
-export function startNativeGraphTransitionRecord(r,up,seconds,dt){
+function startNativeGraphTransitionRecord(r,up,seconds,dt){
  seconds=f(seconds);const dir=up?1:0;
  if(!(seconds>EPS)){clear(r);return;}
  if(r.duration!==0&&dir===((r.flags&1)?1:0)&&EPS>Math.abs(f(seconds-r.duration)))return;

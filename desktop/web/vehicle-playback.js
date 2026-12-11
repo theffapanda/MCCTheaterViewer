@@ -94,10 +94,29 @@ function selection(definition,model,placement,regions){
 }
 // cameras: this map's slice/assets/vehicle-cameras.json entry (vehicle-camera.js), or null.
 // motion: {vehicles, graphs, rate} from slice/assets/vehicle-motion.json (vehicle-motion.js), or null.
+// The film stamps each simulation update with a clock, and during a recording hitch two consecutive updates carry the same tick
+// while the tick before or after has none (Sandtrap 0E2D9CA5: rows 17196, 17198, 17198 and 14904, 14904, 14906, each one a
+// single tick of travel). Read by tick, the vehicle stood still for one tick and covered two the next: it jerked forward. A motion
+// row sharing its tick with the next one is moved, with the consecutive rows beside it, into the nearest empty tick within
+// SAME_TICK_REACH rows (earlier rows back by one, else later rows forward by one); a pair with no empty tick nearby stays.
+// Inferred from the rows' even spacing, not from halo3.dll. HaloPrototype.vehicleSameTickRetime=false keeps the film's stamps.
+const SAME_TICK_REACH=8;
+function retimeSameTick(states){
+ if(root.HaloPrototype?.vehicleSameTickRetime===false)return states;
+ const out=states.slice(),move=(i,d)=>{const s=out[i];out[i]={...s,key:[s.key[0]+d,s.key[1]],filmKey:s.filmKey??s.key};};
+ for(let i=1;i<out.length;i++){if(out[i-1].key[0]!==out[i].key[0])continue;
+  // Back: rows j..i-1 are one a tick and the tick before row j is empty.
+  let j=i-1;while(j>0&&i-j<=SAME_TICK_REACH&&out[j].key[0]-out[j-1].key[0]===1)j--;
+  if(j===0||out[j].key[0]-out[j-1].key[0]>1){for(let k=j;k<i;k++)move(k,-1);continue;}
+  // Forward: rows i..j are one a tick and the tick after row j is empty.
+  j=i;while(j<out.length-1&&j-i<SAME_TICK_REACH&&out[j+1].key[0]-out[j].key[0]===1)j++;
+  if(j===out.length-1||out[j+1].key[0]-out[j].key[0]>1)for(let k=i;k<=j;k++)move(k,1);}
+ return out;
+}
 function create(timeline,assets,tracks=[],presentation=null,cameras=null,motion=null){
  if(timeline?.schema!=='halo3-film-vehicles/v1'||assets?.schema!=='halo3-playback-interactions/v1'||timeline.mapSha256!==assets.mapSha256)throw Error('Exact-map vehicle playback inputs required');
  const defs=new Map(assets.vehicles.map(d=>[d.id,d])),models=new Map(assets.models.map(m=>[m.id,m]));
- const rows=timeline.vehicles.map(v=>({v,position:v.states.filter(s=>s.position),orientation:v.states.filter(s=>s.orientation),scale:v.states.filter(s=>s.scale!==undefined),parent:v.states.filter(s=>s.parent!==undefined),attachment:v.states.filter(s=>s.attachment),regions:v.states.filter(s=>s.modelRegions),health:v.states.filter(s=>s.vitality?.health),shield:v.states.filter(s=>s.vitality?.shield),velocity:v.states.filter(s=>s.linearVelocity)}));
+ const rows=timeline.vehicles.map(v=>{const placed=v.states.filter(s=>s.position),retimed=retimeSameTick(placed),at=new Map(placed.map((s,i)=>[s,retimed[i]])),moved=v.states.map(s=>at.get(s)??s);return {v,all:moved,angular:moved.some(s=>s.angularVelocity),sim:null,position:retimed,orientation:moved.filter(s=>s.orientation),scale:v.states.filter(s=>s.scale!==undefined),parent:v.states.filter(s=>s.parent!==undefined),attachment:v.states.filter(s=>s.attachment),regions:v.states.filter(s=>s.modelRegions),health:v.states.filter(s=>s.vitality?.health),shield:v.states.filter(s=>s.vitality?.shield),velocity:moved.filter(s=>s.linearVelocity)};});
  const seats=new Map();
  // Recorded unit_exit_vehicle requests (event 13). Native apply 18008993C
  // starts unit action 13 -> control state 0x20, whose in-seat start
@@ -133,6 +152,84 @@ function create(timeline,assets,tracks=[],presentation=null,cameras=null,motion=
   }
   return {direction,key:a.key,trackId:span.trackId,occupied:!ended,holdKey:ended?at:null};
  }
+// Replicated orientation (11-30 "vehicles jitter back and forth"). A film row stores a vehicle's up as an 8-bit-per-axis cube
+ // direction and its forward as an 8-bit angle (halo3-quantization.js orientation, DLL 0x10FEAC): yaw in ~1.4 degree steps, tilt in
+ // ~0.5 degree steps. Drawn as recorded, a turning vehicle's yaw went 2, 2, 0, 2, 0 degrees a tick while its roll flipped sign.
+ // The engine never sets that orientation on the object while it is close: halo3.dll applies a replicated object update through
+ // 0x180055B38 -> 0x180057A24 (mode) -> 0x180057EA0 (apply):
+ //  - 0x180057A24: squared distance of the update position from the object's against a threshold (vehicle [0x180846C94] = 0.4 wu,
+ //    other objects 0.2, bipeds 0.8 / 1.5): beyond it mode 1 = set position, axes and velocities (0x180058890); inside it mode 3.
+ //  - mode 3 (0x180057EA0, not for bipeds): the object keeps its simulated transform. 0x180058B50 builds target x inverse(current),
+ //    takes the rotation's axis x angle x 5 [0x18084723C] limited to length 1 [0x180846EC0] (0x1800578A0) and the translation
+ //    x 0.9 [0x180846E40] limited to 0.05 [0x180846AA4]; an update that carries a linear velocity sets velocity = it + the
+ //    translation term, one that carries an angular velocity sets angular velocity = it + the rotation term (0x1803411A4).
+ //    The physics step then moves the object.
+ // Replayed here per vehicle life, tick by tick from its first row: the orientation turns by the angular velocity each tick, and
+ // a row with an angular velocity sets it to the recorded value + the rotation term toward the row's axes. Measured on Sandtrap
+ // 0E2D9CA5 (138,930 rows, 79,172 with an angular velocity): the replay stays 0.54 degrees (median; 3.0 at p99) from the rows and
+ // a turning Warthog's tick-to-tick change of yaw rate falls from 0.90 to 0.07 degrees.
+ // Reconstructed, not from the DLL (the engine has its Havok step here, which this viewer does not run):
+ //  - the position stays the recorded row's (16 bits an axis, even); the translation term is not replayed;
+ //  - "simulated position" for the mode 1 test = the previous row's position carried by its velocity;
+ //  - ORIENT_HOLD_TICKS without an angular velocity row stop the turn (the body would have come to rest or been updated);
+ //  - a row further than ORIENT_SNAP (0.2 rad, where the rotation term saturates at its limit) is taken as recorded (tumbling
+ //    vehicles: the engine gets there through the mode 1 position test).
+ // HaloPrototype.vehicleOrientationReplay=false draws the recorded axes. Lives without angular velocity rows (replays decoded
+ // before 11-30) draw the recorded axes.
+ const ORIENT_GAIN=5,ORIENT_LIMIT=1,ORIENT_WARP=.4,ORIENT_HOLD_TICKS=3,ORIENT_SNAP=.2;
+ const mat=o=>[o.forward,o.left,o.up],mmul=(A,B)=>[0,1,2].map(c=>[0,1,2].map(i=>A[0][i]*B[c][0]+A[1][i]*B[c][1]+A[2][i]*B[c][2])),mtr=A=>[0,1,2].map(c=>[0,1,2].map(i=>A[i][c]));
+ // Rotation vector (axis x angle) of a rotation matrix; zero for the identity and at the half turn (no axis from the skew part).
+ function rotationVector(R){const cosine=Math.max(-1,Math.min(1,(R[0][0]+R[1][1]+R[2][2]-1)/2)),angle=Math.acos(cosine);if(angle<1e-9)return [0,0,0];
+  const a=[R[1][2]-R[2][1],R[2][0]-R[0][2],R[0][1]-R[1][0]],l=Math.hypot(a[0],a[1],a[2]);return l<1e-12?[0,0,0]:[a[0]/l*angle,a[1]/l*angle,a[2]/l*angle];}
+ function rotationMatrix(w){const angle=Math.hypot(w[0],w[1],w[2]);if(angle<1e-12)return null;const x=w[0]/angle,y=w[1]/angle,z=w[2]/angle,c=Math.cos(angle),s=Math.sin(angle),C=1-c;
+  return [[c+x*x*C,y*x*C+z*s,z*x*C-y*s],[x*y*C-z*s,c+y*y*C,z*y*C+x*s],[x*z*C+y*s,y*z*C-x*s,c+z*z*C]];}
+ function orthonormal(R){const n=v=>{const l=Math.hypot(v[0],v[1],v[2])||1;return [v[0]/l,v[1]/l,v[2]/l];},x=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+  const f=n(R[0]),l=n(x(R[2],f));return [f,l,x(f,l)];}
+ // The life's replayed orientation up to tick t, one quaternion a tick from its first row to its last (NaN = none: parented,
+ // or before the first recorded axes).
+ function orientationFill(r,t){
+  let s=r.sim;if(!s){const first=r.all.length?r.all[0].key[0]:0,last=r.all.length?r.all.at(-1).key[0]:-1;
+   s=r.sim={start:first,end:last,count:0,q:new Float32Array(1024),i:0,R:null,w:[0,0,0],pp:null,pv:null,pt:0,last:null,parent:null};}
+  const to=Math.min(t,s.end);
+  while(s.start+s.count<=to){
+   const tick=s.start+s.count;
+   while(s.i<r.all.length&&r.all[s.i].key[0]<=tick){const row=r.all[s.i++];
+    if(row.parent!==undefined)s.parent=row.parent;
+    if(s.parent){s.R=null;s.pp=null;continue;}
+    let warp=false;
+    if(row.position&&!row.position.saturated){const p=row.position.xyz;
+     if(s.pp){const k=s.pv?tickSeconds*(tick-s.pt):0;warp=Math.hypot(p[0]-s.pp[0]-(s.pv?s.pv[0]*k:0),p[1]-s.pp[1]-(s.pv?s.pv[1]*k:0),p[2]-s.pp[2]-(s.pv?s.pv[2]*k:0))>ORIENT_WARP;}
+     s.pp=p;s.pt=tick;}
+    if(row.linearVelocity)s.pv=row.linearVelocity;
+    if(row.orientation&&(!s.R||warp)){s.R=mat(row.orientation);s.w=row.angularVelocity??(warp?s.w:[0,0,0]);s.last=tick;continue;}
+    if(!s.R||!row.angularVelocity)continue;
+    const e=row.orientation?rotationVector(mmul(mat(row.orientation),mtr(s.R))):[0,0,0],angle=Math.hypot(e[0],e[1],e[2]);
+    if(angle>ORIENT_SNAP){s.R=mat(row.orientation);s.w=row.angularVelocity;}
+    else{const k=angle*ORIENT_GAIN>ORIENT_LIMIT?ORIENT_LIMIT/angle:ORIENT_GAIN;s.w=[row.angularVelocity[0]+e[0]*k,row.angularVelocity[1]+e[1]*k,row.angularVelocity[2]+e[2]*k];}
+    s.last=tick;
+   }
+   if(s.count*4>=s.q.length){const grown=new Float32Array(s.q.length*2);grown.set(s.q);s.q=grown;}
+   const at=s.count*4;
+   if(s.R){const q=orientationQuaternion({forward:s.R[0],left:s.R[1],up:s.R[2]});s.q[at]=q[0];s.q[at+1]=q[1];s.q[at+2]=q[2];s.q[at+3]=q[3];
+    if(s.last!==null&&tick-s.last>=ORIENT_HOLD_TICKS)s.w=[0,0,0];
+    const step=rotationMatrix([s.w[0]*tickSeconds,s.w[1]*tickSeconds,s.w[2]*tickSeconds]);if(step)s.R=orthonormal(mmul(step,s.R));}
+   else s.q[at]=NaN;
+   s.count++;
+  }
+  if(t<s.start||!s.count)return null;
+  const at=Math.min(t-s.start,s.count-1)*4;if(Number.isNaN(s.q[at]))return null;
+  const q=[s.q[at],s.q[at+1],s.q[at+2],s.q[at+3]],l=Math.hypot(q[0],q[1],q[2],q[3])||1;return basis([q[0]/l,q[1]/l,q[2]/l,q[3]/l]);
+ }
+ function replicatedOrientation(r,clock){
+  if(!r.angular||root.HaloPrototype?.vehicleOrientationReplay===false||!Number.isFinite(clock))return null;
+  const k0=Math.floor(clock),fraction=clock-k0,a=orientationFill(r,k0);if(!a||fraction<=0)return a;
+  const b=orientationFill(r,k0+1);return b?interpolateOrientation(a,b,fraction):a;
+ }
+ // Idle pre-fill (prefillMotion): the replay in 256-tick steps while keep() allows; true once the life is filled to tick last.
+ function orientationPrefill(r,last,keep){
+  if(!r.angular||root.HaloPrototype?.vehicleOrientationReplay===false)return true;
+  for(;;){const s=r.sim,next=s?s.start+s.count:-Infinity,end=s?Math.min(last,s.end):last;if(s&&next>end)return true;if(!keep())return false;orientationFill(r,s?Math.min(end,next+255):r.all.length?Math.min(last,r.all[0].key[0]+255):last);if(!r.sim||!r.all.length)return true;}
+ }
  function orientationAt(r,key,path=new Set()){
   if(path.has(r.v.id))return null;path.add(r.v.id);
   const parent=latest(r.parent,key)?.parent,attachment=latest(r.attachment,key)?.attachment;
@@ -144,7 +241,7 @@ function create(timeline,assets,tracks=[],presentation=null,cameras=null,motion=
    if(!world||!node||!q)return null;
    return Object.fromEntries(['forward','left','up'].map(k=>[k,rotate(world,rotate(node.orientation,q.orientation(attachment.orientation)[k]))]));
   }
-  const recorded=latest(r.orientation,key)?.orientation;if(recorded)return recorded;
+  const recorded=(key[1]===Infinity?replicatedOrientation(r,key[0]):null)??latest(r.orientation,key)?.orientation;if(recorded)return recorded;
   if(r.v.scenarioPlacement){
    const[yaw,pitch,roll]=r.v.scenarioPlacement.rotationRadians,cy=Math.cos(yaw/2),sy=Math.sin(yaw/2),cp=Math.cos(-pitch/2),sp=Math.sin(-pitch/2),cr=Math.cos(roll/2),sr=Math.sin(roll/2);
    return basis([sr*cp*cy-cr*sp*sy,cr*sp*cy+sr*cp*sy,cr*cp*sy-sr*sp*cy,cr*cp*cy+sr*sp*sy]);
@@ -159,9 +256,9 @@ function create(timeline,assets,tracks=[],presentation=null,cameras=null,motion=
   if(!body?.centerOfMass||!camera)return null;
   return camera.centerOfMass(body,instance,body.node>=0?nodePose(model,body.node,new Set(),instance.nodePose):null);
  }
- function ultimateParent(instance,instances){
+ function ultimateParent(instance,find){
   let v=instance;const seen=new Set();
-  while(v?.parentDatum&&!seen.has(v.datum)){seen.add(v.datum);const p=instances.find(x=>x.datum===v.parentDatum);if(!p)break;v=p;}
+  while(v?.parentDatum&&!seen.has(v.datum)){seen.add(v.datum);const p=find(v.parentDatum);if(!p)break;v=p;}
   return v;
  }
  function velocityOf(datum,key){
@@ -192,16 +289,18 @@ function create(timeline,assets,tracks=[],presentation=null,cameras=null,motion=
   if(!life){life={start:r.v.start[0],next:r.v.start[0],distance:[],steering:[],driven:[],reverse:false,raw:new Map(),collision:null};motionLives.set(r.v.id,life);}
   return life;
  }
- // 0x1803BC1BC/0x1803BC0B0 per tick up to t: tire distance (unwrapped) and steering angle.
- function jeepAt(life,r,definition,profile,t){
-  const api=motionModule(),jeep=profile.humanJeep;
+ // Per tick up to t: wheel distance (unwrapped) and steering angle for the physics type's update
+ // (jeep 0x1803BC1BC/0x1803BC0B0, scout 0x1803BDBA4, fighter 0x1803BF658, chopper 0x1803C444C/0x1803C4150).
+ function hookAt(life,r,definition,profile,t){
+  const api=motionModule(),jeep=profile.humanJeep,scout=profile.alienScout,chopper=profile.chopper,control=jeep??scout??profile.alienFighter??chopper;
   while(life.next<=t){
    const tick=life.next,s=transformAt(r,tick),v=latest(r.velocity,[tick,Infinity])?.linearVelocity;
    const forward=s?.orientation.forward,speed=forward&&v?v[0]*forward[0]+v[1]*forward[1]+v[2]*forward[2]:0;
    life.reverse=speed< -REVERSE_SPEED?true:speed>REVERSE_SPEED?false:life.reverse;
    const aim=s?driverAim(r.v,definition,tick):null;let steering=life.steering.at(-1)??0;
-   if(s)steering=api.steeringStep(steering,api.steeringTarget(forward,s.orientation.up,aim??forward,jeep,life.reverse),jeep,tickSeconds);
-   life.distance.push((life.distance.at(-1)??0)+speed*tickSeconds);life.steering.push(steering);life.driven.push(!!aim);life.next++;
+   if(s){const target=api.steeringTarget(forward,s.orientation.up,aim??forward,control,(jeep||chopper)&&life.reverse);steering=scout?api.scoutSteeringStep(steering,target,scout):api.steeringStep(steering,target,control,tickSeconds);}
+   if(chopper)life.wheelSpeed=api.wheelSpeedStep(life.wheelSpeed??0,speed,chopper.wheelAcceleration.value,tickSeconds);
+   life.distance.push((life.distance.at(-1)??0)+(chopper?life.wheelSpeed:speed)*tickSeconds);life.steering.push(steering);life.driven.push(!!aim);life.next++;
   }
   const i=t-life.start;return {distance:life.distance[i],steering:life.steering[i],driven:life.driven[i]};
  }
@@ -227,32 +326,74 @@ function create(timeline,assets,tracks=[],presentation=null,cameras=null,motion=
   for(let tick=first+1;tick<=t;tick++){const raw=suspensionRaw(life,r,model,profile,collision,tick);bytes=bytes.map((b,i)=>api.smoothCompression(raw[i],b));}
   return bytes;
  }
+ // Idle pre-fill of the wheel distance / steering histories (11-28): hookAt fills a life from its start, so the first
+ // draw after a seek filled every vehicle's history up to the new tick (Sandtrap: tens of ms). The fill is hookAt's
+ // own, in tick order, over recorded inputs only, so a pre-filled history holds what the draw would have filled.
+ // Vehicles alive at the clock first, then by distance from it. Returns {state, filled, remaining}.
+ const motionPrefill={done:new Set(),ticks:0,ms:0,slices:0};
+ function prefillMotion(budgetMs=4,clock=0,lastTick=null){
+  const api=motionModule();if(!api||!motion?.vehicles)return {state:'no-motion'};
+  const end=r=>{const e=(r.v.end?.[0]??(Number.isFinite(lastTick)?lastTick+1:null));return e==null?null:e-1;};
+  const distance=r=>{const s=r.v.start[0],e=end(r)??Infinity;return clock<s?s-clock:clock>e?clock-e:-1;};
+  const todo=rows.filter(r=>!motionPrefill.done.has(r)).sort((a,b)=>distance(a)-distance(b));
+  const t0=performance.now();let filled=0;
+  for(const r of todo){
+   if(performance.now()-t0>=budgetMs)break;
+   const profile=motion.vehicles[r.v.tagIndex],graph=profile&&motion.graphs?.[profile.graph],definition=defs.get(r.v.tagIndex),last=end(r);
+   const hookOwner=profile&&(profile.humanJeep??profile.chopper??profile.alienScout??profile.alienFighter);
+   if(last!=null&&!orientationPrefill(r,last,()=>performance.now()-t0<budgetMs))continue;
+   if(!graph||!hookOwner||!definition||last==null||!Array.isArray(r.v.start)){motionPrefill.done.add(r);continue;}
+   const life=motionLife(r,profile);
+   while(life.next<=last&&performance.now()-t0<budgetMs){const before=life.next;hookAt(life,r,definition,profile,Math.min(last,life.next+63));filled+=life.next-before;}
+   if(life.next>last)motionPrefill.done.add(r);
+  }
+  motionPrefill.ticks+=filled;motionPrefill.ms+=performance.now()-t0;motionPrefill.slices++;
+  const remaining=rows.length-motionPrefill.done.size;
+  return {state:remaining?'filling':'complete',filled,remaining,vehicles:rows.length,ticks:motionPrefill.ticks,ms:motionPrefill.ms,slices:motionPrefill.slices};
+ }
  function motionPose(r,definition,model,result,base,clock,order){
   const api=motionModule(),profile=motion?.vehicles?.[r.v.tagIndex],graph=profile&&motion.graphs?.[profile.graph];
   if(!api||!graph||result.parentDatum)return null;
   const life=motionLife(r,profile),k0=Math.floor(clock),fraction=order===Infinity?clock-k0:0,k1=fraction>0?k0+1:k0;
   if(k0<life.start)return null;
   const lerp=(a,b)=>a+(b-a)*fraction;
-  let jeep=null,driven=false;
-  if(profile.humanJeep){
-   const a=jeepAt(life,r,definition,profile,k0),b=k1===k0?a:jeepAt(life,r,definition,profile,k1),c=profile.humanJeep.wheelCircumference.value;
-   const tire=c>0?api.wrapTire(lerp(a.distance,b.distance)%c,c):0;
-   jeep={frontTire:tire,rearTire:tire,steering:lerp(a.steering,b.steering)};driven=a.driven;
+  let jeep=null,chopper=null,steeringOnly=null,driven=false;
+  const hookOwner=profile.humanJeep??profile.chopper??profile.alienScout??profile.alienFighter;
+  if(hookOwner){
+   const a=hookAt(life,r,definition,profile,k0),b=k1===k0?a:hookAt(life,r,definition,profile,k1),steering=lerp(a.steering,b.steering);driven=a.driven;
+   if(hookOwner.wheelCircumference){const c=hookOwner.wheelCircumference.value,tire=c>0?api.wrapTire(lerp(a.distance,b.distance)%c,c):0;
+    if(profile.humanJeep)jeep={frontTire:tire,rearTire:tire,steering};else chopper={tire,steering};}
+   else steeringOnly=steering;
   }
   const collision=profile.suspension.length&&!(profile.havokVehiclePhysicsFlags&1)?motionCollision():null;
   let suspension=null;
   if(collision){const a=suspensionAt(life,r,model,profile,collision,k0),b=k1===k0?a:suspensionAt(life,r,model,profile,collision,k1);suspension=a.map((x,i)=>lerp(api.decode(x),api.decode(b[i])));}
-  const inputs={jeep,suspension},composed=api.compose({graph,vehicle:profile,base,inputs});
-  const source=['native-vehicle-overlays',jeep?'jeep-hook':null,suspension?'suspension':null].filter(Boolean).join('/');
+  const inputs={jeep,chopper,steering:steeringOnly,suspension},composed=api.compose({graph,vehicle:profile,base,inputs});
+  const source=['native-vehicle-overlays',jeep?'jeep-hook':chopper?'chopper-hook':steeringOnly!==null?'steering-hook':null,suspension?'suspension':null].filter(Boolean).join('/');
+  const hookSteering=jeep?.steering??chopper?.steering??steeringOnly,hookTire=jeep?.frontTire??chopper?.tire??null;
   return {nodes:composed.nodes,source,motion:{
    recompose:nodes=>api.compose({graph,vehicle:profile,base:nodes,inputs}).nodes,
-   summary:{source,tire:jeep?.frontTire??null,steering:jeep?.steering??null,steeringSource:jeep?driven?'recorded-driver-aim':'empty-driver-seat-straight':null,
-    tireSource:jeep?'recorded-linear-velocity-along-forward':null,suspension,suspensionSource:!profile.suspension.length?null:profile.havokVehiclePhysicsFlags&1?'havok-flag-skips-suspension':suspension?'map-collision-rays':'map-collision-unavailable',
+   summary:{source,tire:hookTire,steering:hookSteering,steeringSource:hookOwner?driven?'recorded-driver-aim':'empty-driver-seat-straight':null,
+    tireSource:hookTire!==null?'recorded-linear-velocity-along-forward':null,suspension,suspensionSource:!profile.suspension.length?null:profile.havokVehiclePhysicsFlags&1?'havok-flag-skips-suspension':suspension?'map-collision-rays':'map-collision-unavailable',
     applied:composed.applied.map(o=>o.name+'@'+Math.round(o.frame*1000)/1000),nativeVerified:false}},nativeVerified:false};
  }
- let cached=null;
+ let cached=null,partial=null;
  function sample(clock,order=Infinity){
   if(cached?.clock===clock&&cached.order===order)return cached;
+  const f=vehicleFrame(clock,order);for(const r of f.active)f.resolve(r);
+  cached={schema:'halo3-visible-vehicle-frame/v1',mapSha256:assets.mapSha256,clock,order,instances:[...f.resolved.values()],unsupported:f.unsupported,weaponHits:(timeline.weaponHits||[]).filter(e=>le(e.key,f.key)&&e.key[0]>=clock-60)};return cached;
+ }
+ // One vehicle (and its parent chain) at a tick, as sample() would resolve it. A seated
+ // player's per-tick history (grounding, footsteps) needs only its own vehicle; resolving
+ // every active vehicle per rider tick held Sandtrap's 16-player film in the first draw for
+ // 25 s and ran the 3D frame out of memory.
+ function vehicleAt(clock,order,datum){
+  if(cached?.clock===clock&&cached.order===order)return cached.instances.find(v=>v.datum===datum);
+  if(partial?.clock!==clock||partial.order!==order)partial={clock,order,frame:vehicleFrame(clock,order)};
+  const f=partial.frame;for(const r of f.active)if(r.v.datum===datum){const v=f.resolve(r);if(v)return v;}
+  return undefined;
+ }
+ function vehicleFrame(clock,order){
   const key=[clock,order],active=rows.filter(r=>le(r.v.start,key)&&(!r.v.end||!le(r.v.end,key))),byDatum=new Map(active.map(r=>[r.v.datum,r])),resolved=new Map(),unsupported=[];
   function resolve(r,path=new Set()){
    if(resolved.has(r.v.id))return resolved.get(r.v.id);if(path.has(r.v.id))return null;path.add(r.v.id);
@@ -279,8 +420,9 @@ function create(timeline,assets,tracks=[],presentation=null,cameras=null,motion=
     if(order===Infinity&&o&&clock>o.key[0]&&nextOrientation&&nextOrientation.key[0]>clock&&nextOrientation.key[0]-o.key[0]===1&&!(next&&next.key[0]<=nextOrientation.key[0]&&Math.hypot(...next.position.xyz.map((v,i)=>v-p.position.xyz[i]))>4)&&!r.parent.some(row=>!le(row.key,o.key)&&le(row.key,nextOrientation.key))){
      orientation=interpolateOrientation(o.orientation,nextOrientation.orientation,clock-o.key[0]);
     }
+    let replicated=null;if(order===Infinity&&(replicated=replicatedOrientation(r,clock)))orientation=replicated;
     if(!orientation&&v.scenarioPlacement){const[yaw,pitch,roll]=v.scenarioPlacement.rotationRadians;const cy=Math.cos(yaw/2),sy=Math.sin(yaw/2),cp=Math.cos(-pitch/2),sp=Math.sin(-pitch/2),cr=Math.cos(roll/2),sr=Math.sin(roll/2);orientation=basis([sr*cp*cy-cr*sp*sy,cr*sp*cy+sr*cp*sy,cr*cp*sy-sr*sp*cy,cr*cp*cy+sr*sp*sy]);}
-    transform={position,orientation:orientation??identity,scale:s?.scale??1};
+    transform={position,orientation:orientation??identity,scale:s?.scale??1};if(replicated)transformSource='recorded-world-position/replicated-orientation-replay';
    }else if(!p&&v.scenarioPlacement){
     const[yaw,pitch,roll]=v.scenarioPlacement.rotationRadians;const rz=basis([0,0,Math.sin(yaw/2),Math.cos(yaw/2)]),ry=basis([0,-Math.sin(pitch/2),0,Math.cos(pitch/2)]),rx=basis([Math.sin(roll/2),0,0,Math.cos(roll/2)]);
     transform={position:v.scenarioPlacement.position,orientation:compose({position:[0,0,0],orientation:rz,scale:1},compose({position:[0,0,0],orientation:ry,scale:1},{position:[0,0,0],orientation:rx,scale:1})).orientation,scale:s?.scale??(v.scenarioPlacement.scaleRaw||1)};transformSource='authored-scenario-placement';
@@ -308,13 +450,12 @@ function create(timeline,assets,tracks=[],presentation=null,cameras=null,motion=
    }else result.nodePose=aimPose;
    resolved.set(v.id,result);return result;
   }
-  for(const r of active)resolve(r);
-  cached={schema:'halo3-visible-vehicle-frame/v1',mapSha256:assets.mapSha256,clock,order,instances:[...resolved.values()],unsupported,weaponHits:(timeline.weaponHits||[]).filter(e=>le(e.key,key)&&e.key[0]>=clock-60)};return cached;
+  return {key,active,resolved,unsupported,resolve};
  }
  function sampleActor(track,clock,order,actor){
   const row=latest(track.attachments||[],[clock,order]),parent=row?.unitParent;
   if(!parent?.present)return actor;
-  const datum=typeof parent.datum==='number'?parent.datum.toString(16).padStart(8,'0'):parent.datum,vehicle=sample(clock,order).instances.find(v=>v.datum===datum);
+  const datum=typeof parent.datum==='number'?parent.datum.toString(16).padStart(8,'0'):parent.datum,vehicle=vehicleAt(clock,order,datum);
   const definition=defs.get(vehicle?.tagIndex),seat=definition?.seats[parent.seat],model=models.get(definition?.model.id),marker=model?.render.markers.find(g=>g.Name.key===seat?.MarkerName?.key)?.Markers?.[0];
   const node=marker&&nodePose(model,marker.NodeIndex,new Set(),vehicle?.nodePose);
   if(!vehicle||!seat||!marker||!node)return {...actor,position:null,status:'unresolved recorded vehicle seat'};
@@ -357,7 +498,7 @@ function create(timeline,assets,tracks=[],presentation=null,cameras=null,motion=
    // 0x1802146C0: track = tracks[min(prefer tight, count-1)], else the globals camera track. The
    // prefer-tight inputs (unit +0x172 bit 0, 0x1800F01A0) are not modelled; no packaged seat has two.
    const trackId=unitCamera.tracks.length?unitCamera.tracks[0]:cameras.globals?.defaultTrack??null;
-   const top=ultimateParent(vehicle,sample(clock,order).instances);
+   const top=ultimateParent(vehicle,d=>vehicleAt(clock,order,d));
    let focus=centerOfMassOf(vehicle),focusSource='vehicle-root-rigid-body-centre-of-mass';
    if(!cameraApi.driverFocus(flags)&&unitCamera.marker){
     const m=model.render.markers.find(g=>g.Name.key===unitCamera.marker)?.Markers?.[0],n=m&&nodePose(model,m.NodeIndex,new Set(),vehicle.nodePose);
@@ -373,7 +514,7 @@ function create(timeline,assets,tracks=[],presentation=null,cameras=null,motion=
  }
  // followingVelocity(datum, key): the ultimate parent's recorded linear velocity for the camera
  // acceleration replay; followingCenterOfMass(instance) for diagnostics.
- return{sample,sampleActor,followingVelocity:velocityOf,followingCenterOfMass:centerOfMassOf};
+ return{sample,sampleActor,followingVelocity:velocityOf,followingCenterOfMass:centerOfMassOf,prefillMotion};
 }
 const api={create,latest,rotate,basis,compose,nodePose,selection,turretPose,cameraTrackPose,interpolateOrientation};if(typeof module!=='undefined'&&module.exports)module.exports=api;root.HaloVehiclePlayback=api;
 })(globalThis);

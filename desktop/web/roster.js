@@ -19,10 +19,13 @@
    if(t.playerId==null||t.slot<0||t.team==null)continue;
    const rows=teams.get(t.playerId)||[];rows.push({key:t.start,team:t.team});teams.set(t.playerId,rows);
   }
+  const views=new Map();
   function atSlot(slot,key){
    const p=latest(slots.get(slot)||[],key);if(!p?.identifier||p.leftGame)return null;
    const team=latest(teams.get(p.identifier)||[],key)?.team??p.team??null;
-   return {...p,name:p.gamertag??p.name,team};
+   // Callers only read the result: keep one object per roster row and team.
+   let made=views.get(p);if(!made||made.team!==team)views.set(p,made={...p,name:p.gamertag??p.name,team});
+   return made;
   }
   function playersAt(key){return [...slots.keys()].map(slot=>atSlot(slot,key)).filter(Boolean);}
   const result={atSlot,playersAt,byId:(id,key)=>playersAt(key).find(p=>p.identifier===id)||null,ordered};

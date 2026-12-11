@@ -1,10 +1,12 @@
 import * as T from './three.module.js';
 import './native-particle-functions.js';
 import { nativeParticleMaterial,nativeMeshParticle } from './native-particle-material.js';
+import {particleRowsEnabled,ParticleRowSystem,particleSortInputs,loadParticleSortTable,particleRowHolder,MeshRowCollector} from './particle-rows.js';
 import {particleResourceLayer,markEffectResourcesChanged} from './particle-resource-identity.js';
 import { particleDisplacement,cachedTagScalar } from './particle-displacement.js';
 import {surfaceParticleEvents,nativeSurfaceBasis} from './native-surface-effects.js';
-import {NativeParticleSeed,nativeParticleWords,nativeParticleDraws,nativeEmitterSpawn,nativeSpawnSpeed,nativeDetonationDirection,standInSystemSeed} from './native-particle-spawn.js';
+import {particleInitialColor} from './native-particle-tint.js';
+import {NativeParticleSeed,nativeParticleWords,nativeParticleDraws,nativeEmitterSpawn,nativeSpawnSpeed,nativeDetonationDirection,detonationLocation,standInSystemSeed} from './native-particle-spawn.js';
 const Native=globalThis.HaloNativeFunctions;
 // Particle-model layers (IsParticleModel, style VelocityHorizontalParticleModels) draw an authored
 // mesh: the concrete/dirt/snow debris chunks a blast throws off a surface. This export carries only
@@ -45,13 +47,19 @@ export class GrenadeEffects {
   mesh.quaternion.setFromRotationMatrix(s.basis.makeBasis(s.x,s.y,s.z).multiply(s.turn.makeRotationZ(mesh.material.rotation||0)));
   return true;
  }
- orientVertical(mesh){
-  if(!this.camera)return;
-  this.verticalForward.copy(this.camera.position).sub(mesh.position).setZ(0);
+ // particle_render billboard type 4 (H3EK tags\shaders\particle_render_hlsl billboard_basis, _particle_billboard_type_screen_vertical):
+ // basis[0] = (0,0,1), basis[1] = normalize(cross(basis[0], position - Camera_Position)), basis[2] = cross(basis[0], basis[1]).
+ // The quad's X axis (the sprite corners' long side, scaled by aspect) is the vertical one; its 2D rotation turns it inside
+ // that plane as for orientParallel. Engine recording, Assembly tick 3970: the 8 x 2 collapse pulse stands as tall columns.
+ // HaloPrototype.verticalParticleBasis=false restores the earlier X = horizontal basis.
+ orientVertical(mesh,camera=this.camera){
+  if(!camera)return;
+  this.verticalForward.copy(camera.position).sub(mesh.position).setZ(0);
   if(this.verticalForward.lengthSq()<1e-8)return;
   this.verticalForward.normalize();this.verticalRight.crossVectors(this.verticalUp,this.verticalForward).normalize();
-  this.verticalBasis.makeBasis(this.verticalRight,this.verticalUp,this.verticalForward);
-  mesh.quaternion.setFromRotationMatrix(this.verticalBasis);
+  if(globalThis.window?.HaloPrototype?.verticalParticleBasis===false){this.verticalBasis.makeBasis(this.verticalRight,this.verticalUp,this.verticalForward);mesh.quaternion.setFromRotationMatrix(this.verticalBasis);return;}
+  this.verticalBasis.makeBasis(this.verticalUp,this.verticalRight.negate(),this.verticalForward);
+  mesh.quaternion.setFromRotationMatrix(this.verticalBasis.multiply((this.verticalTurn??=new T.Matrix4()).makeRotationZ(mesh.material.rotation||0)));
  }
  setAssets(data,textures){
   if(this.data===data&&this.textures===textures)return;
@@ -73,6 +81,8 @@ export class GrenadeEffects {
    const life=Math.max(layer.life||0,...(layer.lifeBounds||[])),peak=(layer.count||0)+Math.ceil((layer.rate||0)*Math.min(layer.duration||0,life));
    const capacity=Math.max(1,Math.min(1024,2*peak)),idle=[];this.materialPools.set(layer,idle);
    for(let i=0;i<capacity;i++){const material=nativeParticleMaterial(layer,textures);material.userData.preparedParticle=true;idle.push(material);this.idleMaterials++;this.warmup.add(this.primitive(layer,material));}
+   // Particle rows (11-20): a hidden row holder prepares the layer's instanced program before its first live system.
+   if(particleRowsEnabled()&&!this.meshLayer(layer))this.warmup.add(particleRowHolder(layer,textures).mesh);
   }
  }
  acquireMaterial(layer){const idle=this.materialPools.get(particleResourceLayer(layer));if(!idle?.length)return nativeParticleMaterial(layer,this.textures);this.idleMaterials--;const material=idle.pop(),u=material.userData.nativeUniforms;if(!material.userData.preparedParticle)this.idleOverflow--;material.userData.nativeParticleSource.layer=layer;material.color.setRGB(1,1,1);material.opacity=1;material.rotation=0;material.map.offset.set(0,0);material.map.repeat.set(1,1);u.nativeFrame.value.set(0,0,1,1);u.nativeFrameNext.value.set(0,0,1,1);u.nativeFrameBlend.value=0;u.nativeMirror.value.set(0,0);u.nativeScroll.value.set(0,0);u.nativePaletteV.value=0;u.nativeBlackPoint.value=0;u.nativeFrameUvScales.value.set(1,1);u.nativeSceneDepth.value=null;u.nativeDepthAvailable.value=0;u.nativeResolution.value.set(1,1);u.nativeCameraRange.value.set(.025,180);return material;}
@@ -113,10 +123,10 @@ export class GrenadeEffects {
  // Emitter frames known from native code: projectile detonations (0x18038AE84 markers) and
  // surface responses (0x14CDC0 descriptors). Flight effects keep the reconstructed spawn:
  // their marker rotation is not applied to the recorded projectile orientation.
- // Opt-in (HaloPrototype.nativeParticleSpawn=true) until matched against a native capture.
+ // HaloPrototype.nativeParticleSpawn=false restores the reconstructed spawn.
  nativeEmitterBasis(event){
   if(event.surface)return event.sampleBasis??null;
-  if(!event.definition&&event.kind)return layer=>nativeSurfaceBasis(nativeDetonationDirection(event,layer.location));
+  if(!event.definition&&event.kind)return layer=>nativeSurfaceBasis(nativeDetonationDirection(event,detonationLocation(event,layer)));
   return null;
  }
  // 0x180267C5C emitter-space spawn, continuing the stream left after the particle's words.
@@ -126,10 +136,23 @@ export class GrenadeEffects {
   const speed=nativeSpawnSpeed(cachedTagScalar(Native,p.velocity,birthInputs,birth));
   return {position:spawn.position,velocity:spawn.direction.map(v=>Math.fround(v*speed))};
  }
- remove(key,item){for(const sprite of item.sprites){this.releaseMaterial(sprite.userData.nativePoolLayer,sprite.material);this.group.remove(sprite);}this.instances.delete(key);}
+ // Mesh particles (Vertical, ParallelToDirection) are oriented quads: the row shader is a billboard, so they stay meshes.
+ meshLayer(layer){return layer.style==='Vertical'||nativeMeshParticle(layer);}
+ // Sort inputs of a layer (particle-rows.js particleSortInputs): the definition's tag is the effect path and the system
+ // index is the layer's position among its source event's layers (particle-sort-bias.json keys event:system).
+ sortLayer(layer,layerIndex,definition){const cache=this.sortLayers??=new WeakMap();let s=cache.get(layer);if(s)return s;let systemIndex=0;for(let i=0;i<layerIndex;i++)if(definition.layers[i].sourceEventIndex===layer.sourceEventIndex)systemIndex++;s={...layer,eventIndex:layer.sourceEventIndex,systemIndex};cache.set(layer,s);return s;}
+ remove(key,item){for(const sprite of item.sprites){this.releaseMaterial(sprite.userData.nativePoolLayer,sprite.material);this.group.remove(sprite);}for(const system of item.rowSystems?.values()||[])system.dispose();item.rowSystems?.clear();for(const c of item.meshRows?.values()||[])c.dispose();item.meshRows?.clear();this.instances.delete(key);}
  update(events,clock,order,rate,camera=this.camera){
-  const surfaces=surfaceParticleEvents(events,this.data||{},this.environmentProfile,this.surfaceSourceEvents,{clock,order});events=surfaces.events;
-  const active=new Set(),nativeSpawn=globalThis.window?.HaloPrototype?.nativeParticleSpawn===true;let effects=0,particles=0,unsupportedDetonations=0,unresolvedParticleLighting=0,unresolvedParticleEnvironment=0,unresolvedNativeSpawn=0,unresolvedParticleBillboards=0,unsupportedParticleModels=0;
+  // Particle rows (particle-rows.js, HaloPrototype.particleRows): screen-facing layers draw one row object per
+  // event x layer instead of a Sprite per particle; the per-particle evaluation below is unchanged and runs on
+  // detached Sprite carriers whose state is written into the rows (writeSpriteRow). A mode change rebuilds every event.
+  const rows=particleRowsEnabled();if(rows!==this.rowMode){for(const [key,item]of this.instances)this.remove(key,item);this.rowMode=rows;if(rows)loadParticleSortTable();}
+  let rowSystems=0,unresolvedSortInputs=0;
+  // surfacesElsewhere: the impact scene draws the detonation's surface response from the scene's
+  // dispatch (every map, particle models included); expanding the packaged routes here as well
+  // would draw those particles twice on the maps that carry them.
+  const surfaces=this.surfacesElsewhere?{events,resolved:0,unresolved:0,elsewhere:true}:surfaceParticleEvents(events,this.data||{},this.environmentProfile,this.surfaceSourceEvents,{clock,order});events=surfaces.events;
+  const active=new Set(),nativeSpawn=!!globalThis.window&&globalThis.window.HaloPrototype?.nativeParticleSpawn!==false;let effects=0,particles=0,unsupportedDetonations=0,unresolvedParticleLighting=0,unresolvedParticleEnvironment=0,unresolvedNativeSpawn=0,unresolvedParticleBillboards=0,unsupportedParticleModels=0;
   for(const event of events||[]){
    if(event.key[0]>clock||event.key[0]===clock&&event.key[1]>order)continue;
    const definition=event.definition||this.data?.effects[event.kind]?.[event.variant],age=(clock-event.key[0])/60;
@@ -151,7 +174,9 @@ export class GrenadeEffects {
     if(((layer.systemFlags||'')+' '+(layer.eventFlags||'')).includes('ParticlesDieWhenEffectEnds')&&age>=nativeEnd)continue;
     // Impact contour/area, debris and breakable-surface emitters need engine state: they
     // keep the reconstructed spawn and are counted.
-    const draws=nativeBasis&&layer.birthProperties?nativeParticleDraws(layer.shape):null;
+    // A location with no recorded basis would leave the emitter unrotated, so it keeps the
+    // reconstructed spawn too.
+    const draws=nativeBasis&&layer.birthProperties&&nativeBasis(layer,event.key[0])?nativeParticleDraws(layer.shape):null;
     if(nativeBasis&&!draws)unresolvedNativeSpawn++;
     const emissionAge=age-layer.delay,count=layer.count+Math.ceil(layer.rate*layer.duration);
     const maximumLife=Math.max(layer.life,...(layer.lifeBounds||[]));
@@ -159,13 +184,20 @@ export class GrenadeEffects {
     const indices=[];
     if(emissionAge<maximumLife)for(let i=0;i<layer.count;i++)indices.push(i);
     for(let i=first;i<count&&indices.length<1024;i++){const born=(i-layer.count)/Math.max(layer.rate,1);if(born>emissionAge)break;indices.push(i);}
+    const rowLayer=rows&&!this.meshLayer(layer);let system=null;
+    if(rowLayer){item.rowSystems??=new Map();system=item.rowSystems.get(layerIndex);if(!system){system=new ParticleRowSystem(layer,this.textures);item.rowSystems.set(layerIndex,system);this.group.add(system.mesh);}
+     const sort=particleSortInputs(this.sortLayer(layer,layerIndex,definition),definition.tag??null);if(!sort.resolved)unresolvedSortInputs++;
+     system.begin(event.position??event.sampleOrigin?.(layer,event.key[0])??[0,0,0],sort);system.begun=true;}
+    // Mesh layers: the native view's oriented rows (particle-rows.js MeshRowCollector), one per event x layer like a row system.
+    let meshRows=null;if(!rowLayer&&this.meshLayer(layer)){item.meshRows??=new Map();meshRows=item.meshRows.get(layerIndex);if(!meshRows){meshRows=new MeshRowCollector(layer,this.group);item.meshRows.set(layerIndex,meshRows);}
+     meshRows.begin(event.position??event.sampleOrigin?.(layer,event.key[0])??[0,0,0],particleSortInputs(this.sortLayer(layer,layerIndex,definition),definition.tag??null));meshRows.begun=true;}
     const slots=item.slots[layerIndex]??=[];let index=0;
     for(const i of indices){
      let sprite=slots[index];
      if(sprite&&sprite.userData.layerIndex!==layerIndex){this.releaseMaterial(sprite.userData.nativePoolLayer,sprite.material);this.group.remove(sprite);item.sprites.splice(item.sprites.indexOf(sprite),1);sprite=null;}
      if(!sprite){
       sprite=this.primitive(layer,this.acquireMaterial(layer));sprite.userData.nativePoolLayer=layer;
-      this.group.add(sprite);slots[index]=sprite;item.sprites.push(sprite);
+      if(!rowLayer)this.group.add(sprite);slots[index]=sprite;item.sprites.push(sprite);
       sprite.userData.layerIndex=layerIndex;
      }
      index++;used[layerIndex]=index;
@@ -216,11 +248,14 @@ export class GrenadeEffects {
      const bounds=layer.spriteBounds?.[0]||[-1,-1,2,2];
      if(sprite.isSprite)sprite.center.set(-bounds[0]/bounds[2],-bounds[1]/bounds[3]);
      sprite.scale.set(Math.max(0,p[1])*bounds[2]*Math.max(.01,p[7]),Math.max(0,p[1])*bounds[3],1);
-     if(layer.style==='Vertical')this.orientVertical(sprite);
-     const initialColor=(event.sampleInitialColor||this.initialColorProvider)?.({layer,event,birthClock,position:event.sampleBirthOrigin?event.sampleBirthOrigin(layer,birthClock):event.position});
+     if(layer.style==='Vertical')this.orientVertical(sprite,camera);
+     const initialColor=(event.sampleInitialColor||this.initialColorProvider||particleInitialColor)({layer,event,birthClock,position:event.sampleBirthOrigin?event.sampleBirthOrigin(layer,birthClock):event.position});
      const resolvedColor=Array.isArray(initialColor)&&initialColor.length>=4&&initialColor.every(Number.isFinite),tint=resolvedColor?initialColor:[1,1,1,0],gain=p[6]*2**tint[3];
      if(!resolvedColor&&layer.appearanceFlags?.includes('TintFromLightmap'))unresolvedParticleLighting++;
      sprite.material.color.setRGB(p[2]*gain*tint[0],p[3]*gain*tint[1],p[4]*gain*tint[2]);sprite.material.opacity=Math.max(0,Math.min(1,p[5]*(layer.appearanceFlags?.includes('IntensityAffectsAlpha')?p[6]:1)));
+     // particle_render kills a particle whose alpha is 0 in the vertex stage (H3EK
+     // particle_render_hlsl lines 468, 723): additive layers must not draw it as a bare quad.
+     if(sprite.material.opacity===0){sprite.visible=false;particles--;continue;}
      const animationRate=layer.birthProperties?cachedTagScalar(Native,layer.birthProperties.animationRate,birthInputs,birth):0;
      let frameNumber=(p[8]+animationRate*particleAge)*(layer.animationFlags?.includes('OneShot')?layer.frames.length-1:layer.frames.length);
      if(layer.animationFlags?.includes('CanAnimateBackwards')&&Math.floor(256*inputs[6])%2)frameNumber=layer.frames.length-frameNumber;
@@ -232,15 +267,22 @@ export class GrenadeEffects {
      uniforms.nativeFrameUvScales.value.set(layer.shaderOptions?.[8]?1/(startUv+(endUv-startUv)*(1+blend)/2):1,layer.shaderOptions?.[8]?1/(startUv+(endUv-startUv)*blend/2):1);
      uniforms.nativeMirror.value.set(layer.appearanceFlags?.includes('RandomUMirror')?Math.floor(256*inputs[4])%2:0,layer.appearanceFlags?.includes('RandomVMirror')?Math.floor(256*inputs[5])%2:0);
      uniforms.nativeScroll.value.set((layer.uvScroll?.X||0)*clock/60,(layer.uvScroll?.Y||0)*clock/60);
-     if(layer.nativeGpu){uniforms.nativeBlackPoint.value=Native.evaluateProperty(layer.nativeGpu,9,inputs);uniforms.nativePaletteV.value=Native.evaluateProperty(layer.nativeGpu,12,inputs);sprite.material.rotation=2*Math.PI*Native.evaluateProperty(layer.nativeGpu,7,inputs);}
+     if(layer.nativeGpu){uniforms.nativeBlackPoint.value=Native.evaluateProperty(layer.nativeGpu,9,inputs);uniforms.nativePaletteV.value=Native.evaluateProperty(layer.nativeGpu,12,inputs);sprite.material.rotation=2*Math.PI*Native.evaluateProperty(layer.nativeGpu,7,inputs);if(layer.style==='Vertical')this.orientVertical(sprite,camera);}
      // A velocity-aligned quad needs the viewing camera; without one it is not drawn.
-     if(sprite.isMesh&&layer.style!=='Vertical'){const v=birth.displacementCache.currentVelocity;if(!this.orientParallel(sprite,v&&(layer.coordinateSystem==='Local'?rotate(v):v),camera)){sprite.visible=false;particles--;unresolvedParticleBillboards++;}}
+     // Reconstructed spawns of still particles have no velocity to align with: use the birth direction.
+     if(sprite.isMesh&&layer.style!=='Vertical'){const v=birth.displacementCache.currentVelocity,local=layer.coordinateSystem==='Local',moving=v?.some(c=>c!==0);if(!this.orientParallel(sprite,moving?(local?rotate(v):v):rotate(d),camera)){sprite.visible=false;particles--;unresolvedParticleBillboards++;}}
+     // Row carrier: its world matrix as the scene update would form it (group x local), then its row.
+     if(system){sprite.updateMatrix();sprite.matrixWorld.multiplyMatrices(this.group.matrixWorld,sprite.matrix);system.pushSprite(sprite,sprite.material);}
+     // The quad's vertex = (uv - centre) in its plane: Vertical is the centred PlaneGeometry, ParallelToDirection the sprite-bounds one.
+     else if(meshRows&&sprite.visible){sprite.updateMatrix();sprite.matrixWorld.multiplyMatrices(this.group.matrixWorld,sprite.matrix);if(layer.style==='Vertical')meshRows.push(sprite,sprite.material,.5,.5);else meshRows.push(sprite,sprite.material,-bounds[0]/bounds[2],-bounds[1]/bounds[3]);}
     }
    }
    for(const [layerIndex,slots]of item.slots.entries())if(slots)for(let i=used[layerIndex]||0;i<slots.length;i++)slots[i].visible=false;
+   for(const system of item.rowSystems?.values()||[]){if(!system.begun)system.count=0;system.begun=false;system.end();if(system.count)rowSystems++;}
+   for(const c of item.meshRows?.values()||[]){if(!c.begun)c.count=0;c.begun=false;c.end();}
    for(const [id,birth]of item.births)if(birth.seen!==clock)item.births.delete(id);
   }
   for(const [key,item]of this.instances)if(!active.has(key))this.remove(key,item);
-  return {explosions:effects,explosionParticles:particles,unsupportedDetonations,...(nativeSpawn?{unresolvedNativeSpawn,unresolvedParticleBillboards}:{}),...(unsupportedParticleModels?{unsupportedParticleModels}:{}),unsupportedEffectComponents:this.data?.warnings?.length||0,unresolvedParticleLighting,unresolvedParticleEnvironment,resolvedSurfaceResponses:surfaces.resolved,unresolvedSurfaceResponses:surfaces.unresolved};
+  return {explosions:effects,explosionParticles:particles,rowSystems,particleRows:rows,unresolvedSortInputs,unsupportedDetonations,...(nativeSpawn?{unresolvedNativeSpawn,unresolvedParticleBillboards}:{}),...(unsupportedParticleModels?{unsupportedParticleModels}:{}),unsupportedEffectComponents:this.data?.warnings?.length||0,unresolvedParticleLighting,unresolvedParticleEnvironment,resolvedSurfaceResponses:surfaces.resolved,unresolvedSurfaceResponses:surfaces.unresolved};
  }
 }

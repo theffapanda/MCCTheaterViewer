@@ -23,9 +23,3 @@ export function armingMeterWidget(assets,{meter,firstPerson}){
 // rgb: the native "arming meter" color output, HUD state +0xDC = 0xFF000000 |
 // 0x0cfc8(team) * 255 per channel (0x1aad20..0x1aad78). Its alpha is 0xFF, so
 // widget flag "scale alpha by col. out A" (1024) scales alpha by 1.
-export function armingMeterPixels(image,assets,selection,rgb){
- if(!selection?.active)return null;
- const b=assets.bitmap,sprite={x:0,y:0,width:b.width,height:b.height};
- if(b.sequences.length)return null; // the authored bitmap has no sprite sequences
- return {width:sprite.width,height:sprite.height,pixels:scoreMeterPixels(image,sprite,rgb,selection.amount,selection.max,selection.widget.render)};
-}

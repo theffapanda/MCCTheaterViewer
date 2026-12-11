@@ -29,15 +29,24 @@ export class NativeFiringScene extends NativeImpactScene{
  // weapon, and 0x18028CDC0 resolves a weapon to its holder (parent_object_index).
  screenEffectPlacement(record,part,context={}){
   if(record.trackId===null)return {unsupported:'firing-owner-lifetime'};
-  if(record.attach.markerIndex!==null)return {unsupported:'staggered-marker-index-barrel-state'};
+  if(record.attach.markerIndex!==null&&!Number.isInteger(record.markerCounter))return {unsupported:'staggered-marker-index-barrel-state'};
   if(!part.location)return {unsupported:'firing-effect-marker-name'};
   const identity={weaponTagIndex:record.weaponTagIndex,weaponSlot:record.weaponSlot,creationKey:record.key};
-  let matrix=context.markerWorld?.(record.trackId,part.location,'third',context.markerFrame,identity),approximate=null;
+  let matrix=this.markerMatrix(record,part.location,'third',context,identity),approximate=null;
   // The followed first-person owner has no presented third-person gun. Its presented
   // first-person gun marker stands in for the game-state marker and is flagged.
-  if(!matrix&&record.trackId===context.firstPersonTrackId){matrix=context.markerWorld?.(record.trackId,part.location,'first',context.markerFrame,identity);approximate='first-person-marker-substitute';}
+  if(!matrix&&record.trackId===context.firstPersonTrackId){matrix=this.markerMatrix(record,part.location,'first',context,identity);approximate='first-person-marker-substitute';}
   if(!matrix)return {unsupported:'firing-screen-effect-third-person-marker-unavailable'};
   return {position:new T.Vector3(...(part.localPosition||[0,0,0])).applyMatrix4(matrix).toArray(),attached:true,ownerTrackId:record.trackId,approximate};
+ }
+ // Barrel flag StaggerFireAcrossMultipleMarkers: the effect is created at marker index = barrel state +0x1DE
+ // (0x1803676A1 -> 0x18014D31C) and its location takes instance (index % count) of the same-named markers
+ // (0x18014F921 / 0x18014F9EE; at most 16 gathered). Without a simulated counter there is no index.
+ markerMatrix(record,name,mode,context,identity){
+  if(record.attach.markerIndex===null)return context.markerWorld?.(record.trackId,name,mode,context.markerFrame,identity)??null;
+  if(!Number.isInteger(record.markerCounter))return null;
+  const all=context.markerInstances?.(record.trackId,name,mode,context.markerFrame,identity)||[];
+  return all.length?all[record.markerCounter%all.length]:null;
  }
  sync(source,events,tracks,recorderShots=null){
   if(this.tracks!==tracks){this.tracks=tracks;this.timelineKey=null;}
@@ -62,7 +71,7 @@ export class NativeFiringScene extends NativeImpactScene{
  }
  recordSupported(record){return record.trackId!==null;}
  resolveLayer(record,definition,layerIndex,e,context){
-  if(record.attach.markerIndex!==null)return {restricted:true,reason:'staggered-marker-index-barrel-state'};
+  if(record.attach.markerIndex!==null&&!Number.isInteger(record.markerCounter))return {restricted:true,reason:'staggered-marker-index-barrel-state'};
   if(e.coordinateSystem!==1)return {restricted:true,reason:e.coordinateSystem===0?'world-particle-birth-marker-history':'parent-particle-coordinate-system'};
   if(equipmentParticleInputs(e).some(slot=>slot===13||slot===14))return {restricted:true,reason:'firing-layer-needs-barrel-scale-inputs'};
   const [cameraMode=0,environment=0]=definition.layerRestrictions?.[layerIndex]??[];
@@ -71,7 +80,7 @@ export class NativeFiringScene extends NativeImpactScene{
   if(!view.allowed)return {restricted:true,reason:view.reason};
   const markerName=definition.layerLocations[layerIndex];
   if(!markerName)return {unsupportedLocation:true,reason:'firing-effect-marker-name'};
-  const matrix=context.markerWorld?.(record.trackId,markerName,view.firstPerson?'first':'third',context.markerFrame,{weaponTagIndex:record.weaponTagIndex,weaponSlot:record.weaponSlot,creationKey:record.key});
+  const matrix=this.markerMatrix(record,markerName,view.firstPerson?'first':'third',context,{weaponTagIndex:record.weaponTagIndex,weaponSlot:record.weaponSlot,creationKey:record.key});
   if(!matrix)return {unsupportedLocation:true,reason:'firing-marker-or-held-weapon-unavailable'};
   // Effect lightprobe (tag_test 0x140458916..AF7): an effect attached to an object
   // copies that object's render lighting (0x1408D32A0(object,1000.0)) unless effect

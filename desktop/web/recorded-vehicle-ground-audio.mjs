@@ -13,7 +13,7 @@ const kinds=new Set(['collision','scrape','suspension']);
  * output.records: existing mixer-compatible impulse cues with sample identity.
  * No current film is claimed to contain accepted vehicle contacts.
  */
-export function createRecordedVehicleGroundAudio(replay,ground,index=ground){
+function createRecordedVehicleGroundAudio(replay,ground,index=ground){
  const mapHash=replay?.map?.sha256,filmHash=replay?.film?.sha256,film=replay?.vehicles,source=replay?.nativeVehicleContacts;
  const stats={inputRecords:source?.records?.length||0,emitted:0,rejected:{},unsupported:['Native wheel contact, tire rolling, skid slip, continuous grinding and suspension compression are absent unless supplied in accepted contact records']};
  const reject=reason=>{stats.rejected[reason]=(stats.rejected[reason]||0)+1;};

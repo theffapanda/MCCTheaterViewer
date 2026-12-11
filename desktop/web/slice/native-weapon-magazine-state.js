@@ -64,9 +64,9 @@ const ANY='any';
 const cmp=(a,b)=>a[0]-b[0]||a[1]-b[1];
 const f32=Math.fround;
 // 0x1800F3A88 with the 0x1802C1CAC caller: frames / 30.0f, * ticks per second, round half away.
-export function framesToTicks(frames,tps=TPS){const s=f32(frames/ANIM_FPS),x=f32(f32(tps)*s);return Math.trunc(f32(x+(x>=0?0.5:-0.5)));}
+function framesToTicks(frames,tps=TPS){const s=f32(frames/ANIM_FPS),x=f32(f32(tps)*s);return Math.trunc(f32(x+(x>=0?0.5:-0.5)));}
 // 0x1800F3A88(seconds) directly (float32 seconds * ticks per second, round half away).
-export function secondsToTicks(seconds,tps=TPS){const x=f32(f32(tps)*f32(seconds));return Math.trunc(f32(x+(x>=0?0.5:-0.5)));}
+function secondsToTicks(seconds,tps=TPS){const x=f32(f32(tps)*f32(seconds));return Math.trunc(f32(x+(x>=0?0.5:-0.5)));}
 // Interrupt helper 0x180092504(weapon, _, flag): when 0x180362EA0 reports a busy
 // magazine, its +0x240 transfer timer (0x180366354: states 1..3, else -1) decides
 // 0x180363FCC(weapon, 0 <= timer <= 0x1800F3A88([0x180846B30] = 0.1f)). Flag 1
@@ -74,7 +74,7 @@ export function secondsToTicks(seconds,tps=TPS){const x=f32(f32(tps)*f32(seconds
 // transfer before every magazine is reset (0x18036A57C, 0x180368274, 0x18036ACD4).
 // All other cancel callers (event 15 field00 0x1800917F3/0x1800918A5, weapon switch
 // 0x1803AF9C0, actions 0x1803B08C3/0x1803B1EE7/0x1803B4FA9/0x1803B4FCF) pass 0.
-export const INTERRUPT_COMPLETE_SECONDS=0.1;
+const INTERRUPT_COMPLETE_SECONDS=0.1;
 export const CHAMBER_GATE='weapon idle gate 0x180364D4C: barrel bytes +0x218 == 0 && +0x224 == 0 && (int16)+0x17C <= 2 (barrel/weapon state not in films)';
 // Melee apply 0x18008AFDC: biped entity (0x180052070 mask 1), unit +0x110 bit 2 clear,
 // payload word +2 (film field02, decode 0x18008AF7C) != 1 (0x18008B0AD), then
@@ -83,8 +83,8 @@ export const CHAMBER_GATE='weapon idle gate 0x180364D4C: barrel bytes +0x218 == 
 // the simulation type; the film header carries it (replay.gameOptions.gameSimulation)
 // and playback keeps it (H3EK 1402422B2 replaces only the playback word +0x150).
 export const SIMULATION_DIST_CLIENT=4;
-export const MELEE_GATE='melee apply 0x18008AFDC latency gate: player(+0x178) byte +0x47 < 0x1800F3A88(0.2f) is only skipped when game options simulation (+0x11) == 4; this film is not simulation 4 and the player latency byte is not in films';
-export const MELEE_PAYLOAD_GATE='melee apply 0x18008AFDC refuses payload word +2 (field02) == 1 (0x18008B0AD)';
+const MELEE_GATE='melee apply 0x18008AFDC latency gate: player(+0x178) byte +0x47 < 0x1800F3A88(0.2f) is only skipped when game options simulation (+0x11) == 4; this film is not simulation 4 and the player latency byte is not in films';
+const MELEE_PAYLOAD_GATE='melee apply 0x18008AFDC refuses payload word +2 (field02) == 1 (0x18008B0AD)';
 // Replicated rounds hold (dist-client prediction). 0x180363350(weapon): when game options
 // simulation (+0x11) == 4, weapon byte +0x17B = min(255, 0x1800F3A88([0x180A45CB8])); the
 // float is 1.0f (0x1800241FB stores xmmword 0x1808488F0 = {0.25, 0.1, 1.0, 0.66} at
@@ -94,7 +94,7 @@ export const MELEE_PAYLOAD_GATE='melee apply 0x18008AFDC refuses payload word +2
 // keep the native value. The weapon update 0x18035F828 decrements +0x17B (0x18035FFA1,
 // before the magazine update) and at 0 copies shadow -> live (0x18036329C). With +0x17B
 // == 0 the replicated rounds overwrite the live value directly.
-export const PREDICTION_HOLD_SECONDS=1.0;
+const PREDICTION_HOLD_SECONDS=1.0;
 // Event apply slot +0x60 of the event vtables (name getter at +0).
 // weapon_fire apply 0x1800910D0 (vtable 0x1807683F0, name 0x18008FBC8 "weapon_fire"):
 // unit entity (mask 0x1003, +0x110 bit 2 clear), payload slot (weaponSlotPlusOne-1) must be the
@@ -138,6 +138,8 @@ function iterate(graph,[mode,cls,type],block,label){
  }
  return null;
 }
+// The same lookup for other graphs (the unit's third-person overlays in recorder-fire-simulation.js).
+export function graphEntry(graph,path,block,label){return iterate(graph,path,block,label);}
 // 0x1802C1B58 -> 0x18022E28C. Returns the animation 0x1802C1CAC would time.
 export function resolveReloadAnimation(assets,weaponTagIndex,{representation=0,dual=false,label}={}){
  const w=assets?.weapons?.[weaponTagIndex];if(!w)return {animation:null,reason:'weapon-definition-missing'};
@@ -187,9 +189,9 @@ function inventoryFor(row,slot){
 //    with K from the same 0x18036A394 timers, accepted only when a bit-12 press edge of that
 //    player lies in [start - LOCAL_EDGE_WINDOW, start]. Timers, finish, interrupts and holds
 //    are then the native rules used for event-15 reloads.
-export const LOCAL_EDGE_WINDOW=8;
-export const LOCAL_START_PROVENANCE='film-anchored: recorder (authority 1) slot-state transfer row T, start = T - K + 1 (0x18036A394), corroborated by a bit-12 press edge (E7C68 -> E816A -> 0x18034F056)';
-export const LOCAL_START_UNRESOLVED='recorder reload start: unit control queue 0x18034DDE4 (+0x23C/+0x240) delay between the press edge and 0x180379C08 not traced; start anchored to the film transfer row';
+const LOCAL_EDGE_WINDOW=8;
+const LOCAL_START_PROVENANCE='recorder bit-12 press edge + 1 tick (E7C68 -> E816A -> 0x18034F056; measured on halo3.dll magazine state, film 6eef7f40, 40 of 40), for a press that the slot-state transfer row T confirms (T - K + 1 within the edge window)';
+const LOCAL_START_UNRESOLVED='recorder reload start: the acceptance of a press (unit control queue 0x18034DDE4, +0x23C/+0x240, and 0x180379C08) is not traced; only presses followed by a film transfer row become records';
 export function recorderReloadRequests(replay,assets,tps=TPS){
  const out={requests:[],unmatched:[]};
  const go=replay?.gameOptions,local=go?.localMachineIdentifier;if(!go||!local||!assets?.weapons)return out;
@@ -222,11 +224,16 @@ export function recorderReloadRequests(replay,assets,tps=TPS){
    if(cmp([start,-1],t.start)<0){out.unmatched.push({key:row.key,trackId:t.id,reason:'start before track'});continue;}
    const edge=playerEdges.filter(c=>c<=start&&start-c<=LOCAL_EDGE_WINDOW).at(-1);
    if(edge==null){out.unmatched.push({key:row.key,trackId:t.id,reason:'no bit-12 press edge in ['+(start-LOCAL_EDGE_WINDOW)+', '+start+']'});continue;}
+   // The reload starts on the tick after the press edge: halo3.dll's magazine state +0x230 left 0 on edge + 1
+   // for 40 of 40 pressed reloads of the recorder in the full recording of film 6eef7f40 (the 41st start had no
+   // press: the empty magazine's own reload). Its transfer then lands K - 1 ticks later and the film's refill row
+   // T, the authority's echo, 0 to 3 ticks after that, which is why T - K + 1 read 0 to 3 ticks late.
+   const begins=edge+1;
    // Weapon must be the same at the start (no swap between start and transfer).
-   const startRow=inv.slice(0,i).filter(r=>r.key[0]<=start).at(-1);
+   const startRow=inv.slice(0,i).filter(r=>r.key[0]<=begins).at(-1);
    if(!startRow||startRow.primary!==row.primary||startRow.weapons?.[row.primary]?.tagIndex!==w.tagIndex){out.unmatched.push({key:row.key,trackId:t.id,reason:'weapon changed before transfer'});continue;}
-   out.requests.push({name:'weapon_reload',clock:start,order:-1,participants:[{datum:t.datum,slot:t.slot}],payload:{field00:0,field01:1,field02:0},
-    local:{pressEdge:edge,delay:start-edge,transferRow:[...row.key],expectedTransferTick:row.key[0]}});
+   out.requests.push({name:'weapon_reload',clock:begins,order:-1,participants:[{datum:t.datum,slot:t.slot}],payload:{field00:0,field01:1,field02:0},
+    local:{pressEdge:edge,delay:1,anchoredStart:start,transferRow:[...row.key],expectedTransferTick:row.key[0]}});
   }
  }
  return out;

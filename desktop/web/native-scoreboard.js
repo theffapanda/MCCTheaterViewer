@@ -64,7 +64,7 @@
   //   playback (1800F01A0 = game options +0x160): the user's director object (tls +0x188
   //   + user*0x180) vfunc 0 == 1 and !180131A98    -> unresolved (viewer camera state)
   // Unresolved conditions keep it closed unless the caller opts in explicitly.
-  const RESPAWN_EVENT = '0:21', SCOREBOARD_SPAWN_SECONDS = 1;
+  const RESPAWN_EVENT = '0:21', SCOREBOARD_SPAWN_SECONDS = 1, timerZeros = new WeakMap();
   function respawnState(replay, viewer, clock, order, rate) {
     if (viewer?.cameraMode && !['first', 'death'].includes(viewer.cameraMode)) return {open: false, reason: 'camera-not-player-pov'};
     if (!viewer?.playerId) return {open: false, reason: 'no-viewer-player'};
@@ -72,11 +72,20 @@
     const slot = (replay.players || []).find(p => p.identifier === viewer.playerId)?.slot;
     const start = viewer.deathStart;
     if (!Number.isInteger(slot) || !Array.isArray(start)) return {open: false, reason: 'death-unresolved'};
-    let zero = null;
-    for (const e of replay.events || []) {
-      if (e.name !== 'game_engine' || e.clock < start[0]) continue;
-      const p = e.payload || {};
-      if (`${p.category}:${p.eventId}` === RESPAWN_EVENT && p.field0c === slot && p.field10 === slot) { zero = e.clock; break; }
+    // The scan is the same for every frame of one death: kept per (replay, slot, death start). It ran over
+    // every film event on each frame of the death camera before.
+    let byDeath = timerZeros.get(replay);
+    if (!byDeath) timerZeros.set(replay, byDeath = new Map());
+    const zeroKey = slot + ':' + start[0];
+    let zero = byDeath.get(zeroKey);
+    if (zero === undefined) {
+      zero = null;
+      for (const e of replay.events || []) {
+        if (e.name !== 'game_engine' || e.clock < start[0]) continue;
+        const p = e.payload || {};
+        if (`${p.category}:${p.eventId}` === RESPAWN_EVENT && p.field0c === slot && p.field10 === slot) { zero = e.clock; break; }
+      }
+      byDeath.set(zeroKey, zero);
     }
     if (zero === null) return {open: false, reason: 'no-recorded-respawn-timer'};
     const tick = Math.floor(clock), seconds = Math.min(1023, Math.max(0, Math.trunc((zero - tick) / rate)));
@@ -84,7 +93,10 @@
     if (!(tick > 3 * rate)) return {open: false, reason: 'game-start-guard'};
     const unresolved = ['player-flags-1-and-0x2000', 'theater-director-object'];
     if (viewer.allowUnresolvedRespawnConditions !== true) return {open: false, reason: 'respawn-trigger-unresolved-inputs', seconds, unresolved};
-    return {open: true, trigger: 'respawn', seconds, timerZero: zero, unresolved};
+    // First tick with respawn seconds <= 1: trunc((zero - t) / rate) <= 1. The screen's widgets fade in from there
+    // (fade_in_250; engine recording, Assembly asq_descent, timer zero 2229: countdown shows 1 from 2110, board first
+    // visible ~2118, full ~2125).
+    return {open: true, trigger: 'respawn', seconds, timerZero: zero, opensAt: zero - 2 * rate + 1, unresolved};
   }
 
   function playerTrack(replay, id, clock, order) {
@@ -112,7 +124,7 @@
     let open = openState(data, clock, order, rate);
     if (!open.open && open.reason === 'in-round' && viewer) {
       const respawn = respawnState(replay, viewer, clock, order, rate);
-      open = respawn.open ? {...respawn, engineState: 1, elapsedMs: null} : {...open, respawn};
+      open = respawn.open ? {...respawn, engineState: 1, elapsedMs: (clock - respawn.opensAt) * 1000 / rate} : {...open, respawn};
     }
     if (!open.open) return {visible: false, ...open};
     if (!data.playerStats || !data.teamStats) return {visible: false, reason: 'statborg-channels-unrecorded'};
@@ -124,7 +136,8 @@
       const track = playerTrack(replay, p.identifier, clock, order), row = latest(data.playerStats[p.identifier], clock, order);
       const look = appearance(track, clock, order);
       return {type: 'player', id: p.identifier, slot: p.slot, name: p.gamertag, serviceTag: p.serviceTag || '',
-        team: Number.isInteger(track?.team) ? track.team : -1, colorIndex: look?.channels?.[0] ?? null,
+        team: Number.isInteger(track?.team) ? track.team : -1, // Recorded selectors are palette index + 1 (halo3.dll encoder 18003DCB8).
+        colorIndex: Number.isInteger(look?.channels?.[0]) ? look.channels[0] - 1 : null,
         dead: deadGate && !hasUnit(replay, p.identifier, clock, order),
         // Recorded emblem info (player datum +B8), sampled at this cursor.
         emblemFields: Array.isArray(look?.fields) ? [...look.fields] : null, row};
@@ -165,7 +178,16 @@
       // Team games tint player and team rows from the team lists.
       r.tint = teams ? {table: 'team', index: r.team} : {table: 'player', index: r.colorIndex};
     }
-    return {visible: true, ...open, group: variant?.roundCount > 1 ? 'round_score' : 'score', teams, finished,
+    // Screen message once the game is finished: multiplayer\in_game_multiplayer_messages state_game_over_won_team /
+    // _won_ffa ("#winning_team wins!" / "#winning_player wins!"; the _lost_ strings read the same) or state_game_over_tied
+    // ("Tie game!"). MCC film playback shows it above the title (Capture recordings: "Blue Team wins!"). The winner is the
+    // one entry in first place; several entries in first place are a tie. Other engine states' messages are not reproduced.
+    let result = null;
+    if (finished) {
+      const first = (teams ? teamRows : players).filter(r => r.placeIndex === 0);
+      result = first.length !== 1 ? {kind: 'tie'} : teams ? {kind: 'team', team: first[0].team} : {kind: 'player', id: first[0].id, name: first[0].name};
+    }
+    return {visible: true, ...open, group: variant?.roundCount > 1 ? 'round_score' : 'score', teams, finished, result,
       rows: rows.map(({row, ...r}) => r)};
   }
   root.HaloNativeScoreboard = {sample, openState, respawnState};

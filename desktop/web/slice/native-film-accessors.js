@@ -40,6 +40,7 @@ function stableDigest(value){
  return h1.toString(16).padStart(8,'0')+h2.toString(16).padStart(8,'0');
 }
 
+import {hingedObjects} from './native-hinged-objects.js';
 export function createNativeFilmAccessors(replay,{checkpointInterval=600,deviceAssets=null}={}){
  if(replay?.schema!=='halo3-diagnostic-playback/v1')throw Error('Decoded replay required');
  const inputs=replay.nativeFilmInputs;
@@ -173,6 +174,7 @@ export function createNativeFilmAccessors(replay,{checkpointInterval=600,deviceA
  }
  const none={value:null,key:null,source:'unresolved'};
  function deviceState(lifetimeId,tick,order=Infinity){
+  if(typeof lifetimeId==='string'&&lifetimeId.startsWith('hinged:')){const o=hinged().get(lifetimeId);return o?hingedState(o,tick,order):null;}
   const d=devices.get(lifetimeId);if(!d)return null;
   const key=[tick,order];if(!live({start:d.start,end:d.end},key))return {lifetimeId,objectId:d.datum,live:false};
   const rows=resolveDevice(d),i=lastAtOrBefore(rows,key),row=rows[i]??{};
@@ -190,11 +192,26 @@ export function createNativeFilmAccessors(replay,{checkpointInterval=600,deviceA
  // scenarioPlacement is creation.scenarioPlacement (13 bits minus one, base
  // creation 0x562e4); which scenario block it indexes (machines vs controls
  // vs terminals) follows the object type of tagIndex and is not traced here.
- function devicePlacements(){return [...devices.values()].map(d=>{const pl=placementOf(d);return {lifetimeId:d.id,objectId:d.datum,salt:d.salt,index:d.index,tagIndex:d.tagIndex,scenarioPlacement:d.creation.scenarioPlacement,variantIndex:d.creation.variantIndex,start:d.start,end:d.end,source:'film-replicated',
+ // Hinged map objects (slice/native-hinged-objects.js) ride the device channel: one entry per hinged placement, live for
+ // the whole film, whose state says whether a recorded damage response has freed its hinges and how many ticks ago.
+ let hingedRows=null;
+ function hinged(){return hingedRows??=new Map((deviceAssets?hingedObjects(replay,deviceAssets):[]).map(o=>[o.id,o]));}
+ function hingedState(o,tick,order){
+  // The game the tick is in (a film with a restart has several; each has its own release and swing).
+  let game=null;for(const g of o.games||[])if(tick>=g.start&&tick<g.end){game=g;break;}
+  const r=game?game.release:o.release,swing=game?game.swing:o.swing,released=!!r&&(tick>r.tick||tick===r.tick&&order>=r.order);
+  return {lifetimeId:o.id,objectId:r?.datum??null,tagIndex:o.placement.tagIndex,scenarioPlacement:o.placement.index,variantIndex:-1,live:true,
+   hinged:{released,section:r?.section??null,response:r?.response??null,frame:released?Math.min(swing.frames.length-1,tick-r.tick):0,frames:swing?.frames.length??0,releaseTick:r?.tick??null},
+   position:none,positionGroupPosition:none,power:none,powerGroupPower:none,presentationPosition:null};
+ }
+ const hingedPlacements=()=>[...hinged().values()].map(o=>({lifetimeId:o.id,objectId:o.release?.datum??null,tagIndex:o.placement.tagIndex,scenarioPlacement:o.placement.index,variantIndex:-1,start:[0,0],end:null,
+  source:o.release?'film-event':'scenario',placement:{status:'matched',block:o.placement.kind,tag:o.placement.tag}}));
+ function devicePlacements(){return [...devices.values()].map(deviceRow).concat(hingedPlacements());}
+ function deviceRow(d){return [d].map(d=>{const pl=placementOf(d);return {lifetimeId:d.id,objectId:d.datum,salt:d.salt,index:d.index,tagIndex:d.tagIndex,scenarioPlacement:d.creation.scenarioPlacement,variantIndex:d.creation.variantIndex,start:d.start,end:d.end,source:'film-replicated',
   placement:pl.status==='matched'?{status:'matched',block:pl.block,tag:pl.entry.tag,position:pl.entry.position,rotationRadians:pl.entry.rotationRadians,scale:pl.entry.scale,variant:pl.entry.variant,positionGroup:pl.entry.positionGroup,powerGroup:pl.entry.powerGroup,
    groupOwnership:pl.entry.positionGroup<0?'private-owned-group':'scenario-group',definition:{group:pl.definition.group,animationGraph:pl.definition.animationGraph,machine:pl.definition.machine,control:pl.definition.control,
-   positionTransitionTime:pl.definition.positionTransitionTime,positionAccelerationTime:pl.definition.positionAccelerationTime,powerTransitionTime:pl.definition.powerTransitionTime,powerAccelerationTime:pl.definition.powerAccelerationTime}}:{status:pl.status,reason:pl.reason??null,block:pl.block??null}};});}
- function sampleDevices(tick,order=Infinity){return [...devices.keys()].map(id=>deviceState(id,tick,order)).filter(s=>s?.live);}
+   positionTransitionTime:pl.definition.positionTransitionTime,positionAccelerationTime:pl.definition.positionAccelerationTime,powerTransitionTime:pl.definition.powerTransitionTime,powerAccelerationTime:pl.definition.powerAccelerationTime}}:{status:pl.status,reason:pl.reason??null,block:pl.block??null}};})[0];}
+ function sampleDevices(tick,order=Infinity){return [...devices.keys(),...hinged().keys()].map(id=>deviceState(id,tick,order)).filter(s=>s?.live);}
 
  // ---- Events consumers may need (film-replicated payloads, raw) ----------
  const eventsOfType=type=>(replay.events??[]).filter(e=>e.type===type).map(e=>({key:[e.clock,e.order],update:e.update,name:e.name,payload:e.payload,participants:e.participants,sourceBit:e.sourceBit,source:'film-replicated'}));

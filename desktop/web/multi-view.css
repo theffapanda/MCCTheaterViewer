@@ -1,0 +1,57 @@
+/* Multi-view (multi-view.js): first-person tiles over the stage. */
+.multi-view{position:absolute;inset:0;z-index:40;display:flex;flex-direction:column;background:#0c1010;color:#f8f6ef;font:13px/1.3 'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;pointer-events:auto}
+.multi-view[hidden]{display:none}
+.multi-view-bar{display:flex;align-items:center;gap:8px;padding:6px 8px;flex:none;min-height:38px}
+.multi-view-filters{display:flex;gap:6px;flex-wrap:wrap}
+.multi-view-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border:1px solid #ffffff35;border-radius:6px;background:#111914;color:#f8f6ef;font:inherit;cursor:pointer}
+.multi-view-chip:hover{background:#222c25}
+.multi-view-chip[aria-pressed="true"]{background:#e7bb72;border-color:#e7bb72;color:#2a1f08}
+.multi-view-chip[hidden]{display:none}
+.multi-view-hint{flex:1;min-width:0;text-align:right;color:#b2beb7;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.multi-view-dot{display:inline-block;width:9px;height:9px;border-radius:2px;flex:none}
+.multi-view-dot[hidden]{display:none}
+.multi-view-main{flex:1;min-height:0;display:flex;flex-wrap:wrap;gap:6px;justify-content:center;align-content:center;padding:0 6px 6px}
+.multi-view-main.stacked{flex-direction:column;flex-wrap:nowrap;align-items:center}
+.multi-view-strip{flex:none;display:flex;gap:6px;justify-content:center;padding:0 6px 6px}
+.multi-view-strip[hidden]{display:none}
+.multi-view-tile{position:relative;flex:none;padding:0;margin:0;border:2px solid var(--mv-team,#ffffff35);border-radius:4px;background:#000;overflow:hidden;cursor:pointer;color:inherit;font:inherit;box-sizing:border-box}
+.multi-view-tile.selected{box-shadow:0 0 0 2px #e7bb72}
+.multi-view-tile:focus-visible{outline:2px solid #f8f6ef;outline-offset:1px}
+.multi-view-tile canvas{display:block;width:100%;height:100%}
+.multi-view-label{position:absolute;left:0;bottom:0;max-width:100%;display:flex;align-items:center;gap:6px;padding:2px 8px;background:#0c1010cc;font-size:12px;white-space:nowrap;overflow:hidden}
+.multi-view-number{color:#b2beb7;font-family:'Cascadia Mono',Consolas,ui-monospace,monospace}
+.multi-view-name{overflow:hidden;text-overflow:ellipsis}
+.multi-view-weapon{color:#b2beb7;overflow:hidden;text-overflow:ellipsis}
+.multi-view-tile.small .multi-view-weapon,.multi-view-tile.small .multi-view-name{display:none}
+.multi-view-status{position:absolute;top:6px;left:6px;padding:1px 7px;border-radius:3px;background:#0c1010cc;color:#f8f6ef;font-size:12px}
+.multi-view-status:empty{display:none}
+.multi-view-tile.unavailable canvas{opacity:.25}
+/* Tile frames (animated-beta-client.js tiles): a frame.html per other player over its tile's content box, the
+   main 3D frame over the selected tile; labels in a layer above them all. Clicks fall through to the tiles. */
+.multi-view-frame{position:absolute;border:0;z-index:41;pointer-events:none;background:#000}
+.animated-beta-frame.multi-view-main{z-index:41;pointer-events:none}
+.multi-view-overlays{position:absolute;inset:0;z-index:42;pointer-events:none;color:#f8f6ef;font:13px/1.3 'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif}
+.multi-view-overlays[hidden]{display:none}
+.multi-view-overlay{position:absolute;overflow:hidden}
+.multi-view-overlay[hidden]{display:none}
+.multi-view-overlay.small .multi-view-weapon,.multi-view-overlay.small .multi-view-name{display:none}
+.multi-view-tile.external canvas{display:none}
+/* Stage layers. The stage is its own stacking context, so nothing in it (the grid at 40-42) can cover the toolbar's
+   dropdown menus (header context, 20). Inside the stage, from the bottom: the view and its HUD (below 13), the grid (40-42),
+   the panels a toolbar button opens over whichever view is shown (scoreboard, drawing: 43-44), the Stats screen (45). */
+.option-one-ui #stage{isolation:isolate}
+.stage.multi-view-active>#objectiveHud,.stage.multi-view-active>#markupCanvas{z-index:43}
+.option-one-ui .stage.multi-view-active>#markupTools{z-index:44}
+.stage>.match-analysis{z-index:45}
+/* Theater view hides the toolbar: its exit button stays reachable beside the grid's own Close. */
+.option-one-ui.theater-mode .stage.multi-view-active>#theaterModeExit{z-index:44;top:5px;right:8px}
+.option-one-ui.theater-mode .multi-view-bar{padding-right:120px}
+/* Team blocks (multi-view.js layout, team games with every player shown): two rows, one block per team, red left. */
+.multi-view-team{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-start;align-content:center;flex:none}
+/* Auto director: instant replay banner over the selected view (multi-view.js; the native view draws its own copy). */
+.multi-view-replay{position:absolute;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:2px;padding:7px 14px 8px;border-top:3px solid #e7bb72;border-radius:8px;background:#0c1010e0;pointer-events:none}
+.multi-view-replay[hidden]{display:none}
+.multi-view-replay strong{color:#e7bb72;font-size:20px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+/* The selected view's label: large, bold, gold edge (the native view draws the same in multi-view.js publishNativeOverlay). */
+.multi-view-overlay.selected .multi-view-label{gap:9px;padding:4px 14px 4px 10px;border-left:4px solid #e7bb72;background:#0c1010d8;font-size:22px;font-weight:600}
+.multi-view-overlay.selected .multi-view-name{display:inline}

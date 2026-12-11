@@ -39,7 +39,8 @@ export class ModelGeometryPool {
    if(basis){g.setAttribute('nativeTangent',new T.BufferAttribute(unpack(basis.meshes[i].tangents,Float32Array),3));g.setAttribute('nativeBinormal',new T.BufferAttribute(unpack(basis.meshes[i].binormals,Float32Array),3));}
    // Source render-model mesh per vertex range: lets per-vertex map data (object PRT) find its
    // authored mesh after any coalescing below.
-   g.userData.nativeSourceMeshes=[{tag:data.tag,region:m.region,permutation:m.permutation,offset:0,count:g.getAttribute('position').count}];
+   // mesh: the render_model mesh index of an armor mesh (its id), naming its region and parts for the transparent sort.
+   g.userData.nativeSourceMeshes=[{tag:data.tag,region:m.region,permutation:m.permutation,mesh:data.armorGeometry===true&&Number.isInteger(m.id)?m.id:undefined,offset:0,count:g.getAttribute('position').count}];
   }}catch(error){for(const g of result)g.dispose();throw error;}
   // Every body mesh binds the same 51-bone skeleton. Opaque source groups may
   // share one geometry and retain their original vertex, weight and tangent

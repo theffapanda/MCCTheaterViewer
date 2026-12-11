@@ -1,6 +1,7 @@
 import * as T from './three.module.js';
 import {NativeBodyEvaluator} from './native-body-evaluator.js';
 import {deviceAnimationFrame} from './native-device-machines.js';
+import {loosenedHinges,hingedSwing,swingAngles,hingedNodeWorlds,hiddenRegionNodes} from './native-hinged-objects.js';
 
 // Rigid map machines keep their original map material/pass membership. Only the
 // bound vertex ranges are uploaded; cached source arrays are never modified.
@@ -65,7 +66,7 @@ const f32=Math.fround;
 // linear blend with no hemisphere test and no slerp (0x239EA6..0x23A00D; single-frame
 // 0x238701..0x238855 compares key == frame first). Translation/scale:
 // v0 + (v1-v0)*((f-k0)*(1/(k1-k0))) (0x23A672..0x23A707).
-export function nativeKeyframeSample(evaluator,id,frame){
+function nativeKeyframeSample(evaluator,id,frame){
  const d=evaluator.resources.get(id);if(!d?.components)throw Error('Missing installed machine resource '+id);
  const codec=d.animationData?.Codec;if(codec!==3&&codec!==4&&codec!==6)throw Error('Machine animation codec '+codec+' decode untraced');
  if(codec===3&&!d.components.rotation.every(r=>!r||r.keys.length===d.frames&&r.keys.every((k,i)=>k===i)))throw Error('Machine codec 3 keys are not one per frame');
@@ -87,7 +88,7 @@ export function nativeKeyframeSample(evaluator,id,frame){
   return out;
  });
 }
-export function nativeOverlayFull(evaluator,input,id,frame){
+function nativeOverlayFull(evaluator,input,id,frame){
  const d=evaluator.resources.get(id);if(!d)throw Error('Missing installed machine resource '+id);
  if(d.animationType!=='Overlay')throw Error('Machine overlay route expected');
  const values=nativeKeyframeSample(evaluator,id,frame),out=evaluator.clone(input),A=d.animatedFlags;
@@ -106,7 +107,7 @@ export function nativeOverlayFull(evaluator,input,id,frame){
 // orientations. Position frame uses 1-position when reversed; power never does
 // (0x180393A07). Graph sub-slots (0x26C4D7 loop, copied by 0x26D338 from the
 // track lookup) are not exported and must be empty for this path.
-export function machineNodeWorlds(asset,position,reversed=false,prepared=null,power=null){
+function machineNodeWorlds(asset,position,reversed=false,prepared=null,power=null){
  const routes=Object.keys(asset.routes);if(!routes.length||routes.some(r=>r!=='position'&&r!=='power'))throw Error('Machine animation route unresolved');
  for(const r of routes)if(asset.routes[r].graphIndex!==-1)throw Error('Inherited machine animation route unresolved');
  const evaluator=prepared?.evaluator??new NativeBodyEvaluator(asset.graph,asset.resources);let pose=prepared?.pose??bindPose(asset);const frames={};
@@ -127,6 +128,8 @@ export function poseNodeWorlds(asset,pose,prepared=null){
  function visit(i){if(world[i])return world[i];if(active.has(i)||!local[i])throw Error('Invalid machine hierarchy');active.add(i);const parent=asset.nodes[i].parent;world[i]=parent<0?local[i]:visit(parent).clone().multiply(local[i]);active.delete(i);return world[i];}
  asset.nodes.forEach((_,i)=>visit(i));return world;
 }
+let hostKeys=0;
+const ABSENT_SCALE=new T.Matrix4().makeScale(.001,.001,.001),ABSENT_SHIFT=new T.Matrix4();
 export class NativeMachineScene {
  constructor(localScene,assets){
   this.localScene=localScene;this.assets=assets;this.source=localScene.machineGeometrySource();this.rows=[];this.diagnostics=[];this.disposed=false;
@@ -148,9 +151,32 @@ export class NativeMachineScene {
     if(placement.variant&&placement.variant!=='invalid'&&placement.variant!=='default')throw Error('Named machine variant unresolved');
     const prepared={evaluator:new NativeBodyEvaluator(asset.graph,asset.resources),pose:bindPose(asset)};
     machineNodeWorlds(asset,0,false,prepared,0);// validate routes/resources before changing any geometry
+    const ranges=bind(placement,asset,'machines');
+    for(const r of ranges)for(let i=r.first;i<r.first+r.count;i++)claimed.add(i);
+    this.rows.push({placement,asset,ranges,prepared,last:null});
+   }catch(error){this.diagnostics.push({placement:placement.index,reason:error.message});}
+  }
+  // Scenery and crates held by breakable hinges (slice/native-hinged-objects.js): the same bound vertex ranges, posed
+  // by the hinge swing instead of an animation graph.
+  for(const placement of assets.hinged?.schema==='halo3-hinged-objects/v1'?assets.hinged.placements??[]:[]){
+   const hinged=assets.hinged.definitions?.[placement.tagIndex]?.hinged;
+   if(hinged?.schema!=='halo3-hinged-object/v1'||!placement.worldMatrix){this.diagnostics.push({placement:placement.index,block:placement.kind,reason:'hinged-definition-unavailable'});continue;}
+   try{
+    const asset={nodes:hinged.nodes,bindings:hinged.bindings,routes:{}};
+    const ranges=bind(placement,asset,placement.kind);
+    for(const r of ranges)for(let i=r.first;i<r.first+r.count;i++)claimed.add(i);
+    this.rows.push({placement,asset,ranges,prepared:null,last:null,block:placement.kind,hinged});
+   }catch(error){this.diagnostics.push({placement:placement.index,block:placement.kind,reason:error.message});}
+  }
+  // Declare all successfully validated ranges before any pose can upload.
+  // Currently unresolved/dead machines can become live later; their default
+  // geometry must never enter the immutable sun-depth image. Ownership stays
+  // conservative after dispose(), which restores these same ranges.
+  this.source.registerShadowRanges?.(this.rows.flatMap(row=>row.ranges));
+  function bind(placement,asset,block){
     const pm=matrix(placement.worldMatrix),ranges=[],pending=new Set();
     for(const binding of asset.bindings){
-     const parts=s.scene.parts.filter(p=>p.scenarioPlacement?.kind==='machines'&&p.scenarioPlacement.index===placement.index&&p.scenarioPlacement.tagIndex===placement.tagIndex&&p.scenarioMesh===binding.meshIndex&&p.scenarioPermutation===binding.permutation);
+     const parts=s.scene.parts.filter(p=>p.scenarioPlacement?.kind===block&&p.scenarioPlacement.index===placement.index&&p.scenarioPlacement.tagIndex===placement.tagIndex&&p.scenarioMesh===binding.meshIndex&&p.scenarioPermutation===binding.permutation);
      const segments=binding.segments.filter(x=>x.indices>0);
      if(parts.length!==segments.length||parts.some((p,i)=>p.count!==segments[i].indices))throw Error('Machine segment identity mismatch');
      const first=parts[0]?.scenarioVertexStart,count=binding.vertexCount;
@@ -165,26 +191,138 @@ export class NativeMachineScene {
      const original=s.vertices.slice(first*8,(first+count)*8),tangents=s.tangents?.slice(first*6,(first+count)*6)??null;
      ranges.push({first,count,parts,binding,nodeIds,skin,original,output:original.slice(),tangents,tangentOutput:tangents?.slice(),prefix:pm.clone().multiply(matrix(binding.permutationTransform)),inverseBake:bake.invert(),bounds:parts.map(p=>s.partBounds.get(p)),clusters:parts.map(p=>s.partClusters?.get(p)),dirty:false});
     }
-    for(const r of ranges)for(let i=r.first;i<r.first+r.count;i++)claimed.add(i);
-    this.rows.push({placement,asset,ranges,prepared,last:null});
-   }catch(error){this.diagnostics.push({placement:placement.index,reason:error.message});}
+    return ranges;
   }
-  // Declare all successfully validated ranges before any pose can upload.
-  // Currently unresolved/dead machines can become live later; their default
-  // geometry must never enter the immutable sun-depth image. Ownership stays
-  // conservative after dispose(), which restores these same ranges.
-  this.source.registerShadowRanges?.(this.rows.flatMap(row=>row.ranges));
+ }
+ // The pose of a hinged row under an accessor state (state.hinged: {released, section, response, frame}): null while the
+ // hinges hold (the baked pose), else the swing frame's node worlds. The swing of a response is simulated once per row.
+ // A scenario machine the film never creates. Device machines are replicated objects: a film that records devices has a
+ // creation for every machine of the game (Last Resort: wheel, barricade, gate; Waterfall: both). A placement with none
+ // while the film records other devices was not created in that game (High Ground Team Slayer E1128D33: no gate object,
+ // no change of its device group, and players walk through the gate's plane), so its baked shape is not there: the range
+ // is drawn collapsed to a point, and collision gets the same. Why the engine skips the placement is not traced.
+ neverCreated(row,placements){
+  if(row.hinged||(row.block??'machines')!=='machines')return false;
+  let any=false;for(const p of placements){if(p.source!=='film-replicated')continue;any=true;if(p.placement?.block==='machines'&&p.scenarioPlacement===row.placement.index&&p.tagIndex===row.placement.tagIndex)return false;}
+  return any;
+ }
+ hingedPose(row,state){
+  const h=state?.hinged;if(!h?.released)return null;
+  const id=h.section+'/'+h.response,known=row.responses??=new Map();let r=known.get(id);
+  if(r===undefined){const loosened=loosenedHinges(row.hinged,h.section,h.response);r=loosened?{loosened,swing:hingedSwing(row.hinged,loosened,row.placement.worldMatrix),hidden:hiddenRegionNodes(row.hinged,loosened)}:null;known.set(id,r);}
+  if(!r)return null;
+  const frame=Math.min(r.swing.frames.length-1,Math.max(0,Number.isFinite(h.frame)?h.frame:0));
+  return {key:'h'+id+'/'+frame,frame,frames:r.swing.frames.length,world:()=>hingedNodeWorlds(row.hinged,r.loosened.hinges,swingAngles(r.swing,frame),r.hidden)};
+ }
+ // Native view: the host draws the map from its own vertex buffers (NativeRenderer.cs UpdateMachines), which the GL uploads
+ // below never reach, so every machine stood at its baked default pose there (Last Resort wheel, gates, shutter doors, fans).
+ // hostRanges() is the static description of each bound vertex range (sent once per scene): the nodes its vertices follow.
+ // hostPoses() is the current pose: per range its node matrices (new vertex = matrix x baked vertex, the same matrices the
+ // loop in update() applies), or the index alone for a range at its baked pose. hostRevision counts pose changes.
+ hostRanges(){
+  const out=[];
+  for(const row of this.rows)for(const r of row.ranges){
+   const unique=r.uniqueNodes??=[...new Set(r.nodeIds)],slot=new Map(unique.map((n,i)=>[n,i]));
+   let nodes=null,weights=null;
+   if(r.skin){nodes=Array.from(r.skin.nodes,(n,k)=>r.skin.weights[k]?slot.get(n):0);weights=Array.from(r.skin.weights);}
+   else if(unique.length>1)nodes=r.nodeIds.map(n=>slot.get(n));
+   out.push({first:r.first,count:r.count,tangents:!!r.tangents,skinned:!!r.skin,nodeCount:unique.length,nodes,weights});
+  }
+  return {key:this.hostKey??=++hostKeys,vertexCount:this.source.vertices.length/8,ranges:out};
+ }
+ hostPoses(){
+  const poses=[];let i=0;
+  for(const row of this.rows)for(const r of row.ranges){
+   const pose=[i++];
+   if(r.dirty&&r.transforms)for(const node of r.uniqueNodes??=[...new Set(r.nodeIds)]){const e=r.transforms.get(node).elements;for(let k=0;k<16;k++)pose.push(e[k]);}
+   poses.push(pose);
+  }
+  return {key:this.hostKey??=++hostKeys,poses};
+ }
+ // World positions (xyz per vertex, one array per range) of a machine row under a device state, for collision tests at ticks
+ // other than the presented one (slice/machine-collision.js: a rebuilt bullet meets the wheel where it stood when the bullet
+ // arrived). The channel choice and the matrices are update()'s; nothing is uploaded and the presented pose is not touched.
+ // state null or unresolved = the baked pose, as update() restores it.
+ collisionPositions(row,state,record){
+  let position=null,power=null,posed=!!state&&state.live!==false&&record?.placement?.status==='matched'&&record.placement.block===(row.block??'machines')&&(state.variantIndex==null||state.variantIndex===-1);
+  const swung=posed&&row.hinged?this.hingedPose(row,state):null,absent=!!state?.absent&&!row.hinged;
+  if(row.hinged)posed=!!swung;else if(absent)posed=false;
+  else if(posed){
+   if(!row.asset.routes.position)position=0;
+   else if(resolved(state.position))position=state.position.value;
+   else if(state.presentationPosition?.source==='approximate'&&Number.isFinite(state.presentationPosition.value))position=state.presentationPosition.value;
+   else posed=false;
+   if(posed&&row.asset.routes.power){if(resolved(state.power))power=state.power.value;else posed=false;}
+  }
+  const reversed=!!(row.placement.deviceFlags&8);let key='baked';
+  if(swung)key=swung.key;else if(absent)key='absent';
+  else if(posed){const pf=row.asset.routes.position?deviceAnimationFrame(position,row.asset.routes.position.frames,reversed):-1,qf=power!==null?deviceAnimationFrame(power,row.asset.routes.power.frames,false):-1;if(pf===null||qf===null)posed=false;else key=pf+'|'+qf;}
+  const cache=row.collisionCache??=new Map(),known=cache.get(key);if(known)return known;
+  const out=row.ranges.map(r=>new Float32Array(r.count*3));
+  const baked=()=>row.ranges.forEach((r,q)=>{const a=out[q],src=r.original;for(let i=0;i<r.count;i++){a[i*3]=src[i*8];a[i*3+1]=src[i*8+1];a[i*3+2]=src[i*8+2];}});
+  if(absent)row.ranges.forEach((r,q)=>{const a=out[q],src=r.original;for(let i=0;i<r.count;i++){a[i*3]=src[0];a[i*3+1]=src[1];a[i*3+2]=src[2];}});
+  else if(!posed)baked();
+  else try{
+   const sample=swung?{world:swung.world()}:machineNodeWorlds(row.asset,position,reversed,row.prepared,power);
+   row.ranges.forEach((range,q)=>{
+    const transforms=new Map();
+    for(const node of range.uniqueNodes??=[...new Set(range.nodeIds)]){const m=new T.Matrix4().copy(range.prefix).multiply(sample.world[node]);if(range.binding.space!=='node-local')m.multiply(matrix(row.asset.nodes[node].world).invert());m.multiply(range.inverseBake);transforms.set(node,m);}
+    const a=out[q],src=range.original;
+    if(range.skin){const scratch={...range,output:new Float32Array(src.length),tangentOutput:range.tangents?new Float32Array(range.tangents.length):undefined,skinMatrix:new Float64Array(16)};skinRange(scratch,transforms);for(let i=0;i<range.count;i++){a[i*3]=scratch.output[i*8];a[i*3+1]=scratch.output[i*8+1];a[i*3+2]=scratch.output[i*8+2];}}
+    else for(let i=0;i<range.count;i++){const e=transforms.get(range.nodeIds[i]).elements,o=i*8,x=src[o],y=src[o+1],z=src[o+2],w=1/(e[3]*x+e[7]*y+e[11]*z+e[15]);a[i*3]=(e[0]*x+e[4]*y+e[8]*z+e[12])*w;a[i*3+1]=(e[1]*x+e[5]*y+e[9]*z+e[13])*w;a[i*3+2]=(e[2]*x+e[6]*y+e[10]*z+e[14])*w;}
+   });
+  }catch{baked();key='baked';}
+  if(cache.size>=16)cache.delete(cache.keys().next().value);
+  cache.set(key,out);return out;
+ }
+ // World matrix of every node of a row under a device state: the pose collisionPositions applies to the vertices, for
+ // rigid bodies that follow the nodes (the corpse world's machine bodies, machine-collision.js machineBodyTimeline).
+ // Returns {key, worlds: Matrix4 per node} (key names the pose; 'baked' = the bind pose), or null for a machine that is
+ // not there (never created).
+ nodeWorlds(row,state,record){
+  let position=null,power=null,posed=!!state&&state.live!==false&&record?.placement?.status==='matched'&&record.placement.block===(row.block??'machines')&&(state.variantIndex==null||state.variantIndex===-1);
+  const swung=posed&&row.hinged?this.hingedPose(row,state):null;
+  if(state?.absent&&!row.hinged)return null;
+  if(row.hinged)posed=!!swung;
+  else if(posed){
+   if(!row.asset.routes.position)position=0;
+   else if(resolved(state.position))position=state.position.value;
+   else if(state.presentationPosition?.source==='approximate'&&Number.isFinite(state.presentationPosition.value))position=state.presentationPosition.value;
+   else posed=false;
+   if(posed&&row.asset.routes.power){if(resolved(state.power))power=state.power.value;else posed=false;}
+  }
+  const reversed=!!(row.placement.deviceFlags&8);let key='baked',sample=null;
+  try{
+   if(swung){key=swung.key;sample={world:swung.world()};}
+   else if(posed){const pf=row.asset.routes.position?deviceAnimationFrame(position,row.asset.routes.position.frames,reversed):-1,qf=power!==null?deviceAnimationFrame(power,row.asset.routes.power.frames,false):-1;
+    if(pf!==null&&qf!==null){key=pf+'|'+qf;sample=machineNodeWorlds(row.asset,position,reversed,row.prepared,power);}}
+  }catch{key='baked';sample=null;}
+  const pm=matrix(row.placement.worldMatrix);
+  return {key,worlds:row.asset.nodes.map((n,i)=>pm.clone().multiply(sample?sample.world[i]:matrix(n.world)))};
+ }
+ // World positions of a row as update() last presented it (xyz per vertex, one array per range): the posed output of each
+ // range, or the baked pose for a row update() restored. Copied once per presented pose.
+ presentedPositions(row){
+  if(row.last==null)return this.collisionPositions(row,null,null);
+  if(row.presented?.key===row.last)return row.presented.positions;
+  const positions=row.ranges.map(r=>{const src=r.dirty?r.output:r.original,a=new Float32Array(r.count*3);for(let i=0;i<r.count;i++){a[i*3]=src[i*8];a[i*3+1]=src[i*8+1];a[i*3+2]=src[i*8+2];}return a;});
+  row.presented={key:row.last,positions};return positions;
+ }
+ // Triangle index triples (relative to the range) of each range of a row: the map parts' index runs.
+ collisionTriangles(row){
+  return row.collisionIndices??=row.ranges.map(r=>{let n=0;for(const p of r.parts)n+=p.count-p.count%3;const t=new Uint32Array(n);let at=0;for(const p of r.parts)for(let k=0;k+2<p.count;k+=3){t[at++]=this.source.indices[p.start+k]-r.first;t[at++]=this.source.indices[p.start+k+1]-r.first;t[at++]=this.source.indices[p.start+k+2]-r.first;}return t;});
  }
  upload(range,restore=false,batch=null){
+  this.hostRevision=(this.hostRevision||0)+1;
   const s=this.source,gl=s.gl;if(this.localScene.disposed||!gl||gl.isContextLost?.())return;
   if(batch){
    // One synchronous update owns only ARRAY_BUFFER. Preserve the caller's
    // binding once, retain live GL calls, and restore even after a failed row.
-   if(!batch.captured){batch.previous=gl.getParameter(gl.ARRAY_BUFFER_BINDING);batch.gl=gl;batch.captured=true;}
+   if(!batch.captured){batch.previous=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.ARRAY_BUFFER_BINDING);batch.gl=gl;batch.captured=true;}
    gl.bindBuffer(gl.ARRAY_BUFFER,s.vertexBuffer);gl.bufferSubData(gl.ARRAY_BUFFER,range.first*32,restore?range.original:range.output);
    if(range.tangents&&s.tangentBuffer){gl.bindBuffer(gl.ARRAY_BUFFER,s.tangentBuffer);gl.bufferSubData(gl.ARRAY_BUFFER,range.first*24,restore?range.tangents:range.tangentOutput);}return;
   }
-  const previous=gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+  const previous=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.ARRAY_BUFFER_BINDING);
   try{gl.bindBuffer(gl.ARRAY_BUFFER,s.vertexBuffer);gl.bufferSubData(gl.ARRAY_BUFFER,range.first*32,restore?range.original:range.output);
    if(range.tangents&&s.tangentBuffer){gl.bindBuffer(gl.ARRAY_BUFFER,s.tangentBuffer);gl.bufferSubData(gl.ARRAY_BUFFER,range.first*24,restore?range.tangents:range.tangentOutput);}
   }finally{gl.bindBuffer(gl.ARRAY_BUFFER,previous);}
@@ -197,7 +335,7 @@ export class NativeMachineScene {
  }
  audit(row){
   const s=this.source,gl=s.gl;if(this.localScene.disposed||gl.isContextLost?.()||!gl.getBufferSubData)return {matched:false,reason:'gpu-readback-unavailable'};
-  let hash=2166136261,matched=true,vertices=0;const previous=gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+  let hash=2166136261,matched=true,vertices=0;const previous=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.ARRAY_BUFFER_BINDING);
   try{for(const r of row.ranges){
    const expected=r.dirty?r.output:r.original,actual=new Float32Array(expected.length);gl.bindBuffer(gl.ARRAY_BUFFER,s.vertexBuffer);gl.getBufferSubData(gl.ARRAY_BUFFER,r.first*32,actual);
    const bytes=new Uint8Array(expected.buffer,expected.byteOffset,expected.byteLength);for(const b of bytes)hash=Math.imul(hash^b,16777619)>>>0;
@@ -208,33 +346,34 @@ export class NativeMachineScene {
  }
  update(nativeDevices){
   const status={ready:!this.disposed,bound:this.rows.length,nativeStatic:this.nativeStatic||0,animated:0,replicated:0,nativeDerived:0,approximate:0,vertices:0,diagnostics:[...this.diagnostics],machines:[]};if(this.disposed)return status;
-  const states=nativeDevices?.states??[],placements=new Map((nativeDevices?.placements??[]).map(p=>[p.lifetimeId,p]));
+  const states=nativeDevices?.states??[],placementRows=nativeDevices?.placements??[],placements=new Map(placementRows.map(p=>[p.lifetimeId,p]));
   const uploads={captured:false};try{
   for(const row of this.rows){
    const matching=states.filter(s=>s.live!==false&&s.scenarioPlacement===row.placement.index&&s.tagIndex===row.placement.tagIndex);
    const state=matching.length===1?matching[0]:null,record=state?placements.get(state.lifetimeId):null;
    let reason=null,position=null;
-   if(!state)reason=matching.length?'ambiguous-machine-lifetime':'machine-not-live';
-   else if(record?.placement?.status!=='matched'||record.placement.block!=='machines')reason='machine-placement-unverified';
+   if(!state){if(!matching.length&&this.neverCreated(row,placementRows))position={value:0,source:'native-derived',absent:true};else reason=matching.length?'ambiguous-machine-lifetime':'machine-not-live';}
+   else if(record?.placement?.status!=='matched'||record.placement.block!==(row.block??'machines'))reason='machine-placement-unverified';
    else if(state.variantIndex!=null&&state.variantIndex!==-1)reason='machine-variant-unresolved';
+   else if(row.hinged){const swung=this.hingedPose(row,state);if(swung)position={value:swung.frame,source:'native-derived',swung};else{this.restore(row,uploads);status.hinged=(status.hinged||0)+1;continue;}}
    else if(!row.asset.routes.position)position={value:0,source:'native-derived',unused:true};
    else if(resolved(state.position))position=state.position;
    else if(state.presentationPosition?.source==='approximate'&&Number.isFinite(state.presentationPosition.value))position=state.presentationPosition;
    else reason='machine-position-unresolved';
    // Power channel frame comes from accepted power +0x164 only (no continuation is published for it).
-   const power=row.asset.routes.power?(resolved(state?.power)?state.power:null):undefined;
+   const power=position?.absent?undefined:row.asset.routes.power?(resolved(state?.power)?state.power:null):undefined;
    if(!reason&&power===null)reason='machine-power-unresolved';
    if(reason){this.restore(row,uploads);status.diagnostics.push({placement:row.placement.index,reason});continue;}
    try{
     const reversed=!!(row.placement.deviceFlags&8),pf=row.asset.routes.position?deviceAnimationFrame(position.value,row.asset.routes.position.frames,reversed):-1,qf=power?deviceAnimationFrame(power.value,row.asset.routes.power.frames,false):-1;
-    if(pf===null||qf===null)throw Error('Machine channel unresolved');const key=power?pf+'|'+qf:pf;
+    if(pf===null||qf===null)throw Error('Machine channel unresolved');const key=position.absent?'absent':position.swung?position.swung.key:power?pf+'|'+qf:pf;
     if(row.last!==key){
-     const sample=machineNodeWorlds(row.asset,position.value,reversed,row.prepared,power?power.value:null);
+     const sample=position.absent?null:position.swung?{world:position.swung.world()}:machineNodeWorlds(row.asset,position.value,reversed,row.prepared,power?power.value:null);
      for(const range of row.ranges){
       // P-5: the bound node set, bind inverses and scratch matrices are invariant
       // per range; every value is recomputed with the same operations each frame.
       const transforms=range.transforms??=new Map(),normals=range.normals??=new Map(),bindInverses=range.bindInverses??=new Map();
-      for(const node of range.uniqueNodes??=[...new Set(range.nodeIds)]){let m=transforms.get(node);if(!m){m=new T.Matrix4();transforms.set(node,m);normals.set(node,new T.Matrix3());}m.copy(range.prefix).multiply(sample.world[node]);if(range.binding.space!=='node-local'){let inverse=bindInverses.get(node);if(!inverse){inverse=matrix(row.asset.nodes[node].world).invert();bindInverses.set(node,inverse);}m.multiply(inverse);}m.multiply(range.inverseBake);const e=m.elements;for(let k=0;k<16;k++)if(!Number.isFinite(e[k]))throw Error('Invalid posed machine transform');if(Math.abs(m.determinant())<1e-10)throw Error('Invalid posed machine transform');normals.get(node).getNormalMatrix(m);}
+      for(const node of range.uniqueNodes??=[...new Set(range.nodeIds)]){let m=transforms.get(node);if(!m){m=new T.Matrix4();transforms.set(node,m);normals.set(node,new T.Matrix3());}if(position.absent){const o=range.original;m.makeTranslation(o[0],o[1],o[2]).multiply(ABSENT_SCALE).multiply(ABSENT_SHIFT.makeTranslation(-o[0],-o[1],-o[2]));}else{m.copy(range.prefix).multiply(sample.world[node]);if(range.binding.space!=='node-local'){let inverse=bindInverses.get(node);if(!inverse){inverse=matrix(row.asset.nodes[node].world).invert();bindInverses.set(node,inverse);}m.multiply(inverse);}m.multiply(range.inverseBake);}const e=m.elements;for(let k=0;k<16;k++)if(!Number.isFinite(e[k]))throw Error('Invalid posed machine transform');if(Math.abs(m.determinant())<1e-10)throw Error('Invalid posed machine transform');normals.get(node).getNormalMatrix(m);}
       if(range.skin)skinRange(range,transforms);
       // P-9: per-vertex node matrices are the same persistent objects every frame
       // (filled above); resolve them once instead of two Map lookups per vertex.
@@ -256,10 +395,35 @@ export class NativeMachineScene {
      }row.last=key;this.source.invalidate?.();
     }
     status.animated++;status.vertices+=row.ranges.reduce((n,r)=>n+r.count,0);status[position.source==='film-replicated'?'replicated':position.source==='native-derived'?'nativeDerived':'approximate']++;
-    status.machines.push({placement:row.placement.index,frame:pf,source:position.source,position:position.value,unresolved:position.unresolved??[],...(power?{power:power.value,powerSource:power.source,powerFrame:qf}:{}),...(globalThis.HaloPrototype?.machineGeometryAudit===true?{geometryAudit:this.audit(row)}:{})});
+    if(position.swung)status.swung=(status.swung||0)+1;if(position.absent)status.absent=(status.absent||0)+1;
+    status.machines.push({placement:row.placement.index,...(row.block?{block:row.block,frames:position.swung?.frames}:{}),frame:position.swung?position.swung.frame:pf,source:position.source,position:position.value,unresolved:position.unresolved??[],...(power?{power:power.value,powerSource:power.source,powerFrame:qf}:{}),...(globalThis.HaloPrototype?.machineGeometryAudit===true?{geometryAudit:this.audit(row)}:{})});
    }catch(error){this.restore(row,uploads);status.diagnostics.push({placement:row.placement.index,reason:error.message});}
   }return status;
   }finally{if(uploads.captured)uploads.gl.bindBuffer(uploads.gl.ARRAY_BUFFER,uploads.previous);}
  }
  dispose(){if(this.disposed)return;for(const row of this.rows)this.restore(row);this.disposed=true;}
+}
+
+// The machine rows as plain data for another realm (the sim worker has no map vertex buffer): per range its baked
+// vertices, node assignment and triangle indices. importMachineCollision rebuilds, over the same device assets, an
+// object that answers collisionPositions / collisionTriangles exactly as the scene does (the same code and inputs).
+export function exportMachineCollision(scene){
+ return {schema:'machine-collision-rows/v1',rows:scene.rows.map(row=>{const triangles=scene.collisionTriangles(row);return {placement:row.placement.index,tagIndex:row.placement.tagIndex,block:row.block??null,
+  ranges:row.ranges.map((r,q)=>({count:r.count,space:r.binding.space,nodeIds:r.skin?null:r.binding.space==='node-local'?r.nodeIds[0]:Int32Array.from(r.nodeIds),skin:r.skin?{nodes:r.skin.nodes,weights:r.skin.weights,used:r.skin.used}:null,original:r.original,prefix:r.prefix.toArray(),inverseBake:r.inverseBake.toArray(),triangles:triangles[q]}))};})};
+}
+export function importMachineCollision(data,assets){
+ if(data?.schema!=='machine-collision-rows/v1'||assets?.schema!=='mcc-device-assets/v1')throw Error('Machine collision rows and device assets required');
+ const rows=data.rows.map(d=>{
+  const ranges=d.ranges.map(r=>({count:r.count,binding:{space:r.space},nodeIds:r.skin?r.skin.used:typeof r.nodeIds==='number'?Array(r.count).fill(r.nodeIds):Array.from(r.nodeIds),skin:r.skin,original:r.original,tangents:null,prefix:new T.Matrix4().fromArray(r.prefix),inverseBake:new T.Matrix4().fromArray(r.inverseBake)}));
+  if(d.block){
+   const placement=(assets.hinged?.placements??[]).find(p=>p.kind===d.block&&p.index===d.placement&&p.tagIndex===d.tagIndex),hinged=assets.hinged?.definitions?.[d.tagIndex]?.hinged;
+   if(!placement||hinged?.schema!=='halo3-hinged-object/v1')throw Error('Hinged placement '+d.block+' '+d.placement+' unavailable');
+   return {placement,asset:{nodes:hinged.nodes,bindings:hinged.bindings,routes:{}},ranges,prepared:null,block:d.block,hinged,collisionIndices:d.ranges.map(r=>r.triangles)};
+  }
+  const placement=(assets.machines??[]).find(p=>p.index===d.placement&&p.tagIndex===d.tagIndex),asset=assets.definitions?.[d.tagIndex]?.machineBindings;
+  if(!placement||asset?.schema!=='halo3-machine-bindings/v1')throw Error('Machine placement '+d.placement+' unavailable');
+  const prepared={evaluator:new NativeBodyEvaluator(asset.graph,asset.resources),pose:bindPose(asset)};
+  return {placement,asset,ranges,prepared,collisionIndices:d.ranges.map(r=>r.triangles)};
+ });
+ return {rows,disposed:false,neverCreated:NativeMachineScene.prototype.neverCreated,collisionPositions:NativeMachineScene.prototype.collisionPositions,hingedPose:NativeMachineScene.prototype.hingedPose,nodeWorlds:NativeMachineScene.prototype.nodeWorlds,collisionTriangles:row=>row.collisionIndices};
 }

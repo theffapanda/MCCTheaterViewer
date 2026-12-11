@@ -46,7 +46,7 @@ function routeTransitions(graph,route){
  const t=graph.modes.find(m=>m.id===route.mode)?.classes.find(c=>c.id===route.weaponClass)?.types.find(x=>x.id===route.weaponType);
  return t?.transitions?.length??0;
 }
-export function resolveNativeGraphStateWithTransitions(definitions,manager,request,{random,named}){
+function resolveNativeGraphStateWithTransitions(definitions,manager,request,{random,named}){
  const graph=definitions.graphs[manager.graphTag];if(!graph)throw new NativeUnresolved('runtime.graphContext.unbound','graph definition');
  const resolved=resolveNativeManagerAction(graph,manager,request);if(!resolved.success)return null;
  const r=resolved.requested,changed=r.mode!==manager.mode||r.weaponClass!==manager.weaponClass||r.weaponType!==manager.weaponType||r.action!==manager.action;
@@ -68,10 +68,10 @@ export function resolveNativeGraphStateWithTransitions(definitions,manager,reque
  return state;
 }
 
-export const NATIVE_FILM_EXECUTOR_SCHEMA='halo3-native-film-executor/v1';
-// The build every trace in the executor modules was taken from (also checked by
-// slice/native-film-connection.js); the same identity native-film-accessors.js reports.
-export const NATIVE_DLL_SHA256='B209D8454B12DC77E54CCD2C9924EC8D44B8619D21CF98E36FFAF601E67EFB63';
+const NATIVE_FILM_EXECUTOR_SCHEMA='halo3-native-film-executor/v1';
+// The build every trace in the executor modules was taken from; the same identity
+// native-film-accessors.js reports.
+const NATIVE_DLL_SHA256='B209D8454B12DC77E54CCD2C9924EC8D44B8619D21CF98E36FFAF601E67EFB63';
 const cmp=(a,b)=>a[0]-b[0]||a[1]-b[1];
 const invalid=d=>d===-1||d===0xffffffff||d===null||d===undefined;
 
@@ -79,16 +79,16 @@ const invalid=d=>d===-1||d===0xffffffff||d===null||d===undefined;
 // read by the task-channel readiness test 38D5DC / 38D3D4 (dumped with .local-smoke/nfx/vt.cjs).
 const ACTION_PRIORITY_BYTES='25,9 20,9 20,0 19,8 19,8 19,8 18,9 18,1 17,8 17,8 15,8 12,8 12,8 10,8 10,8 10,8 10,8 8,8 6,9 6,9 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,8 6,0 6,0 6,8 6,8 6,8 6,8 6,8 5,12 5,8 5,8 4,12 4,12 4,8 4,8 3,31 3,29 3,29 3,29 3,29 2,1 2,0 2,0 2,0 2,0 2,0 2,0 2,0 2,0 2,0 2,0 2,0 2,0 2,0 2,0 2,0 2,0 2,0 2,0';
 if(ACTION_PRIORITY_BYTES.split(' ').length!==84)throw Error('0x180814D10 has 84 entries');
-export const NATIVE_ACTION_PRIORITIES=Object.freeze(ACTION_PRIORITY_BYTES.split(' ').map(p=>{const [priority,flags]=p.split(',').map(Number);return Object.freeze({priority,flags});}));
+const NATIVE_ACTION_PRIORITIES=Object.freeze(ACTION_PRIORITY_BYTES.split(' ').map(p=>{const [priority,flags]=p.split(',').map(Number);return Object.freeze({priority,flags});}));
 
-export class NativeUnresolved extends Error{
+class NativeUnresolved extends Error{
  constructor(blocker,detail=null){super(blocker);this.name='NativeUnresolved';this.blocker=blocker;this.detail=detail;}
 }
 
 // The executor's runtime callbacks (docs/native-executor-wiring-scope-2026-10-27.md §2).
 // status: traced = connected here; native-fallback = left undefined so the executor uses
 // its traced port; adapter = notification without native state; stub = named throw.
-export const NATIVE_FILM_CALLBACKS=Object.freeze({
+const NATIVE_FILM_CALLBACKS=Object.freeze({
  resolveAnimation:{native:'2C1B58 -> 22E28C',status:'traced'},
  reloadNotification:{native:'34F09F -> 1FFB0 (event 15 emit)',status:'traced'},
  reloadRuntime:{native:'91694 event 15 apply',status:'traced',note:'members connect only after unit +0x110 (header flags) is sourced'},
@@ -745,8 +745,8 @@ export function runNativeFilmExecutor(replay,{weaponState=null,mode='first-failu
 // chain and the event natively sit: the 34DDE4 control queue (+0x23C/+0x240, untraced),
 // the 379C08 acceptance and its magazine/task gates, so the oracle reports offsets and
 // unmatched rows instead of assuming them. Hypotheses it rests on are listed in the result.
-export const ORACLE_WINDOW_TICKS=120;
-export function nativeReloadNotificationOracle(replay,{weaponState=null,window=ORACLE_WINDOW_TICKS}={}){
+const ORACLE_WINDOW_TICKS=120;
+function nativeReloadNotificationOracle(replay,{weaponState=null,window=ORACLE_WINDOW_TICKS}={}){
  const inputs=replay.nativeFilmInputs,frames=new Map((replay.playerInputFrames??[]).map(f=>[f.update,f]));
  const go=replay.gameOptions??{},local=go.localMachineExists?go.localMachineIdentifier:null;
  const localSlots=new Set((go.players??[]).filter(p=>local&&p.machineIdentifier===local).map(p=>p.index));

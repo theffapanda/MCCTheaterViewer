@@ -11,7 +11,13 @@ namespace MCCTheaterViewer
 {
     internal static class MapMetadata
     {
-        public static object Read(string file)
+        // One structure BSP of the scenario, in scenario block order (the order zone sets and
+        // placement origin-BSP indices use). Tag-table order differs on campaign maps.
+        internal sealed class Section { public int Index; public int TagIndex; public double[][] Bounds = new double[0][]; }
+        // Header and tag tables only; no digest.
+        public static Section[] ReadSections(string file) => (Section[])Read(file, true);
+        public static object Read(string file) => Read(file, false);
+        private static object Read(string file, bool sectionsOnly)
         {
             // Exclude concurrent writers while pointers, metadata and digest are read.
             using (var reader = new CacheReader(file))
@@ -47,7 +53,7 @@ namespace MCCTheaterViewer
                         }
                     }
                     if (!hierarchy.Any(c => c[0] == "sbsp") || !hierarchy.Any(c => c[0] == "scnr")) continue;
-                    var bsps = new List<object>();
+                    var bsps = new List<object>(); var bspBounds = new Dictionary<int, double[][]>();
                     var objects = new List<int>(); var weapons = new List<int>();
                     var groups = new Dictionary<string, List<int>>();
                     foreach (string group in new[] { "weap", "proj", "eqip", "obje", "item", "jpt!", "effe", "lsnd", "snd!" }) groups[group] = new List<int>();
@@ -73,7 +79,9 @@ namespace MCCTheaterViewer
                             bounds[axis] = new[] { low, high };
                         }
                         bsps.Add(new { tagIndex = i, metadataOffset, boundsOffset = metadataOffset + 64, bounds });
+                        bspBounds[i] = bounds;
                     }
+                    if (sectionsOnly) { layouts.Add(new Dictionary<string, object> { ["sections"] = ReadSections(reader, magic, tags, hierarchy, bspBounds) }); continue; }
                     // Match native salt:index signed datum sorting (0x51A08/0x51DA4).
                     Comparison<int> nativeOrder=(a,b)=>unchecked((int)(((uint)BitConverter.ToUInt16(tags,a*8+2)<<16)|(uint)a)).CompareTo(unchecked((int)(((uint)BitConverter.ToUInt16(tags,b*8+2)<<16)|(uint)b)));
                     objects.Sort(nativeOrder); weapons.Sort(nativeOrder);
@@ -92,12 +100,39 @@ namespace MCCTheaterViewer
                 }
                 if (layouts.Count != 1) throw new IOException("Ambiguous or unsupported cache layout: " + layouts.Count);
                 var result = layouts[0];
+                if (sectionsOnly) return result["sections"];
                 result["file"] = file; result["bytes"] = reader.Length;
                 result["build"] = reader.NullString(160); result["scenario"] = reader.NullString(224);
                 result["sha256"] = reader.Sha256();
                 result["note"] = "Bounds from every BSP tag. Use active BSP set before dequantizing; single-BSP maps are unambiguous.";
                 return result;
             }
+        }
+        // Scenario structure-BSP block: count at scnr +0x18, address at +0x1C, 0x6C-byte elements whose
+        // first field is the sbsp tag reference (tag index at +12). Same layout the scene extractor reads
+        // (AtmosphereData.cs AtmosphereScenario / AtmosphereScenarioBsp).
+        private static Section[] ReadSections(CacheReader r, long magic, byte[] tags, string[][] hierarchy, Dictionary<int, double[][]> bspBounds)
+        {
+            int count = tags.Length / 8;
+            for (int n = 0; n < count; n++)
+            {
+                int c = BitConverter.ToInt16(tags, n * 8);
+                if (c < 0 || c >= hierarchy.Length || hierarchy[c][0] != "scnr" || BitConverter.ToUInt16(tags, n * 8 + 2) == ushort.MaxValue) continue;
+                long s = (long)BitConverter.ToInt32(tags, n * 8 + 4) * 4 - magic;
+                if (!r.Fits(s, 0x20)) throw new IOException("Scenario metadata is truncated");
+                int sections = unchecked((int)r.U32(s + 0x18));
+                long block = (long)unchecked((int)r.U32(s + 0x1C)) * 4 - magic;
+                if (sections < 1 || sections > 32 || !r.Fits(block, sections * 0x6CL)) throw new IOException("Unsupported scenario structure BSP block");
+                var result = new Section[sections];
+                for (int j = 0; j < sections; j++)
+                {
+                    int tag = BitConverter.ToUInt16(r.Bytes(block + j * 0x6CL + 12, 2), 0);
+                    if (!bspBounds.TryGetValue(tag, out var bounds)) throw new IOException("Scenario structure BSP reference is not an sbsp tag");
+                    result[j] = new Section { Index = j, TagIndex = tag, Bounds = bounds };
+                }
+                return result;
+            }
+            throw new IOException("No scenario tag");
         }
         private static object ReadWorldWeapons(CacheReader r, int offsetTable, long magic, byte[] tags, string[][] hierarchy)
         {
@@ -214,6 +249,10 @@ namespace MCCTheaterViewer
             }
             hills = hills.OrderBy(h => (int)h["spawnOrder"]).ThenBy(h => (int)h["hill"]).ToList();
             for (int j = 0; j < hills.Count; j++) hills[j]["hill"] = j + 1;
+            // Game engine flags of each object definition's multiplayer object block (u16 at block +0): bit 0 ctf, 1 slayer,
+            // 2 oddball, 3 king, 4 juggernaut, 5 territories, 6 assault, 7 vip, 8 infection; 0 = every engine. Keyed by tag index.
+            // Mirrors tools/worker-engine-flags-patch.cjs (engine census there); local-scene.js placementInEngine reads it.
+            var multiplayerEngineFlags = new Dictionary<string, object>();
             var goalDefinitions = new Dictionary<string, object>();
             foreach (int n in nativeObjects)
             {
@@ -222,7 +261,35 @@ namespace MCCTheaterViewer
                 long mp = (long)i(m + 0xe4) * 4 - magic;
                 if (!r.Fits(mp, 0xc4)) continue;
                 int type = r.Bytes(mp + 2, 1)[0];
+                multiplayerEngineFlags[n.ToString()] = (int)BitConverter.ToUInt16(r.Bytes(mp, 2), 0);
                 if (GoalTypes.Contains(type)) goalDefinitions[nativeObjects.IndexOf(n).ToString()] = type;
+            }
+            // Each scenario placement's own multiplayer properties (halo3.dll scenario object creation 0x18037867C, multiplayer
+            // only): the block sits at the end of the placement element by object type (scenery +0x80 of 0xB4, crate +0x7C of
+            // 0xB0; vehicle/weapon +0x74, equipment +0x58; machines and controls have none). +0 symmetry (0 both, 1 symmetric
+            // variants only, 2 asymmetric only; 0x1800BF484, skipped in Forge 0x180111DF8), +4 engine flags (same bits and rule
+            // as the definition's, 0x1803789B7). Only non-zero entries, keyed by kind then placement index; local-scene.js
+            // placementInEngine reads them. Mirrors decoder-worker.js readObjectives.
+            var placementMultiplayer = new Dictionary<string, object>();
+            for (int n = 0; n < count; n++)
+            {
+                if (group(n) != "scnr") continue;
+                long scenario = meta(n);
+                foreach (var (kind, block, stride, offset) in new[] { ("scenery", 0xb4, 0xb4, 0x80), ("crates", 0x5bc, 0xb0, 0x7c) })
+                {
+                    if (!r.Fits(scenario, block + 8)) continue;
+                    int c = i(scenario + block); long items = (long)i(scenario + block + 4) * 4 - magic;
+                    if (c <= 0 || c > 4096 || !r.Fits(items, c * (long)stride)) continue;
+                    var rows = new Dictionary<string, object>();
+                    for (int j = 0; j < c; j++)
+                    {
+                        long p = items + j * (long)stride + offset;
+                        int symmetry = i(p), flags = BitConverter.ToUInt16(r.Bytes(p + 4, 2), 0);
+                        if (symmetry != 0 || flags != 0) rows[j.ToString()] = new[] { symmetry, flags };
+                    }
+                    placementMultiplayer[kind] = rows;
+                }
+                break;
             }
             // halo3.dll 0x1a701d..1a7080: matg +0x4A8 -> mulg runtime (+0xC/+0x10) -> multiplayer
             // constants (+0x120/+0x124) -> +0x158 "territories waypoint vertical offset".
@@ -243,7 +310,41 @@ namespace MCCTheaterViewer
                 break;
             }
             var constants = new { territoriesWaypointVerticalOffset };
-            return new { weapons, hills, placements, goals, goalDefinitions, constants };
+            // Active camouflage ding / regrowth rate of each weapon definition (+0x3D0 / +0x3D4), keyed by tag index.
+            // halo3.dll weapon fire 0x180366858 passes them to 0x18035D744 for every fired shot; mirrors
+            // tools/worker-weapon-camo-patch.cjs (evidence there); slice/equipment-state.js recordedCamoAt reads them.
+            var weaponCamo = new Dictionary<string, object>();
+            foreach (int n in nativeWeapons)
+            {
+                long m = meta(n);
+                if (!r.Fits(m, 0x3d8)) continue;
+                double ding = f(m + 0x3d0), regrowth = f(m + 0x3d4);
+                if (!double.IsNaN(ding) && !double.IsInfinity(ding) && !double.IsNaN(regrowth) && !double.IsInfinity(regrowth)) weaponCamo[n.ToString()] = new[] { ding, regrowth };
+            }
+            // HUD icon characters of each weapon / equipment definition (low words of +0x11C and +0x120), keyed by tag index.
+            // halo3.dll gun game next-tier token U+E471 (0x1802EA5B4) reads them; mirrors tools/worker-item-hud-icons-patch.cjs
+            // (evidence there); game-mode-state.js gunGameChud builds the icon string.
+            var itemHudIcons = new Dictionary<string, object>();
+            foreach (int n in nativeObjects)
+            {
+                string hudGroup = group(n); long hudMeta = meta(n);
+                if ((hudGroup != "weap" && hudGroup != "eqip") || !r.Fits(hudMeta, 0x124)) continue;
+                var hudRaw = r.Bytes(hudMeta + 0x11c, 8);
+                itemHudIcons[n.ToString()] = new[] { (int)BitConverter.ToUInt16(hudRaw, 0), (int)BitConverter.ToUInt16(hudRaw, 4) };
+            }
+            // "Active camouflage damage" of each damage effect definition (+0x30), keyed by tag index, where it is above zero.
+            // halo3.dll unit damage aftermath 0x18035433C passes it to 0x18035D744 (0x180354780); mirrors
+            // tools/worker-damage-camo-patch.cjs (evidence there); slice/equipment-state.js camoDingTimeline reads it.
+            var damageCamo = new Dictionary<string, object>();
+            for (int n = 0; n < count; n++)
+            {
+                if (BitConverter.ToInt16(tags, n * 8) < 0 || BitConverter.ToUInt16(tags, n * 8 + 2) == 65535 || group(n) != "jpt!") continue;
+                long camoMeta = meta(n);
+                if (!r.Fits(camoMeta, 0x34)) continue;
+                double camoDamage = f(camoMeta + 0x30);
+                if (!double.IsNaN(camoDamage) && !double.IsInfinity(camoDamage) && camoDamage > 0) damageCamo[n.ToString()] = camoDamage;
+            }
+            return new { weapons, hills, placements, goals, goalDefinitions, constants, multiplayerEngineFlags, placementMultiplayer, weaponCamo, itemHudIcons, damageCamo };
         }
         // Dead-camera fall latch damage; mirrors decoder-worker readDeadCameraGlobals. halo3.dll
         // c_dead_camera::update 0x1802168A0 latches on unit +0x460 bit 4; both writers (H3EK
@@ -311,7 +412,8 @@ namespace MCCTheaterViewer
                     }
                     placements.Add(new { index = j, tagIndex = tag, sourceFileOffset = p, lightAirprobe = BitConverter.ToUInt32(b, 0x34), uniqueId = BitConverter.ToUInt32(b, 0x38), originBsp = (int)BitConverter.ToInt16(b, 0x3c), objectType = (int)b[0x3e], source = (int)b[0x3f], modelFlags, parentObject = (int)BitConverter.ToInt16(b, 0x46) });
                 }
-                return new { schema = "halo3-scenery-lighting/v1", placements, reason = (string?)null };
+                // Scenario +2 bit 7 selects the render-triangle object lighting route (halo3.dll 0x18022910B).
+                return new { schema = "halo3-scenery-lighting/v1", placements, reason = (string?)null, eldoLikeObjectLighting = (r.Bytes(s + 2, 1)[0] & 0x80) != 0 };
             }
             return new { schema = "halo3-scenery-lighting/v1", placements, reason = "No scenario tag" };
         }

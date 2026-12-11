@@ -17,7 +17,7 @@ export class LocalWorld {
   this.contextCanvas?.addEventListener?.('webglcontextrestored',this.restoreContext);
  }
  prepareContextPrograms(){
-  const Scene=window.parent.HaloLocalScene;
+  const Scene=(window.HaloHost||window.parent).HaloLocalScene;
   if(this.contextPrograms&&(this.contextPrograms.disposed||this.contextPrograms.contextInvalidated||[...this.contextPrograms.entries.values()].some(entry=>entry.state==='error'))){this.contextPrograms.dispose();this.contextPrograms=null;}
   if(this.contextPrograms||!Scene?.prepareRenderer)return true;
   // Authored viewer cameras use the surface program. The native depth variant
@@ -32,7 +32,7 @@ export class LocalWorld {
   return this.sceneMaterialTimings;
  }
  sceneMaterialContext(){
-  const completed=window.slicePreview?.state,presentation=window.parent?.HaloAnimatedPresentation;
+  const completed=window.slicePreview?.state,presentation=(window.HaloHost||window.parent)?.HaloAnimatedPresentation;
   return {parentRequestedClock:Number.isFinite(presentation?.requestedClock)?presentation.requestedClock:null,priorCompletedClock:completed?.clock??null,priorCompletedFrameId:completed?.frameTraceId??null,priorCompletedRequestId:completed?.frameTraceRequestId??null};
  }
  recordSceneMaterialCheck(trace,startedAt,reason,detail={}){
@@ -71,16 +71,24 @@ export class LocalWorld {
   gpuLog('info','Context programs disposed');
   this.status=url?'loading':'embedded';
   if(!url)return;
-  const Scene=window.parent.HaloLocalScene;
+  const Scene=(window.HaloHost||window.parent).HaloLocalScene;
   if(!Scene){this.status='error';this.error='MCC map renderer unavailable';return;}
   if(!this.prepareContextPrograms())return;
   this.loadingAbort=new AbortController();
   const refreshLoading=()=>{Promise.resolve().then(()=>{if(generation===this.generation)this.refresh();});};
-  this.loadingPromise=Scene.load(this.adapter,url,this.hash,{preparedPrograms:this.contextPrograms,signal:this.loadingAbort.signal,onProgress:progress=>{
+  // A multi-view tile frame (frame-boot.js ?tile=N) names itself and its device size: the scene then
+  // uploads the tile texture diet (local-scene.js tileTextureDiet). The main frame and the page pass null.
+  const frameTile=(window.HaloHost||window.parent)?.HaloFrameTile??null;
+  // Native-only main frame (preview.js nativeOnlyMode, host tiles): the host's NativeRenderer loads and draws the map from the same
+  // scene files, so the scene keeps its CPU data (parts, bounds, atmosphere, probes) and skips the WebGL copies (local-scene.js hostDrawn).
+  // Decided at load: a live nativeViewMirror toggle then mirrors without a browser map. Opt-out HaloPrototype.hostDrawnMap=false.
+  const p=window.HaloPrototype,hostDrawn=!frameTile&&p?.nativeView===true&&p?.nativeViewMirror!==true&&p?.nativeTiles!==false&&p?.hostDrawnMap!==false;
+  this.hostDrawn=hostDrawn;
+  this.loadingPromise=Scene.load(this.adapter,url,this.hash,{preparedPrograms:this.contextPrograms,signal:this.loadingAbort.signal,hostDrawn,tile:frameTile?{index:frameTile.index,width:frameTile.width,height:frameTile.height}:null,onProgress:progress=>{
    if(generation!==this.generation)return;Object.assign(this.loadTimings,progress);refreshLoading();
   },onShaderProgress:shaderPreparation=>{if(generation===this.generation){this.loadTimings.shaderPreparation=shaderPreparation;refreshLoading();}}}).then(scene=>{
    if(generation!==this.generation){scene.dispose();return;}
-   this.scene=scene;scene.refresh=this.refresh;this.status='ready';this.loadTimings={...this.loadTimings,elapsedMs:performance.now()-this.loadTimings.startedAt,textureTimings:scene.textureTimings,sourceCacheTimings:scene.sourceCacheTimings};this.refresh();
+   this.scene=scene;scene.refresh=this.refresh;this.status='ready';this.loadTimings={...this.loadTimings,elapsedMs:performance.now()-this.loadTimings.startedAt,textureTimings:scene.textureTimings,sourceCacheTimings:scene.sourceCacheTimings,textureDiet:scene.textureDietStats??null};this.refresh();
   }).catch(e=>{if(generation===this.generation){this.status='error';this.error=e.message;this.loadTimings.phase='error';this.loadTimings.elapsedMs=performance.now()-this.loadTimings.startedAt;this.refresh();}});
  }
  // This readiness route is independent of whole-film corpse preparation. It
@@ -183,7 +191,7 @@ export class LocalWorld {
   if(this.nativeProjectionPreparation?.state==='preparing')return this.nativeProjectionPreparation.promise;
   const generation=this.generation,state={state:'preparing',generation,timings:{startedAt:performance.now(),phase:'native-depth'}};this.nativeProjectionPreparation=state;
   const check=()=>{if(generation!==this.generation||this.nativeProjectionPreparation!==state)throw Error('Native projection preparation cancelled');};
-  state.promise=(async()=>{check();if(this.contextPrograms)window.parent.HaloLocalScene.submitNativeDepth(this.contextPrograms);await this.loadingPromise;check();if(!this.scene)throw Error(this.error||'Native projection scene unavailable');await this.scene.preparePrograms({nativeProjection:true});check();state.state='ready';state.timings.elapsedMs=performance.now()-state.timings.startedAt;this.refresh();})().catch(error=>{state.state=generation===this.generation?'error':'cancelled';state.reason=error.message;state.timings.elapsedMs=performance.now()-state.timings.startedAt;if(generation===this.generation)this.refresh();throw error;});return state.promise;
+  state.promise=(async()=>{check();if(this.contextPrograms)(window.HaloHost||window.parent).HaloLocalScene.submitNativeDepth(this.contextPrograms);await this.loadingPromise;check();if(!this.scene)throw Error(this.error||'Native projection scene unavailable');await this.scene.preparePrograms({nativeProjection:true});check();state.state='ready';state.timings.elapsedMs=performance.now()-state.timings.startedAt;this.refresh();})().catch(error=>{state.state=generation===this.generation?'error':'cancelled';state.reason=error.message;state.timings.elapsedMs=performance.now()-state.timings.startedAt;if(generation===this.generation)this.refresh();throw error;});return state.promise;
  }
  prepareCurrent(scene,camera){
   if(this.currentPreparation?.state==='preparing')return this.currentPreparation.promise;

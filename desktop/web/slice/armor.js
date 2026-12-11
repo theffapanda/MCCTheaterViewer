@@ -53,8 +53,11 @@ diffuseColor=vec4(eliteBase.rgb*eliteDetail.rgb*4.59479*
  material.needsUpdate=true;
  return true;
 }
-export function armorColor(track) {
- return Number.isInteger(track?.team) ? teamColors[track.team] ?? 0xc0c8d3 : 0xc0c8d3;
+// teamsEnabled is the recorded variant's team flag (replay.gameVariant). A
+// free-for-all unit still carries a team index (one per player), so the index
+// alone never selects a team colour. Unknown (null/undefined) keeps the index.
+export function armorColor(track,teamsEnabled=null) {
+ return teamsEnabled!==false&&Number.isInteger(track?.team) ? teamColors[track.team] ?? 0xc0c8d3 : 0xc0c8d3;
 }
 export function recordedAppearance(track,clock=Infinity,order=Infinity) {
  const states=track?.appearance;
@@ -65,7 +68,7 @@ export function recordedAppearance(track,clock=Infinity,order=Infinity) {
  }
  return null;
 }
-export function resolveRecordedAppearance(track,clock=Infinity,order=Infinity,profile=null) {
+export function resolveRecordedAppearance(track,clock=Infinity,order=Infinity,profile=null,teamsEnabled=null) {
  const appearance=recordedAppearance(track,clock,order);
  if(!appearance)return {appearance:null,status:'appearance-unavailable',colors:null,regions:null};
  if(profile?.schema!=='halo3-armor-customization/v1')return {appearance,status:'source-customization-unavailable',colors:null,regions:null};
@@ -73,32 +76,41 @@ export function resolveRecordedAppearance(track,clock=Infinity,order=Infinity,pr
  if(!character||character.regions?.length!==8||appearance.armor?.length!==16||appearance.channels?.length!==3)
   return {appearance,status:'appearance-layout-unresolved',colors:null,regions:null};
  const regions=character.regions.map((region,i)=>({name:region.name,selector:appearance.armor[offset+i],selection:region.permutations?.[appearance.armor[offset+i]]??null}));
- const playerColors=appearance.channels.map(index=>profile.playerColors?.[index]??null);
- const teamColor=Number.isInteger(track?.team)?profile.teamColors?.[track.team]??null:null;
+ // The recorded selectors are wire values, palette index + 1: the encoder
+ // 18003DCB8 writes each signed appearance byte after `inc edx` (DD1B, DD56,
+ // DD8F) in six bits, so 0 is "none" (-1). 18000D05C then indexes the palette
+ // with the 0-based byte and uses white (180768CF4) when it is negative or
+ // past the palette count. Armor selectors are written without the increment.
+ const playerColors=appearance.channels.map(wire=>profile.playerColors?profile.playerColors[wire-1]??[1,1,1]:null);
  // halo3.dll b209d845, 18000D05C: resolve the three player palette
  // selectors, then (D1BD..D1F7) replace BOTH primary and secondary for a
  // team. The fourth channel is player palette entry zero (D184..D1B9).
+ // The team argument is -1 (D1BD skips the replacement) unless the callers'
+ // teams predicate 1800D2B34 holds (game engine flags & 8): E289F, E76B7 and
+ // 2028A5 pass player +0xF0 only then. Free-for-all players have distinct
+ // team indices and keep their own recorded colours.
+ const teamColor=teamsEnabled!==false&&Number.isInteger(track?.team)?profile.teamColors?.[track.team]??null:null;
  const colors=[teamColor??playerColors[0],teamColor??playerColors[1],playerColors[2]];
  const quaternaryColor=profile.playerColors?.[0]??[1,1,1];
  const status=regions.some(region=>!region.selection)?'armor-selector-unresolved':colors.some(color=>!color)?'color-selector-unresolved':'mapped-customization';
  return {appearance,status,colors:colors[0]?colors.map(color=>color??[1,1,1]):null,quaternaryColor,regions,colorPolicy:teamColor?'authored-team-primary-and-secondary':'recorded-player-colors'};
 }
-export function tintArmor(rig,track,clock=Infinity,order=Infinity,profile=null) {
- const resolved=resolveRecordedAppearance(track,clock,order,profile),appearance=resolved.appearance;
+export function tintArmor(rig,track,clock=Infinity,order=Infinity,profile=null,teamsEnabled=null) {
+ const resolved=resolveRecordedAppearance(track,clock,order,profile,teamsEnabled),appearance=resolved.appearance;
  rig.root.userData.nativeAppearance=appearance;
  rig.root.userData.nativeArmorRegions=resolved.regions;
  rig.root.userData.appearanceCoverage=resolved.status;
  rig.root.userData.nativeColorPolicy=resolved.colorPolicy??null;
- const color=armorColor(track);
+ const color=armorColor(track,teamsEnabled);
  const primary=resolved.colors?.[0]??null,colorKey=primary?`${profile.sourceMapHash}:${track?.team??'ffa'}:${resolved.colors.flat().join(',')}:${resolved.quaternaryColor.join(',')}`:color;
  if(rig.armorColor===colorKey)return;
  for(const material of rig.materials){const colors=material.userData.nativeEliteAlbedo?.colors;if(colors){colors[0].fromArray(resolved.colors?.[0]??[1,1,1]);colors[1].fromArray(resolved.colors?.[1]??[1,1,1]);}}
  rig.data.materials.forEach((material,i)=>{
-  if(/^(mp_masterchief|efp_mp_arms_metal|mp_elite_armor)$/.test(material.name)){
+  if(/^(mp_masterchief|efp_mp_arms_metal|mp_elite_armor|mp_elite_arm_armor)$/.test(material.name)){
    if(primary)rig.materials[i].color.setRGB(...primary);else rig.materials[i].color.setHex(color);
   }
  });
- const fallback=rig.materials.find(m=>/^(mp_masterchief|efp_mp_arms_metal|mp_elite_armor)$/.test(m.userData.nativeMaterial?.name||''))?.color;
+ const fallback=rig.materials.find(m=>/^(mp_masterchief|efp_mp_arms_metal|mp_elite_armor|mp_elite_arm_armor)$/.test(m.userData.nativeMaterial?.name||''))?.color;
  rig.root.userData.nativeChangeColors=resolved.colors?[...resolved.colors,resolved.quaternaryColor]:fallback?[[fallback.r,fallback.g,fallback.b],[1,1,1],[1,1,1],[1,1,1]]:null;
  rig.armorColor=colorKey;
 }

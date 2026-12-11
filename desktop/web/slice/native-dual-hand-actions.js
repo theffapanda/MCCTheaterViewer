@@ -19,14 +19,14 @@
 const cmp=(a,b)=>a[0]-b[0]||a[1]-b[1];
 function at(rows,k){let lo=0,hi=rows.length;while(lo<hi){const m=(lo+hi)>>1;if(cmp(rows[m].key,k)<=0)lo=m+1;else hi=m;}return rows[lo-1];}
 const dual=r=>r&&Number.isInteger(r.primary)&&r.primary>=0&&Number.isInteger(r.secondary)&&r.secondary>=0?r:null;
-export function firstPersonLabelOf(clip){return String(clip||'').replace(/^first_person /,'').replace(/\.JM.$/,'').replace(/ var\d+$/,'');}
+function firstPersonLabelOf(clip){return String(clip||'').replace(/^first_person /,'').replace(/\.JM.$/,'').replace(/ var\d+$/,'');}
 const UNIT_ACTION_KINDS=new Set(['melee','grenade','equipment']);
 const WEAPON_ACTION_KINDS=new Set(['fire','reload','overheat','overheatExit','ready','put_away']);
 export const DUAL_HAND_LABELS=Object.freeze(['fire_1','fire_2','reload_empty','reload_full','ready','put_away','overcharged','overheating','o_h_exit',
  'melee','melee_strike_1','melee_strike_2','melee_strike_3','melee_strike_4','throw_grenade','throw_equipment']);
 
 // Hand of one weapon-actions.js action at its start, or null when not dual / not a hand action.
-export function dualHandOf(action,row){
+function dualHandOf(action,row){
  if(!dual(row))return null;
  if(UNIT_ACTION_KINDS.has(action.kind))return 0;
  if(!WEAPON_ACTION_KINDS.has(action.kind))return null;
@@ -40,7 +40,7 @@ function entry(hand,a,extra={}){
 }
 
 // Per-track hand lists from the weapon-actions.js track record and the film's events.
-export function buildDualHandLists(record,events,tags={}){
+function buildDualHandLists(record,events,tags={}){
  const rows=record?.rows||[],hands=[[],[]];
  if(!rows.some(dual))return hands;
  for(const a of record.actions||[]){

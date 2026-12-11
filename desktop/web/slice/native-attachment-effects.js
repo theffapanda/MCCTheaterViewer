@@ -70,14 +70,17 @@ export function attachmentParticlePlan(definition,record){
   if(layer.systemFlags&(DISABLED_FOR_DEBUGGING|DONT_RENDER))continue;
   if(layer.effectTag!==definition.tagIndex){unresolved.add('nested-effect-creation-timing-and-scales');continue;}
   const event=schedule?.events[layer.eventIndex];if(!event){unresolved.add('particle-event-index');continue;}
-  const continuous=parallel&&event.start===0&&event.duration>=cycle-1e-9;
+  // An effect with one event loops the same way without the parallel flag (12-02: masterchief\fx\flaming_ninja, flags 0x400,
+  // burns continuously in the engine recording): its only event is the whole loop.
+  const continuous=(parallel||schedule.events.length===1)&&event.start===0&&event.duration>=cycle-1e-9;
   const inputs=equipmentParticleInputs(layer);
-  // A continuous event restarts every cycle: its system age is 0 (elapsed / duration after restart).
-  if(continuous&&inputs.includes(1))unresolved.add('looping-event-system-age');
+  // A continuous event restarts every cycle: its system age is 0 (elapsed / duration after restart); the layer carries
+  // that as loopingSystemAge (equipment-particles.js keeps one incremental birth history for the run).
   if(!continuous&&record.stop===null)unresolved.add('looping-event-cycle-restart-after-'+cycle.toFixed(3)+'s');
   let instance;
   if(continuous){
-   instance=record.stop===null?Object.assign(timedParticleLayer(layer,0,event.duration,event.duration),{timed:false}):timedParticleLayer(layer,0,event.duration,Math.max(0,stopAge));
+   instance=Object.assign(timedParticleLayer(layer,0,event.duration,event.duration),{timed:false,loopingSystemAge:true});
+   if(record.stop!==null)instance.emissionEnd=Math.max(0,stopAge);
   }else{
    if(stopAge!==null&&stopAge<=event.start)continue;
    instance=timedParticleLayer(layer,event.start,event.duration,event.duration);
@@ -110,7 +113,7 @@ export class NativeAttachmentEffectScene extends NativeImpactScene{
  }
  // Weapons the film carries: their attachment effects reserve particle pools before playback.
  *preparationEntries(){
-  const tags=new Set();for(const t of this.replay?.tracks||[])for(const row of t.inventory||[])for(const w of row.weapons||[])if(Number.isInteger(w?.tagIndex))tags.add(w.tagIndex);
+  const tags=new Set();for(const t of this.replay?.tracks||[])for(const row of t.inventory||[])for(const w of Object.values(row.weapons||{}))if(Number.isInteger(w?.tagIndex))tags.add(w.tagIndex);
   for(const tag of tags)for(const a of this.table?.get(tag)||[]){
    const definition=a.group==='effe'?this.definitions.get(a.tagIndex):null;if(!definition)continue;
    for(const instance of [0,1]){const record={id:'prepare:'+tag+':'+a.index+':'+instance,key:[0,0],stop:120,rngKey:'prepare:'+tag+':'+a.index+':'+instance,scaleA:1,scaleB:0};
@@ -180,6 +183,36 @@ export class NativeAttachmentEffectScene extends NativeImpactScene{
   }
   return records.sort((x,y)=>x.key[0]-y.key[0]||(x.id<y.id?-1:x.id>y.id?1:0));
  }
+ // Weapon 'lens' attachments (11-28), halo3.dll 0x1802B5E50, per user and object, every frame: input = primary x secondary
+ // attachment scale (0x1803463B0; '' is string id 0 = 1) and no submit unless it is > 0; one submit 0x18029678C per
+ // instance of the attachment marker: source 2, position = marker origin, direction = marker forward, marker scale,
+ // age 0, identity (attachment index << 4) + marker instance, colour white (no change colour) and the first-person flag
+ // of the object for that user (0x18028CDC0). Viewer stand-ins: the presented first-person owner's first-person weapon
+ // markers (as the attachment particles), and the current tick's weapon inputs (no power history look-back needed).
+ lensSubmissions(clock,context={},unresolved=new Set()){
+  const out=[],tick=Math.floor(clock),seen=new Set();if(this.state?.status!=='ready'||!this.table)return out;
+  for(const weapon of context.weapons||[]){
+   const id=weapon.identity,owner=weapon.trackId+'|'+id?.weaponSlot;
+   if(!Number.isInteger(id?.weaponTagIndex)||!Number.isInteger(id?.weaponSlot)||seen.has(owner))continue;seen.add(owner);
+   const attachments=(this.table.get(id.weaponTagIndex)||[]).filter(a=>a.group==='lens');if(!attachments.length)continue;
+   const definition=context.weaponDefinitions?.get(id.weaponTagIndex);if(definition?.group!=='weap'){unresolved.add('lens-weapon-definition-not-in-scene');continue;}
+   const input=context.weaponInputs?.[weapon.trackId]?.[id.weaponSlot];if(input?.weaponTagIndex!==id.weaponTagIndex){unresolved.add('lens-weapon-power-input-unavailable');continue;}
+   const held=input.instantEquip===true||!Number.isFinite(input.equipTick)||tick>=input.equipTick?input:{...input,itemState:'stowed'};
+   const history=context.powerHistory?.[weapon.trackId]?.[id.weaponSlot],age=history?.weaponTagIndex===id.weaponTagIndex?history.ageAt?.(tick):undefined,camo=history?.weaponTagIndex===id.weaponTagIndex?history.camoAt?.(tick):undefined;
+   const at={...held,age:Number.isFinite(age)?age:held.age,...(Number.isFinite(camo)?{active_camouflage:camo}:{})};
+   const scale=name=>attachmentScale(definition.data,name,{imports:weaponLightingImports(at,{definition:definition.data,tick}),gameSeconds:tick/60,periodicTable:context.periodicTable}).value;
+   const firstPerson=weapon.trackId===context.firstPersonTrackId,identity={weaponTagIndex:id.weaponTagIndex,weaponSlot:id.weaponSlot};
+   for(const a of attachments){
+    if(a.changeColor){unresolved.add('lens-attachment-change-colour');continue;}
+    let value;try{value=scale(a.primary)*scale(a.secondary);}catch(error){unresolved.add('lens-attachment-scale:'+error.message);continue;}
+    if(!(value>0))continue;
+    const markers=context.markerInstances?.(weapon.trackId,a.marker,firstPerson?'first':'third',identity)||[];
+    markers.forEach((m,instance)=>{const e=m.elements,l=Math.hypot(e[0],e[1],e[2]);if(!(l>0))return;
+     out.push({key:`2:${weapon.trackId}:${id.weaponSlot}:${id.weaponTagIndex}:${(a.index<<4)+instance}`,tagIndex:a.tagIndex,source:2,owner:weapon.trackId,position:[e[12],e[13],e[14]],direction:[e[0]/l,e[1]/l,e[2]/l],input:value,age:0,scale:l,firstPerson});});
+   }
+  }
+  return out;
+ }
  // Memoised activity per weapon hand and attachment; forward playback inside a live run extends it.
  run(key,activeAt,tick,since){
   let c=this.runs.get(key);if(!c){this.runs.set(key,c={active:new Map(),last:null});if(this.runs.size>256)this.runs.delete(this.runs.keys().next().value);}
@@ -196,6 +229,11 @@ export class NativeAttachmentEffectScene extends NativeImpactScene{
   this.timeline={records,rejected:[],unresolved:{}};this.recordById=new Map(records.map(r=>[r.id,r]));
   for(const record of records){
    const cached=this.plans.get(record.id);if(cached?.stop===record.stop&&cached.scaleA===record.scaleA)continue;
+   // A live run that stops keeps its plan when every layer loops: the layers keep their birth histories and only stop emitting.
+   if(cached&&cached.stop===null&&record.stop!==null&&cached.scaleA===record.scaleA&&cached.plan.layers.length&&cached.plan.layers.every(l=>l.loopingSystemAge===true)){
+    const stopAge=Math.max(0,(record.stop-record.key[0])/60);for(const l of cached.plan.layers)l.emissionEnd=stopAge;
+    cached.plan.layerLives=undefined;cached.plan.endAge=undefined;cached.stop=record.stop;continue;
+   }
    const plan=attachmentParticlePlan(this.definitions.get(record.effectTag.id),record);
    this.plans.set(record.id,{stop:record.stop,scaleA:record.scaleA,plan});this.particlePlans.set(record.id,plan);
   }

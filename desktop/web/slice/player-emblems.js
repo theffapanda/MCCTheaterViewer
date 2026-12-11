@@ -9,11 +9,14 @@ import {MCC_HOST_TARGET_SIZE} from './mcc-emblems.js';
 // foreground/background frames (fields 7/7/3/6/6/6: fg, bg, flags, colours).
 export const MCC_EMBLEM_FLAGS=[1,0,0];
 const black=[[0,0,0],[0,0,0],[0,0,0]];
-export const emblemVisible=status=>status==='mcc-host-record'||status==='mcc-host-no-record';
+// Viewer rule (user, 2026-12-02): an emblem is drawn only when the player's
+// MCC record is known. Without one the recorded frames are not the player's
+// MCC emblem, so the decal stays hidden.
+export const emblemVisible=status=>status==='mcc-host-record';
 export function resolveEmblem(track,clock,order,atlas,mcc) {
  return resolveMccEmblemState(track?.playerId,recordedAppearance(track,clock,order)?.fields,atlas,mcc);
 }
-export function resolveMccEmblemState(identifier,fields,atlas,mcc) {
+function resolveMccEmblemState(identifier,fields,atlas,mcc) {
  const entry=mcc?.get(identifier);
  if(entry?.status==='mcc-record')return {status:'mcc-host-record',host:entry,colors:entry.externColors,key:`mcc:${identifier}:${entry.reportModifiedUtc}`};
  const reason=entry?.reason??'mcc-host-data-unavailable';
@@ -26,7 +29,7 @@ export function resolveMccEmblemState(identifier,fields,atlas,mcc) {
 
 // H3EK player_emblem.fx: green = primary, red = optional secondary, blue =
 // background. Inversion changes mask coverage, not texture coordinates.
-export const emblemDeclarations=`
+const emblemDeclarations=`
 varying vec2 emblemUv;
 uniform sampler2D emblemAtlas;
 uniform sampler2D emblemHost;
@@ -58,7 +61,7 @@ diffuseColor=vec4(emblemRgb/max(emblemAlpha,.001),emblemAlpha);
 
 // PlayerEmblemTarget (140331568): 128x128, no mip chain; halo3 samples it
 // through the emblem decal's own sampler.
-export function mccHostTexture(T,entry) {
+function mccHostTexture(T,entry) {
  if(entry.texture)return entry.texture;
  const texture=new T.DataTexture(entry.hostTarget,MCC_HOST_TARGET_SIZE,MCC_HOST_TARGET_SIZE,T.RGBAFormat,T.UnsignedByteType);
  texture.colorSpace=T.NoColorSpace;texture.flipY=false;texture.wrapS=texture.wrapT=T.ClampToEdgeWrapping;

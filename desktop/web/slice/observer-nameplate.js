@@ -49,18 +49,18 @@ export class ObserverNameplate{
   this.stage=stage;this.canvas=document.createElement('canvas');this.canvas.id='observer-nameplate';
   this.canvas.setAttribute('aria-hidden','true');this.canvas.hidden=true;
   Object.assign(this.canvas.style,{position:'absolute',inset:'0',width:'100%',height:'100%',pointerEvents:'none',zIndex:'5'});
-  stage.append(this.canvas);this.ctx=this.canvas.getContext('2d');this.tints=null;this.font=null;this.atlas=null;
+  stage.append(this.canvas);this.ctx=this.canvasContext=this.canvas.getContext('2d');this.tints=null;this.font=null;this.atlas=null;
  }
  // tints: native-scoreboard-screen.json "tints" (ui_shared_globals, 140978060 tables).
  async load(tints){
   this.tints=tints;
-  this.font=window.HaloScoreboardBodyFont||window.parent?.HaloScoreboardBodyFont;
+  this.font=window.HaloScoreboardBodyFont||(window.HaloHost||window.parent)?.HaloScoreboardBodyFont;
   if(!this.font)throw Error('Nameplate body font missing');
   const glyphs=new Image();glyphs.src=this.font.atlas;await glyphs.decode();this.atlas=glyphs;
   this.kerning=new Map(this.font.kerning.map(([a,b,x])=>[a+':'+b,x]));
   const c=document.createElement('canvas');c.width=glyphs.width;c.height=glyphs.height;const x=c.getContext('2d');
   x.drawImage(glyphs,0,0);x.globalCompositeOperation='source-in';
-  const v=Math.round(chudDisplayChannel(1));x.fillStyle=`rgb(${v},${v},${v})`;x.fillRect(0,0,c.width,c.height);this.whiteGlyphs=c;
+  const v=Math.round(chudDisplayChannel(1));x.fillStyle=`rgb(${v},${v},${v})`;x.fillRect(0,0,c.width,c.height);this.whiteGlyphs=c;c.chudTint={source:glyphs,color:x.fillStyle};
  }
  tint(model){
   const list=model.teamsEnabled?this.tints?.bitmapTeam:this.tints?.bitmapPlayer,index=model.teamsEnabled?model.team:model.colorIndex;
@@ -84,10 +84,12 @@ export class ObserverNameplate{
   }
   x.restore();return missing;
  }
- // model: {name, team, colorIndex, teamsEnabled} for the followed player, or null.
- draw(model){
+ // model: {name, team, colorIndex, teamsEnabled} for the followed player, or null. With a recorder (native-only 3D view:
+ // a 'screen' compositor layer in stage pixels, preview.js) the plate is recorded for the host and the canvas stays hidden.
+ draw(model,recorder=null){
   const c=this.canvas,visible=!!(model?.name&&this.atlas&&this.tints);
-  c.hidden=!visible;if(!visible)return {visible:false,reason:model?'not-loaded':'no-followed-player'};
+  c.hidden=!visible||!!recorder;this.ctx=recorder??this.canvasContext;if(recorder)recorder.reset();
+  if(!visible)return {visible:false,reason:model?'not-loaded':'no-followed-player'};
   const rect=this.stage.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);
   const w=Math.max(1,Math.round(rect.width*dpr)),h=Math.max(1,Math.round(rect.height*dpr));
   if(c.width!==w||c.height!==h){c.width=w;c.height=h;}
@@ -98,6 +100,6 @@ export class ObserverNameplate{
   for(const widget of SKIN)this.rect(widget,widget.tinted?tint:WHITE,LIST.left,LIST.top);
   const missingGlyphs=this.text(model.name,LIST.left,LIST.top);
   x.setTransform(1,0,0,1,0,0);
-  return {visible:true,tint,missingGlyphs,missing:['dpad_key-icon-U+E083','player_emblem-not-drawn-natively'],nativeImageParity:false};
+  return {visible:true,tint,missingGlyphs,missing:['dpad_key-icon-U+E083','player_emblem-not-drawn-natively'],nativeImageParity:false,screenSize:[w,h],recorded:!!recorder};
  }
 }

@@ -33,7 +33,7 @@
 // repeated query sees the same list.
 import {stepNativeDeviceMotor,nativeDeviceInitialValues,createDevicePresentationMotion} from './native-device-motion.js';
 
-export const NATIVE_DEVICE_EFFECT_SLOTS=Object.freeze({
+const NATIVE_DEVICE_EFFECT_SLOTS=Object.freeze({
  open:{offset:0x124,rule:'0x1803938DA'},close:{offset:0x134,rule:'0x1803938E3'},
  opened:{offset:0x144,rule:'0x1803938AC'},closed:{offset:0x154,rule:'0x1803938B5'},
  depowered:{offset:0x164,rule:'0x18039419E'},repowered:{offset:0x174,rule:'0x180394196'},
@@ -44,14 +44,14 @@ const BLOCK={mach:'machines',ctrl:'controls',term:'terminals'};
 const f=Math.fround;
 
 // 0x1803938A3..0x1803938EA. oldVelocity is the value loaded at 0x180393730.
-export function nativeDeviceMotorEffectSlot(oldVelocity,newVelocity,arrived){
+function nativeDeviceMotorEffectSlot(oldVelocity,newVelocity,arrived){
  if(arrived)return oldVelocity>0?'opened':'closed';
  const v=f(newVelocity);if(v===0)return null;
  if(f(v*f(oldVelocity))>0)return null;
  return v>f(oldVelocity)?'open':'close';
 }
 // 0x1803948FC group routing.
-export function nativeDeviceEffectDispatch(reference){
+function nativeDeviceEffectDispatch(reference){
  if(!reference||!Number.isInteger(reference.tagIndex)||reference.tagIndex<0)return null;
  if(reference.group==='snd!')return {kind:'sound',rule:'0x1803949B4 -> 0x180157734',marker:null,localPoint:[0,0,0],localForward:[1,0,0],scale:1};
  if(reference.group==='effe')return {kind:'effect',rule:'0x1803949EF -> 0x14D1C8',marker:null};

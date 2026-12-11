@@ -6,7 +6,7 @@ export function animatedMaterialParameter(source,functions,{gameSeconds,objectIn
  const F=globalThis.HaloNativeFunctions,out=Array.from(source);
  for(const fn of functions||[]){
   if(!Number.isInteger(fn.type)||fn.type<0||fn.type>8||fn.type===7)throw Error('Unsupported material constant animation type '+fn.type);
-  let bytes=decoded.get(fn);if(!bytes){bytes=Uint8Array.from(atob(fn.data),c=>c.charCodeAt(0));if(bytes.length<32)throw Error('Invalid material animation');decoded.set(fn,bytes);}
+  let bytes=decoded.get(fn);if(!bytes){bytes=(r=>{const b=new Uint8Array(r.length);for(let i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b;})(atob(fn.data));if(bytes.length<32)throw Error('Invalid material animation');decoded.set(fn,bytes);}
   let result;
   if(!fn.input&&!fn.range)result=F.renderMethodAnimation(bytes,fn.type,fn.period,gameSeconds);
   else{

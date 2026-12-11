@@ -54,7 +54,17 @@ namespace System.Text.Json
             public override object ReadJson(JsonReader reader, Type type, object? existing, Newtonsoft.Json.JsonSerializer serializer) => new JsonElement(JToken.Load(reader));
             public override void WriteJson(JsonWriter writer, object? value, Newtonsoft.Json.JsonSerializer serializer) { var token = ((JsonElement)value!).Token; if (token == null) writer.WriteNull(); else token.WriteTo(writer); }
         }
-        private static JsonSerializerSettings Settings(JsonSerializerOptions? options) => new() { ContractResolver = options?.PropertyNamingPolicy != null ? new CamelCasePropertyNamesContractResolver() : new DefaultContractResolver(), Formatting = options?.WriteIndented == true ? Formatting.Indented : Formatting.None, Converters = { new ElementConverter() } };
+        // One settings object per (naming, indent) pair. A contract resolver
+        // caches its type contracts per instance, so a new one for every call
+        // rebuilt them for every helper request and reply line. Settings and
+        // resolvers are read-only after construction and safe across threads.
+        private static readonly JsonSerializerSettings[] Cached = new JsonSerializerSettings[4];
+        private static JsonSerializerSettings Settings(JsonSerializerOptions? options)
+        {
+            bool camel = options?.PropertyNamingPolicy != null, indented = options?.WriteIndented == true;
+            int slot = (camel ? 1 : 0) | (indented ? 2 : 0);
+            return Cached[slot] ??= new() { ContractResolver = camel ? new CamelCasePropertyNamesContractResolver() : new DefaultContractResolver(), Formatting = indented ? Formatting.Indented : Formatting.None, Converters = { new ElementConverter() } };
+        }
         public static T? Deserialize<T>(string json, JsonSerializerOptions? options = null) { try { return JsonConvert.DeserializeObject<T>(json, Settings(options)); } catch (Newtonsoft.Json.JsonException e) { throw new JsonException(e); } }
         public static string Serialize(object? value, JsonSerializerOptions? options = null) => JsonConvert.SerializeObject(value, Settings(options));
     }

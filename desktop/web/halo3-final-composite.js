@@ -89,7 +89,7 @@
     for(let i=0;i<4;i++)cmyk[i]=clamp(cmyk[i]);return cmyk.slice(0,3).map(v=>f(1-(cmyk[3]<1?f(f(f(1-cmyk[3])*v)+cmyk[3]):1)));
   }
   function gradingCurve(encoded){
-    const bytes=typeof encoded==='string'?Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)):encoded;
+    const bytes=typeof encoded==='string'?(r=>{const b=new Uint8Array(r.length);for(let i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b;})(atob(encoded)):encoded;
     if(!(bytes instanceof Uint8Array))throw Error('Native curve bytes required');if(!bytes.length)return ()=>0;
     const data=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),F=o=>data.getFloat32(o,true),I=o=>data.getInt32(o,true),f=Math.fround,op=bytes[0],flags=bytes[1];
     if(bytes.length<32||![0,1,4,7,8,9,10].includes(op))throw Error('Unsupported native grading curve opcode '+op);

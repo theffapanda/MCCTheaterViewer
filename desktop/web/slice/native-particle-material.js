@@ -5,7 +5,7 @@ import {sourceRadiance} from './scene-radiance.js';
 // Atlas views own their UV transform and dispose event, but share unchanged
 // pixels. Texture.copy normally marks that shared Source dirty; suppress only
 // that copy-time notification, leaving future image updates fully functional.
-export function particleTextureView(base){
+function particleTextureView(base){
  const view=new base.constructor();
  Object.defineProperty(view,'needsUpdate',{configurable:true,set(){}});
  try{view.copy(base);}finally{delete view.needsUpdate;}
@@ -18,7 +18,7 @@ export function particleTextureView(base){
 // 3C98A4C5, 4 double_multiply 3C94E469, 5 pre_multiplied_alpha 3C9844C2, 6 maximum 3E885442,
 // 7 multiply_add 3C9844C2, 8 add_src_times_dstalpha 3C88E447, 9 add_src_times_srcalpha
 // 3C88A445, 10 inv_alpha_blend 3C94C4A6. Unknown modes keep the destination alpha.
-export function nativeAlphaBlend(mode){
+function nativeAlphaBlend(mode){
  switch(mode){
   case 1:return [T.OneFactor,T.OneFactor,T.AddEquation];
   case 2:return [T.DstAlphaFactor,T.ZeroFactor,T.AddEquation];
@@ -33,8 +33,9 @@ export function nativeAlphaBlend(mode){
  }
 }
 // Quad particles drawn as world-space meshes instead of screen-facing sprites. "parallel to
-// direction" (particle_render billboard type 2) is opt-in with HaloPrototype.nativeParticleSpawn.
-export function nativeMeshParticle(layer){return layer.style==='Vertical'||layer.style==='ParallelToDirection'&&globalThis.window?.HaloPrototype?.nativeParticleSpawn===true;}
+// direction" (particle_render billboard type 2) stretches along velocity; a sprite would lay
+// every spark flat across the screen. HaloPrototype.nativeParticleSpawn=false restores sprites.
+export function nativeMeshParticle(layer){return layer.style==='Vertical'||layer.style==='ParallelToDirection'&&!!globalThis.window&&globalThis.window.HaloPrototype?.nativeParticleSpawn!==false;}
 const rewrittenShaders=new Map();
 // Particle albedo options and remap_alpha follow particle_render.hlsl.
 export function nativeParticleMaterial(layer,textures){

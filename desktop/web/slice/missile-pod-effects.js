@@ -27,7 +27,7 @@ export class MissilePodEffects {
    add(event.key,event.variant,event.position,event.normal||event.direction,event.id||'detonation');
   const fire=(shot,track)=>{
    if(shot.clock>clock||clock-shot.clock>600)return;
-   const sample=(!shot.origin||!shot.direction)&&track?window.parent.HaloPlayback.sampleTrack(track,shot.clock,{order:shot.order??0,interpolate:true,interpolateAim:true,staleAfter:Infinity}):null;
+   const sample=(!shot.origin||!shot.direction)&&track?(window.HaloHost||window.parent).HaloPlayback.sampleTrack(track,shot.clock,{order:shot.order??0,interpolate:true,interpolateAim:true,staleAfter:Infinity}):null;
    add([shot.clock,shot.order??0],'fire',shot.origin||sample?.position?.map((v,i)=>v+(i===2?.55:0)),shot.direction||sample?.aim?.direction,'fire:'+shot.lifetime);
   };
   for(const shot of shots||[])if(shot.weaponTagIndex===profile.weaponTag)fire(shot,replay?.tracks.find(t=>t.lifetime===shot.lifetime));

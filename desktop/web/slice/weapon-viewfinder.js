@@ -18,7 +18,7 @@ void main(){
 // Port of H3EK self_illumination_halogram.fx: scope_blur, including its PC
 // sample offsets and the authored transform/colors. The etched screen is a
 // separate model material and remains intact.
-export function viewfinderMaterial(binding){
+function viewfinderMaterial(binding){
  if(binding?.schema!=='halo3-zcamera-viewfinder/v1'||binding.externTextureMode!==2||binding.blend!==0)throw Error('Unsupported weapon viewfinder binding');
  const material=new T.ShaderMaterial({side:T.DoubleSide,toneMapped:false,vertexShader:skinVertex,
   uniforms:{scopeImage:{value:null},scopeAvailable:{value:0},scopeTransform:{value:new T.Vector4(...binding.transform)},scopeColor:{value:new T.Color(...binding.color)},scopeHeatColor:{value:new T.Color(...binding.heatColor)},scopeIntensity:{value:binding.intensity}},
@@ -38,7 +38,7 @@ export function viewfinderMaterial(binding){
 // The scope binding of one first-person material, from the loaded map's viewfinders.json
 // (extractor ViewfinderAssets.cs): a scope_blur self-illumination shader whose
 // self-illumination map is bound to extern ZCamera, with its authored arguments.
-export function viewfinderBindingFromShader(shader,mapHash){
+function viewfinderBindingFromShader(shader,mapHash){
  const categories=new Map(shader?.parameters?.categories?.map(row=>[row.name,row.value])??[]);
  const argument=name=>shader?.parameters?.arguments?.find(row=>row.name===name)?.value;
  const extern=shader?.externTextures?.length===1?shader.externTextures[0]:null;
@@ -59,7 +59,9 @@ export class MapViewfinders {
  }
  apply(entry){
   const binding=this.bindings?.get(entry.key);if(!binding)return false;
-  entry.materials[entry.index].dispose();entry.materials[entry.index]=viewfinderMaterial(binding);return true;
+  // The authored material stays alive behind the viewfinder shader: the native view's capture (native-view-objects.js) records
+  // it in place of the ShaderMaterial the host cannot shade (11-23 audit: the sniper scope's back drew as an unlit white quad).
+  const original=entry.materials[entry.index],replacement=viewfinderMaterial(binding);replacement.userData.nativeViewSource=original;entry.materials[entry.index]=replacement;return true;
  }
  sync(local){
   if(this.source===local)return;

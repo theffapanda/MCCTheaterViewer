@@ -1,6 +1,7 @@
 import {recordedMotion} from './slice/recorded-motion.js';
 import {createNativeCharacterChannelTimeline} from './slice/native-character-channels.js';
-import {createFootstepTimeline,graphAnimationName} from './slice/native-footsteps.js';
+import {createFootstepTimeline,graphAnimationName,lifeUnits} from './slice/native-footsteps.js';
+import {nativeLandingState,NATIVE_MP_SPARTAN_LANDING} from './slice/native-locomotion.js';
 const cmp=(a,b)=>a[0]-b[0]||a[1]-b[1];
 // Default on: footstep ticks are the native frame-event crossings (0x26B294 / 0x2328B8 / 0x37F74C)
 // of the clip the viewer presents. HaloPrototype.nativeFootstepTiming=false restores the earlier
@@ -39,21 +40,69 @@ export class FootstepSurfaces{
   return best;
  }
 }
-export function resolveFootstep(bindings,unitTag,movement,material){
- const rows=bindings.effects[bindings.units[unitTag]?.effects]?.[movement],visited=new Set();
+function materialRow(rows,materials,material){
+ const visited=new Set();
  if(!rows)return null;
- while(Number.isInteger(material)&&material>=0&&bindings.materials[material]&&!visited.has(material)){
+ while(Number.isInteger(material)&&material>=0&&materials[material]&&!visited.has(material)){
   visited.add(material);const row=rows.find(r=>r.material===material);if(row)return row;
-  material=bindings.materials[material].parent;
+  material=materials[material].parent;
  }
  return null;
+}
+function resolveFootstep(bindings,unitTag,movement,material){
+ return materialRow(bindings.effects[bindings.units[unitTag]?.effects]?.[movement],bindings.materials,material);
+}
+// Jump (0x3CF490, material effects type 4) and landing (0x3CEAA8, type 5, or 8 for a hard landing;
+// class from 0x3CF7B8 = nativeLandingState) sounds, on both feet. The film has no contact state, so
+// a jump or landing is a change of recorded support against the footstep collision surfaces:
+// a jump leaves it rising faster than 1.5 (the launch test of playback-airborne.js), a landing
+// returns after a flight of at least MIN_FLIGHT_TICKS and uses the recorded fall speed before contact.
+const MIN_FLIGHT_TICKS=6,JUMP_SPEED=1.5;
+export function appendJumpsAndLandings(replay,scene,surfaces,result){
+ const impact=scene.impactAudio,bindings=scene.footsteps;
+ if(impact?.schema!=='halo3-impact-audio/v1'||impact.mapHash!==replay.map.sha256)return result;
+ const units=lifeUnits(replay),stats={jumps:0,landings:0,hardLandings:0,silentMaterial:0,missingUnit:0};
+ const authoredUnits=Object.values(impact.units).filter(u=>u.effects!=null),fallback=authoredUnits.length===1?authoredUnits[0]:null;
+ const push=(kind,track,unitTag,rows,key,contact)=>{
+  const row=materialRow(rows,bindings.materials,contact.material);
+  if(!row?.sounds.length){stats.silentMaterial++;return false;}
+  result.records.push({id:`${kind}:${track.lifetime}:${key[0]}`,key,trackId:track.id,unitTag,movement:kind,foot:2,material:contact.material,selectedMaterial:row.material,position:contact.position,sounds:row.sounds,evidence:'recorded-playback-authored-jump-landing-reconstruction'});
+  return true;
+ };
+ for(const track of replay.tracks){
+  const known=units.get(track.lifetime),unit=impact.units[known]??fallback;
+  if(!unit){stats.missingUnit++;continue;}
+  const rows=impact.effects[unit.effects];if(!rows)continue;
+  const minimumNormal=(bindings.units[known]??Object.values(bindings.units).find(u=>u.effects===unit.effects))?.minimumNormal??.5;
+  const landing={...NATIVE_MP_SPARTAN_LANDING,minSoftSpeed:unit.minimumSoftLanding,minHardSpeed:unit.minimumHardLanding};
+  let grounded=null,lastContact=null,airborneFrom=null,previousClock=null;
+  for(const row of track.positions||[]){
+   const clock=row[0],position=row.slice(3,6),attachment=at(track.attachments||[],clock)[0];
+   if(row[7]||!position.every(Number.isFinite)||attachment?.unitParent?.present||attachment?.attachment?.present||at(track.vitality||[],clock)[0]?.health?.value===0){grounded=null;lastContact=null;airborneFrom=null;previousClock=clock;continue;}
+   const contact=surfaces.sample(position,minimumNormal),now=!!contact;
+   if(grounded===true&&!now){
+    airborneFrom=clock;
+    if(recordedMotion(track,clock).velocity[2]>JUMP_SPEED&&lastContact&&push('jump',track,known,rows.jump,row.slice(0,2),lastContact))stats.jumps++;
+   }else if(grounded===false&&now&&airborneFrom!==null&&clock-airborneFrom>=MIN_FLIGHT_TICKS){
+    const speed=Math.max(0,-recordedMotion(track,previousClock??clock).velocity[2]),state=nativeLandingState(speed,landing);
+    if(state.type!=='none'&&push('land',track,known,state.type==='hard'?rows.landHard:rows.land,row.slice(0,2),contact)){stats.landings++;if(state.type==='hard')stats.hardLandings++;}
+   }
+   if(now){airborneFrom=null;lastContact=contact;}else if(airborneFrom===null&&grounded===null)airborneFrom=clock;
+   grounded=now;previousClock=clock;
+  }
+ }
+ result.records.sort((a,b)=>cmp(a.key,b.key));result.stats.jumpsAndLandings=stats;
+ return result;
 }
 export function createRecordedFootsteps(replay,scene,animations,surfaces,weaponMap){
  const bindings=scene.footsteps;
  if(bindings?.mapHash!==replay.map.sha256||bindings.surfaces?.mapHash!==replay.map.sha256)throw Error('Footstep map identity mismatch');
- if(!nativeTiming())return createPeriodicFootsteps(replay,scene,animations,surfaces,weaponMap);
- try{return createNativeTimedFootsteps(replay,scene,animations,surfaces,weaponMap);}
- catch(error){const result=createPeriodicFootsteps(replay,scene,animations,surfaces,weaponMap);result.stats.nativeTimingError=error.message;return result;}
+ const steps=()=>{
+  if(!nativeTiming())return createPeriodicFootsteps(replay,scene,animations,surfaces,weaponMap);
+  try{return createNativeTimedFootsteps(replay,scene,animations,surfaces,weaponMap);}
+  catch(error){const result=createPeriodicFootsteps(replay,scene,animations,surfaces,weaponMap);result.stats.nativeTimingError=error.message;return result;}
+ };
+ return appendJumpsAndLandings(replay,scene,surfaces,steps());
 }
 // Presented clip frame events from the packaged clip table (each profile clip's LeftFoot/RightFoot
 // frames from the installed graph; foot 0 = event type 2, foot 1 = type 3).

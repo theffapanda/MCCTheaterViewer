@@ -10,7 +10,7 @@ import {eliteShaderPrefix,eliteSourceUniforms,resetEliteSources} from './armor.j
 const eliteModel='objects\\characters\\elite\\mp_elite\\mp_elite';
 const slots=['base_map','detail_map','change_color_map'];
 
-export function planEliteSourceAlbedo(bindings){
+function planEliteSourceAlbedo(bindings){
  if(!Array.isArray(bindings?.models)||!Array.isArray(bindings?.materials))throw Error('Elite source bindings unavailable');
  const model=bindings.models.find(row=>row.tag===eliteModel);
  if(!model)return {entries:[],skipped:[{shader:eliteModel,reason:'model absent from this map'}]};

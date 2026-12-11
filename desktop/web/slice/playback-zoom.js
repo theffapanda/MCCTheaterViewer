@@ -43,12 +43,23 @@ export function createPlaybackZoomTimeline(replay,controls,actions){
   const interrupted=interruption&&compare(key,interruption.end)<0;
   const fresh=compare(requested.key,selection.key)>=0;
   const level=fresh&&!interrupted&&requested.level>=0&&requested.level<definition.levels?requested.level:-1;
-  let since=requested.levelKey||requested.key;
+  let since=requested.levelKey||requested.key;const levelSince=since;
   if(compare(selection.key,since)>0)since=selection.key;
   if(interruption&&compare(interruption.end,key)<=0&&compare(interruption.end,since)>0)since=interruption.end;
   const selectionReset=selection&&requested.previousKey&&compare(selection.key,requested.previousKey)>0;
   const resumedAfterBlock=interruption&&compare(interruption.end,key)<=0&&compare(requested.key,interruption.end)<0;
-  const fromLevel=fresh&&!interrupted&&!selectionReset&&!resumedAfterBlock?(requested.previousLevel??-1):-1;
+  // The level a change came from only applies to the blend that starts at that change. When the clock was
+  // restarted by a weapon selection or the end of a reload/melee, there is no blend from the old level
+  // (halo3.dll held 95 deg through ticks 2722 and 3015 of 6eef7f40, slot 1, where this blended up from 23.8).
+  const fromLevel=fresh&&!interrupted&&!selectionReset&&!resumedAfterBlock&&since===levelSince?(requested.previousLevel??-1):-1;
+  // A reload, melee, put-away or ready that starts while zoomed does not snap the camera back: halo3.dll blends
+  // out over the zoom time from the tick the action starts (6eef7f40's map-mate film bffc84a3, slot 1: reloads at
+  // 3282 and 3985, FOV 47.5 on that tick, then 47.7, 49.2 ... 95 twelve ticks later, with the zoom command still held).
+  if(interrupted){
+   const held=controls.sample(track,interruption.key[0],interruption.key[1]);
+   if(held&&held.level>=0&&held.level<definition.levels&&compare(held.key,selection.key)>=0&&compare(selection.key,interruption.key)<=0)
+    return {definition,level:-1,fromLevel:held.level,provenance:'recorded-playback',trackId:track.id,weaponTag,key:[...interruption.key],hudElapsedMs:Math.max(0,(clock-interruption.key[0])*1000/replay.rate.value)};
+  }
   return {definition,level,fromLevel,provenance:'recorded-playback',trackId:track.id,weaponTag,key:[...since],hudElapsedMs:Math.max(0,(clock-since[0])*1000/replay.rate.value)};
  }};
 }

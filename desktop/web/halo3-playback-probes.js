@@ -14,7 +14,7 @@
  * Dynamic-object collision, cache scheduling and object overrides remain gaps. */
 (function(root){'use strict';
 const common=typeof module==='object'&&module.exports;
-const api=n=>common?require('./halo3-'+n+'.js'):root['Halo3'+({'scene-query':'SceneQuery','surface-assets':'SurfaceAssets','instance-surface':'InstanceSurface','material-sampling':'MaterialSampling','lightmap-sampling':'LightmapSampling','object-probe-query':'ObjectProbeQuery',probes:'Probes'})[n]];
+const api=n=>common?require('./halo3-'+n+'.js'):root['Halo3'+({'scene-query':'SceneQuery','surface-assets':'SurfaceAssets','instance-surface':'InstanceSurface','material-sampling':'MaterialSampling','lightmap-sampling':'LightmapSampling','object-probe-query':'ObjectProbeQuery',probes:'Probes',spatial:'Spatial'})[n]];
 async function loadQueryBuffers(files,readBinary){
   // WebView2 serves each local file through a UI-thread resource callback.
   // Waterfall has thousands of query chunks; dispatching them all at once
@@ -26,7 +26,11 @@ async function loadQueryBuffers(files,readBinary){
   }));
   buffers.loadStats={mode:'individual-files',requests:names.length,buffers:buffers.size,bytes:[...buffers.values()].reduce((sum,b)=>sum+b.byteLength,0),ms:performance.now()-started};return buffers;
 }
-async function create(scene,readJson,readBinary){
+async function create(scene,readJson,readBinary,{eldoLikeObjectLighting=false,functions=null}={}){
+ // Native overlays read game time (f3378); updateReplayCache keeps it on the film tick.
+ let gameTick=0;
+ const curves=new WeakMap(),curve=fn=>{let bytes=curves.get(fn);if(!bytes){bytes=(r=>{const b=new Uint8Array(r.length);for(let i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b;})(atob(fn.Function.Data.base64));curves.set(fn,bytes);}return bytes;};
+ const animation=functions?{apply(transform,fn){functions.routeRenderMethodAnimation(transform,fn.Type.value,functions.renderMethodAnimation(curve(fn),fn.Type.value,fn.TimePeriod,gameTick/60));}}:null;
  const q=scene.nativeLightingQuery;if(q?.schema!=='mcc-native-lighting-query/v1')throw Error('Prepared map has no original object-lighting query resources');
  const manifest=await readJson(q.manifest),textures=await readJson(q.lightmaps),materialTextures=await readJson(q.materials),bindings=await readJson('query-object-bindings.json');
  if(manifest.mapSha256!==scene.sourceMapHash||textures.mapSha256!==scene.sourceMapHash||materialTextures.mapSha256!==scene.sourceMapHash)throw Error('Object lighting resource map mismatch');
@@ -37,31 +41,50 @@ async function create(scene,readJson,readBinary){
  const entries=await Promise.all(manifest.bsps.map(async b=>{
   const [definition,resources,surfaceMappings,lightmap,renderBuffers,materials]=await Promise.all([b.definition,b.collision,b.surfaceMappings,b.lightmapDefinition,b.renderBuffers,b.renderMaterials].map(r=>readJson(r.file)));
   const images=new Map();for(const t of textures.textures.filter(t=>t.bsp===b.index)){if(!images.has(t.submap))images.set(t.submap,{});images.get(t.submap)[t.role==='LightmapSHCoefficientsBitmap'?'coefficients':'intensity']=api('lightmap-sampling').readDds(read(t.file));}
-  const materialSampling=api('material-sampling').create({materials,textureManifest:materialTextures,readBinary:read}),args={definition,lightmap,renderBuffers,readBinary:read,lightmapTextures:{images},materialSampling};
-  return {index:b.index,definition,resources,lightmap,surfaceAssets:{world:api('surface-assets').create({...args,surfaceMappings}),instances:api('instance-surface').create({...args,collisionResources:resources})}};
+  const materialSampling=api('material-sampling').create({materials,textureManifest:materialTextures,readBinary:read,animation}),args={definition,lightmap,renderBuffers,readBinary:read,lightmapTextures:{images},materialSampling};
+  return {index:b.index,definition,resources,lightmap,surfaceAssets:{world:api('surface-assets').create({...args,surfaceMappings}),instances:api('instance-surface').create({...args,collisionResources:resources,eldoLikeObjectLighting})}};
  }));
  const query=api('scene-query').create(entries),activeMask=entries.reduce((m,b)=>m|(1<<b.index),0),objects=new Map(bindings.objects.map(o=>[o.tag,o])),models=new Map(bindings.models.map(m=>[m.tag,m])),materials=new Map(bindings.materials.map(m=>[m.tagId,m]));
  function geometry(subject){
   const object=objects.get(subject.tag);if(!object)throw Error('Object definition absent from selected map: '+subject.tag);
   const d=object.data,radius=d.BoundingRadius*subject.scale;if(!Number.isFinite(radius)||radius<=0)throw Error('Authored positive object radius required');
   const offset=d.BoundingOffset,basis=subject.basis;if(!basis||basis.length!==3)throw Error('Replay object orientation basis required');
-  const position=subject.position.map((p,i)=>p+subject.scale*(basis[0][i]*offset.X+basis[1][i]*offset.Y+basis[2][i]*offset.Z));
+  const p=subject.position,s=subject.scale,X=offset.X,Y=offset.Y,Z=offset.Z;
+  const position=[p[0]+s*(basis[0][0]*X+basis[1][0]*Y+basis[2][0]*Z),p[1]+s*(basis[0][1]*X+basis[1][1]*Y+basis[2][1]*Z),p[2]+s*(basis[0][2]*X+basis[1][2]*Y+basis[2][2]*Z)];
   return {position,radius,type:d.ObjectType.Halo3Retail.value};
  }
- function sample(subject){
-  const {position,radius,type}=geometry(subject);
-  const input={position,up:subject.up,radius,type,flags:0,objectFlags:0,gameStateByte:0,vertical:false,excludedObject:-1};
+ function sample(subject){const {position,radius,type}=geometry(subject);return sampleAt(position,subject.up,radius,type);}
+ // Object probe query for a point with explicit geometry (particle tint: the parent object's record).
+ // 2289e4: the cast takes query flag 0x10 (an instance's render BSP in place of its collision BSP) only when the scenario's
+ // eldo-like bit is clear: flags = 0x4809 | (eldo ? 0 : 0x10). Statuses as 2289e4 / 22bd70 return them (228c00..228c27, 22c75a):
+ // no hit is 2; any hit whose surface sample fails is 3 (rejected), world or instance alike.
+ const surfaceQueryFlags=eldoLikeObjectLighting?0x4809:0x4819;
+ function sampleAt(position,up,radius,type){
+  const input={position,up,radius,type,flags:0,objectFlags:0,gameStateByte:0,vertical:false,excludedObject:-1};
   const result=api('object-probe-query').query(input,ray=>{
-   const hit=query.sampleStaticLighting(ray,{activeMask,queryFlags:0x4819,worldState:()=>({materialMask:null,breakableState:null}),ambient:{strength:1.5,replace:false}});
-   if(!hit.query.hit||!hit.lighting)return {status:2};
-   if(!hit.lighting.resolved)return {status:hit.lighting.status??3};
+   const hit=query.sampleStaticLighting(ray,{activeMask,queryFlags:surfaceQueryFlags,worldState:()=>({materialMask:null,breakableState:null}),ambient:{strength:1.5,replace:false}});
+   if(!hit.query.hit)return {status:2};
+   if(!hit.lighting?.resolved)return {status:3};
    return {status:0,canInterpolate:true,probe:{...hit.lighting,route:hit.query.hit.instance===-1?'world-surface':'instance-surface',sourceHit:{bsp:hit.query.hit.bsp,instance:hit.query.hit.instance,surface:hit.query.hit.surface,point:hit.query.point}}};
   });
   if(result.status===0)return {...result.probe,canInterpolate:result.canInterpolate,attempted:result.attempted.length};
   // Only a completed native static surface miss may enter the authored air route.
   const air=api('probes').airprobeFallback(scene.lightingSpatial,position,activeMask);
   if(air.resolved)return {...air,canInterpolate:false,attempted:result.attempted.length,surfaceStatus:result.status};
-  throw Error('No supported authored surface or air lighting at object');
+  // 3af450, the last source of 3ae77c: the sky the object's cluster sees (2316dc: the zone-set PVS VisibleSkyIndices) lights it with
+  // the sky render model's SH, the dominant light and the 1ec scalar regenerated from it (22b560). An object outside every BSP
+  // (location BSP -1) takes the global sky object's render-model SH instead (299450) with the scalar fixed at 10 (3af6ba); which sky
+  // is the global one on a scenario with several is not ported, so only a single-sky scenario resolves there. Scenes prepared
+  // before the export have no skyFallback.
+  const sky=scene.lightingSpatial?.skyFallback;
+  if(sky?.skies?.length){
+   const location=api('spatial').locate(scene.lightingSpatial,position,activeMask,null);
+   if(location.outside){if(sky.skies.length===1&&sky.skies[0]?.sh)return {...api('probes').expandFullSh(sky.skies[0].sh),scalar1ec:10,route:'sky-default',canInterpolate:false,attempted:result.attempted.length,surfaceStatus:result.status,sourceSky:0};}
+   else{const index=sky.bsps.find(b=>b.bsp===location.bsp)?.clusterSky[location.cluster],sh=Number.isInteger(index)&&index>=0?sky.skies[index]?.sh:null;
+    if(sh)return {...api('probes').expandFullSh(sh),route:'sky-fallback',canInterpolate:false,attempted:result.attempted.length,surfaceStatus:result.status,sourceSky:index};}
+  }
+  // No source at all: updateReplayCache treats this as an unaccepted sample when the cache has a record to keep.
+  throw Object.assign(Error('No supported authored surface or air lighting at object'),{noLightingSource:true,surfaceStatus:result.status});
  }
  // Resolve authored names once, including unsupported/ambiguous results. Lazy
  // GPU resource loading does not change these map-authored references.
@@ -108,7 +131,7 @@ async function create(scene,readJson,readBinary){
  // Dynamic light definitions ('ligh', by tag index) and object definitions by tag index; scenes
  // prepared before the light export have no lights (slice/native-dynamic-lights.js reports it).
  const lights=new Map((bindings.lights||[]).map(l=>[l.tagId,l])),objectsById=new Map(bindings.objects.map(o=>[o.tagId,o]));
- return {sample:cachedSample,sampleSurface,staticProbeCache:cache,environmentPoints,geometry,material,materialIssue,objects,objectsById,models,lights,materials:bindings.materials,identify,sceneryRoute,fixedProbe,resourceLoad:buffers.loadStats,sourceMapHash:scene.sourceMapHash,scope:'Recovered static map queries; viewer object poses and controls. Dynamic collision, overrides and native cache history are not reconstructed.'};
+ return {setGameTick(tick){gameTick=tick;},identities,sample:cachedSample,sampleAt,sampleSurface,staticProbeCache:cache,environmentPoints,geometry,material,materialIssue,objects,objectsById,models,lights,materials:bindings.materials,identify,sceneryRoute,fixedProbe,resourceLoad:buffers.loadStats,sourceMapHash:scene.sourceMapHash,scope:'Recovered static map queries; viewer object poses and controls. Dynamic collision, overrides and native cache history are not reconstructed.'};
 }
 // Route of a scenario scenery identity against the loaded BSP lightmaps ({index, lightmap}),
 // per the create() comment above (3ae77c order, 3426dc scan, 34b994 equality).
@@ -123,9 +146,13 @@ function resolveSceneryRoute(a,entries){
 }
 // Thin replay binding to recovered28c2c4. Film ticks own frame age; redraws
 // do not advance history. Importance and time switches are viewer controls.
- function updateReplayCache(previous,subject,{clock,importance,seekEpoch=null,environmentLocation},queries){
+ // geometry: the caller's queries.geometry(subject) result for this subject pose (native-object-lighting.js computes it
+ // for the importance first); absent, it is queried here.
+ function updateReplayCache(previous,subject,{clock,importance,seekEpoch=null,environmentLocation,geometry=null},queries){
  if(!Number.isFinite(clock)||!Number.isFinite(importance))throw Error('Replay lighting clock and projected importance required');
- const frame=Math.floor(clock)|0,signature=JSON.stringify([subject.tag,subject.position,subject.up,subject.basis,subject.scale]),identity=JSON.stringify([subject.tag,subject.scale]);
+ // The pose signature and identity are compared for equality only (11-22: plain concatenation, not JSON.stringify).
+ const frame=Math.floor(clock)|0,signature=subject.tag+'|'+subject.position+'|'+subject.up+'|'+subject.basis+'|'+subject.scale,identity=subject.tag+'|'+subject.scale;
+ queries.setGameTick?.(frame);
   // An explicit seek epoch distinguishes a transport jump from an ordinary
   // skipped publication tick. Without that signal retain the conservative
   // legacy gap behavior used by standalone/source callers.
@@ -137,7 +164,7 @@ function resolveSceneryRoute(a,entries){
  // the packet instead of cloning/re-querying it on every playback tick.
  if(!reset&&signature===previous.signature&&(previous.partialPacket||previous.specialized))return {...previous,clock,frame,seekEpoch,queriesMade:0,reset:false};
   if(!reset&&frame===previous.frame)return {...previous,clock,signature,seekEpoch,queriesMade:0,reset:false};
- const {position,radius,type}=queries.geometry(subject);
+ const {position,radius,type}=geometry??queries.geometry(subject);
  // 28c2c4 takes its type-6 render-model route (28c363) only when scenery+0x15C & 4 is set.
  // Scenery new 3a6470 sets it from placement-data +0x18 & 0x40 (3a6512); the scenario path
  // (34b294 -> 37867c -> object_new) never sets that bit (341508 sets 0x20, 37867c only 8), so a
@@ -149,15 +176,22 @@ function resolveSceneryRoute(a,entries){
  if(!lifecycle)throw Error('Recovered object-lighting lifecycle unavailable');
  let queriesMade=0,source=previous?.probe,partialPacket=false;
  // Specialized type6 (other scenery) is outside the recovered normal-object cache path.
- const next=specialized?null:lifecycle.updateProbeCache(state,{frame,position,motion,radius,importance,allowStationaryRefresh:false,timeControls:{gameScaleEnabled:false,secondaryScaleEnabled:false,gameScale:1,secondaryScale:1},environment:environmentLocation!==undefined&&typeof queries.environmentPoints==='function'?{location:environmentLocation,points:queries.environmentPoints}:undefined},()=>{
+ const next=specialized?null:lifecycle.updateProbeCache(state,{frame,position,motion,radius,importance,allowStationaryRefresh:false,timeControls:{gameScaleEnabled:false,secondaryScaleEnabled:false,gameScale:1,secondaryScale:1},environment:environmentLocation!==undefined&&typeof queries.environmentPoints==='function'?{location:environmentLocation,points:queries.environmentPoints}:undefined},({currentValid})=>{
   // 3ae77c route 3: a matched baked SceneryLightProbe (canInterpolate false -> 28c77c snap).
-  source=baked?queries.fixedProbe(subject):queries.sample(subject);queriesMade++;
+  // 3ae77c (3aebc5..3aec1b; halo3-object-probe-query.js resolveOrdinary): a rejected surface sample (3aec3c status 3) with a valid
+  // current record skips the air probes and the fallback and returns unaccepted: the cache keeps its target and current.
+  // Neither source answered: unaccepted, as 3ae77c returns when 3af450 fails too. The cache keeps its target and current.
+  let sampled;try{sampled=baked?queries.fixedProbe(subject):queries.sample(subject);}catch(e){if(!e?.noLightingSource||(!state.currentValid&&!state.targetValid))throw e;queriesMade++;return {accepted:false};}
+  queriesMade++;
+  if(!baked&&(sampled.route==='airprobe-fallback'||sampled.route==='sky-fallback'||sampled.route==='sky-default')&&sampled.surfaceStatus===3&&currentValid)return {accepted:false};
+  source=sampled;
   // The existing air fallback lacks native scalar1ec. Keep its supported SH
   // rendering without inventing a cache field or certifying its lifecycle.
   if(!Number.isFinite(source.scalar1ec)){partialPacket=true;return {accepted:false};}
   return {accepted:true,canInterpolate:source.canInterpolate===true,probe:source};
  });
  if(specialized){source=queries.sample(subject);queriesMade++;}
+ if(!specialized&&!source&&!next?.current)throw Object.assign(Error('No supported authored surface or air lighting at object'),{noLightingSource:true});
  const probe=next&&!partialPacket?(source===previous?.probe&&next.current===previous?.state?.current?previous.probe:{...source,...next.current}):source;
   return {identity,signature,clock,frame,seekEpoch,subjectPosition:[...subject.position],state:partialPacket?null:next,probe,queriesMade,reset,specialized,partialPacket,sceneryRoute:scenery?.route??null};
 }

@@ -1,5 +1,6 @@
 import * as T from './three.module.js';
 import './native-particle-functions.js';
+import {registerEffectOwner,EFFECT_KIND,EFFECT_CONTRACT,viewEffects} from './native-effect-meshes.js';
 const Native=globalThis.HaloNativeFunctions;
 
 // Projectile-attached light_volume_system parts (e.g. plasma bolts).
@@ -26,7 +27,10 @@ function nativeGpu(raw){
 const THICKNESS=0,COLOR=1,ALPHA=2,INTENSITY=3;
 const corners=[[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]];
 export class ProjectileLightVolumes{
- constructor(scene){this.group=new T.Group();scene.add(this.group);this.meshes=new Map();this.byTag=new Map();this.orientationKeys=new WeakMap();}
+ constructor(scene){this.group=new T.Group();scene.add(this.group);this.meshes=new Map();this.byTag=new Map();this.orientationKeys=new WeakMap();this.revision=0;registerEffectOwner(this);}
+ // Native view (native-effect-meshes.js, packet section 16): each texture's billboard list is one effect mesh. update() replaces the
+ // attributes every tick (versions restart at 0), so the entry carries this owner's own revision and the host is sent fresh vertices.
+ nativeEffectMeshes(out){for(const item of this.meshes.values())if(item.mesh.visible&&item.positions.length)out.push({geometry:item.mesh.geometry,material:item.mesh.material,root:item.mesh,revision:this.revision});}
  setAssets(data,textures){
   this.clear();this.data=data;this.textures=textures;this.byTag=new Map();
   for(const entry of Object.values(data?.projectiles||{})){const volumes=entry.volumes.filter(v=>!v.unsupported).map(v=>({...v,nativeGpu:nativeGpu(v.gpu)}));if(volumes.length)this.byTag.set(entry.projectileTagIndex,volumes);}
@@ -38,28 +42,32 @@ export class ProjectileLightVolumes{
   // blend_mode add_src_times_srcalpha: dst+src.rgb*src.a. Viewer alpha stays coverage.
   const material=new T.MeshBasicMaterial({map:this.textures[texture],vertexColors:true,transparent:true,depthTest:true,depthWrite:false,toneMapped:false,side:T.DoubleSide,
    blending:T.CustomBlending,blendEquation:T.AddEquation,blendSrc:T.SrcAlphaFactor,blendDst:T.OneFactor,blendSrcAlpha:T.ZeroFactor,blendDstAlpha:T.OneFactor});
-  const geometry=new T.BufferGeometry();item={mesh:new T.Mesh(geometry,material),positions:[],colors:[],uvs:[]};
+  // The host's reading (native-effect-meshes.js): plain texture x vertex colour (albedo 0, no palette), scene radiance 'surface'
+  // (a Basic material with no radiance contract, as scene-radiance.js resolves it), additive, double-sided in three's two passes.
+  material.userData.nativeEffect={kind:EFFECT_KIND.beam,albedo:0,base:this.textures[texture],palette:this.textures[texture],alpha:this.textures[texture],blackPoint:false,premultiplied:false,side:2,twoPass:true,src:material.blendSrc,dst:material.blendDst,srcAlpha:material.blendSrcAlpha,dstAlpha:material.blendDstAlpha,contract:EFFECT_CONTRACT.surface,fadeMode:0};
+  const geometry=new T.BufferGeometry();item={mesh:new T.Mesh(geometry,material),positions:[],colors:[],uvs:[],centers:[],dirs:[],ks:[],lengths:[],ratios:[],spacings:[]};
   item.mesh.frustumCulled=false;item.mesh.userData.nativeLightVolume=true;this.group.add(item.mesh);this.meshes.set(texture,item);return item;
  }
  basis(track,clock,order,position){
-  const P=window.parent.HaloPlayback,rows=track.orientations||[];
+  const P=(window.HaloHost||window.parent).HaloPlayback,rows=track.orientations||[];
   let keys=this.orientationKeys.get(track);if(!keys||keys.length!==rows.length){keys=rows.map(o=>o.key);this.orientationKeys.set(track,keys);}
   const row=rows.length?rows[P.lastIndex(keys,clock,order)]:null;
   if(row)return {forward:row.forward,left:row.left,up:row.up};
   // Unoriented recorded tracks: forward is the recorded displacement.
-  const next=window.parent.HaloProjectiles.positionAt(track,clock+1,Infinity),previous=window.parent.HaloProjectiles.positionAt(track,clock-1,Infinity);
+  const next=(window.HaloHost||window.parent).HaloProjectiles.positionAt(track,clock+1,Infinity),previous=(window.HaloHost||window.parent).HaloProjectiles.positionAt(track,clock-1,Infinity);
   const a=previous?.position||position,b=next?.position||position,d=b.map((x,i)=>x-a[i]),length=Math.hypot(...d);
   if(!(length>1e-6))return null;const forward=d.map(x=>x/length),side=[-forward[1],forward[0],0],s=Math.hypot(...side),left=s>1e-6?side.map(x=>x/s):[0,1,0];
   return {forward,left,up:[forward[1]*left[2]-forward[2]*left[1],forward[2]*left[0]-forward[0]*left[2],forward[0]*left[1]-forward[1]*left[0]]};
  }
  update(tracks,clock,order,camera){
-  for(const item of this.meshes.values()){item.positions.length=item.colors.length=item.uvs.length=0;}
-  let volumes=0,profiles=0;const P=window.parent.HaloPlayback,eye=camera.getWorldPosition(new T.Vector3()).toArray();
+  const hostView=viewEffects.host===true;
+  for(const item of this.meshes.values()){item.positions.length=item.colors.length=item.uvs.length=item.centers.length=item.dirs.length=item.ks.length=item.lengths.length=item.ratios.length=item.spacings.length=0;}
+  let volumes=0,profiles=0;const P=(window.HaloHost||window.parent).HaloPlayback,eye=camera.getWorldPosition(new T.Vector3()).toArray();
   const inputs=new Array(10).fill(0);inputs[1]=(((clock%TICKS_PER_SECOND)+TICKS_PER_SECOND)%TICKS_PER_SECOND)/TICKS_PER_SECOND;
   for(const track of tracks||[]){
    const definitions=this.byTag.get(track.tagIndex);
    if(!definitions||!P.beforeOrAt(track.start,clock,order)||track.end&&P.beforeOrAt(track.end,clock,order))continue;
-   const sample=window.parent.HaloProjectiles.positionAt(track,clock,order);if(!sample||sample.status==='attached')continue;
+   const sample=(window.HaloHost||window.parent).HaloProjectiles.positionAt(track,clock,order);if(!sample||sample.status==='attached')continue;
    const basis=this.basis(track,clock,order,sample.position);if(!basis)continue;
    const elapsed=(clock-track.start[0])/TICKS_PER_SECOND;
    for(const v of definitions){
@@ -73,24 +81,33 @@ export class ProjectileLightVolumes{
      // Exported state is clamped to 8-bit color/alpha (s_gpu_storage_argb8).
      const g=v.nativeGpu,color=Native.mapRange(g,COLOR,Native.evaluateProperty(g,COLOR,inputs)).map(Native.clamp),alpha=Native.clamp(Native.evaluateProperty(g,ALPHA,inputs));
      const thickness=Native.evaluateProperty(g,THICKNESS,inputs),intensity=Native.evaluateProperty(g,INTENSITY,inputs);
-     const p=origin.map((x,j)=>x+dir[j]*(offset+spacing*i)),c=p.map((x,j)=>x-eye[j]),cl=Math.hypot(...c);if(!(cl>0))continue;
-     const view=c.map(x=>x/cl),cross=[dir[1]*view[2]-dir[2]*view[1],dir[2]*view[0]-dir[0]*view[2],dir[0]*view[1]-dir[1]*view[0]],sinView=Math.hypot(...cross);
-     if(!(sinView>1e-6))continue;
+     // Host mode (native-effect-meshes.js viewEffects): the host builds each profile's billboard, width and alpha from EACH view's eye
+     // (flag viewVolume); the vertex carries the profile centre, the direction, thickness / profile count, and profile length /
+     // brightness ratio / spacing. Its colour alpha is the profile alpha before the view terms. Before, the main camera's
+     // billboards were drawn in every multi-view tile.
+     const p=origin.map((x,j)=>x+dir[j]*(offset+spacing*i)),c=p.map((x,j)=>x-eye[j]),cl=Math.hypot(...c);
+     const view=cl>0?c.map(x=>x/cl):[0,0,0],cross=[dir[1]*view[2]-dir[2]*view[1],dir[2]*view[0]-dir[0]*view[2],dir[0]*view[1]-dir[1]*view[0]],sinView=Math.hypot(...cross),seen=cl>0&&sinView>1e-6;
+     if(!seen&&!hostView)continue;
      const width=thickness+(profileLength-thickness)*sinView;
-     const b1=[view[1]*dir[2]-view[2]*dir[1],view[2]*dir[0]-view[0]*dir[2],view[0]*dir[1]-view[1]*dir[0]].map(x=>x/sinView);
+     const b1=seen?[view[1]*dir[2]-view[2]*dir[1],view[2]*dir[0]-view[0]*dir[2],view[0]*dir[1]-view[1]*dir[0]].map(x=>x/sinView):[0,0,0];
      const b0=[view[1]*b1[2]-view[2]*b1[1],view[2]*b1[0]-view[0]*b1[2],view[0]*b1[1]-view[1]*b1[0]];
-     const overdraw=Math.min(num,width/(spacing*sinView)),a=alpha*(v.brightnessRatio+(1-v.brightnessRatio)*sinView)/overdraw;
+     const overdraw=seen?Math.min(num,width/(spacing*sinView)):1,a=seen?alpha*(v.brightnessRatio+(1-v.brightnessRatio)*sinView)/overdraw:0;
      for(const [sx,sy]of corners){const x=(sx-.5)*width,y=(sy-.5)*thickness;
       item.positions.push(p[0]+x*b0[0]+y*b1[0],p[1]+x*b0[1]+y*b1[1],p[2]+x*b0[2]+y*b1[2]);
-      item.colors.push(color[0]*intensity,color[1]*intensity,color[2]*intensity,a);
+      item.colors.push(color[0]*intensity,color[1]*intensity,color[2]*intensity,hostView?alpha:a);
       // HLSL texcoord origin is the image top; loaded textures are flipped.
-      item.uvs.push(sx,1-sy);}
+      item.uvs.push(sx,1-sy);
+      if(hostView){item.centers.push(p[0],p[1],p[2]);item.dirs.push(dir[0],dir[1],dir[2]);item.ks.push(thickness,num);item.lengths.push(profileLength);item.ratios.push(v.brightnessRatio);item.spacings.push(spacing);}}
      profiles++;
     }
    }
   }
+  this.revision++;
   for(const item of this.meshes.values()){
    const g=item.mesh.geometry;g.setAttribute('position',new T.Float32BufferAttribute(item.positions,3));g.setAttribute('color',new T.Float32BufferAttribute(item.colors,4));g.setAttribute('uv',new T.Float32BufferAttribute(item.uvs,2));
+   const effect=item.mesh.material.userData.nativeEffect;if(effect)effect.viewVolume=hostView;
+   if(hostView){g.setAttribute('decalCenter',new T.Float32BufferAttribute(item.centers,3));g.setAttribute('decalLight',new T.Float32BufferAttribute(item.dirs,3));g.setAttribute('ribbonK',new T.Float32BufferAttribute(item.ks,2));g.setAttribute('beamPalette',new T.Float32BufferAttribute(item.lengths,1));g.setAttribute('beamBlackPoint',new T.Float32BufferAttribute(item.ratios,1));g.setAttribute('decalFade',new T.Float32BufferAttribute(item.spacings,1));}
+   else for(const name of ['decalCenter','decalLight','ribbonK','beamPalette','beamBlackPoint','decalFade'])if(g.getAttribute(name))g.deleteAttribute(name);
    item.mesh.visible=item.positions.length>0;
   }
   return {nativeLightVolumes:volumes,nativeLightVolumeProfiles:profiles};

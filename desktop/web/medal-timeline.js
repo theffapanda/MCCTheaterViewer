@@ -1,4 +1,5 @@
-/* Native category-1 game-engine notifications; no medals inferred from kill counts. */
+/* Native category-1 game-engine notifications. The recording player's medals are only ever the recorded
+   ones; the other players' (absent from the film) are reconstructed from kills, see reconstruct() below. */
 (function(root){
  'use strict';const D=root.HaloMedalData,RATE=60;
  const before=(key,clock,order)=>key[0]<clock||key[0]===clock&&key[1]<=order;
@@ -175,6 +176,131 @@
  }
  // Audio manager can schedule these by replay key using existing map sound assets.
  // Sampling this list never itself triggers sound on pause, seek or selection.
- function soundCues(timeline){return timeline.events.filter(e=>e.definition.sound).map(e=>({id:e.id,key:e.key,clock:e.key[0]+e.definition.soundDelay*RATE,dispatchClock:e.key[0],event:e.payload,order:e.key[1],audiencePlayerId:e.playerId,soundPath:e.definition.sound,category:'announcer',source:'recorded-medal-event',sourceBit:e.sourceBit}));}
- root.HaloMedals={compile,dispatchSchedule,nativeEventCompare,sample,nativeSlots,soundCues,interpolate,hudUnitChanges,shownMedal,originalMedalLimit:ORIGINAL_MEDAL_LIMIT,tickRate:RATE,native:NATIVE};
+ function soundCues(timeline){return (timeline.recorded??timeline.events).filter(e=>e.definition.sound&&!e.reconstructed).map(e=>({id:e.id,key:e.key,clock:e.key[0]+e.definition.soundDelay*RATE,dispatchClock:e.key[0],event:e.payload,order:e.key[1],audiencePlayerId:e.playerId,soundPath:e.definition.sound,category:'announcer',source:'recorded-medal-event',sourceBit:e.sourceBit}));}
+ // ---------------------------------------------------------------------------------------------
+ // Reconstructed medals (2026-12-02, user decision). A film holds medal events only for the player
+ // who recorded it (the host sends an award to the players it concerns), so every other player's
+ // view had none. These are INFERRED from the film's kills and damage events, for the other players
+ // only; the recorder's medals stay the recorded ones. Each event carries reconstructed:true, has no
+ // payload and plays no announcer sound (soundCues). HaloPrototype.reconstructedMedals=false: off.
+ // Rules and their measured fit (91 films, recorders' recorded medals as truth; held-out films with
+ // damage names: 344 of 365 reproduced, 5 extra): docs/reconstructed-medals.md.
+ //  - kills: HaloPlayback.deaths (killer, not a suicide, not a betrayal in a team game).
+ //  - multikill n: a kill within 4 s of the previous one; the chain ends with the killer's death.
+ //  - kill spree: every 5th kill since the killer's last death (to 30).
+ //  - killjoy: the victim had 5 or more kills since their last death.
+ //  - kill from the grave: the killer has no unit and died at least GRAVE_SECONDS before.
+ //  - fatal damage = the killer's last body-damaging damage_aftermath on the victim at the death;
+ //    its field34.bit6 marks a headshot / a hit from behind. With the map's damage names
+ //    (weapon-state.json jpt! names): sniper or beam rifle + bit6 -> sniper kill; laser -> laser kill;
+ //    melee -> beat down, + bit6 -> assassination (the hammer's and the sword's own melee award their
+ //    beat-down event as well); 5 / 10 kills in a row with a sniper, shotgun or sword -> that spree.
+ //  - sticky: a projectile attached to the victim within STICK_SECONDS before and a fatal damage
+ //    that is no weapon's (grenades are not in weapon-state.json).
+ // Not reconstructed: objective, vehicle, perfection, bulltrue and incineration medals.
+ const MULTIKILL_SECONDS=4,STICK_SECONDS=2.5,GRAVE_SECONDS=.5,DEATH_SLACK_TICKS=2,MEDAL_MATCH_TICKS=12;
+ function damageNames(weaponState){
+  const names=new Map();if(!weaponState?.weapons)return names;
+  const walk=o=>{if(!o||typeof o!=='object')return;if(o.group==='jpt!'&&typeof o.name==='string'&&Number.isInteger(o.tagIndex)){names.set(o.tagIndex,o.name);return;}for(const k in o)walk(o[k]);};
+  walk(weaponState.weapons);return names;
+ }
+ function damageClass(name){
+  if(!name)return null;const leaf=name.split('\\').pop();
+  if(/melee/.test(leaf))return 'melee';
+  if(/sniper_rifle|beam_rifle/.test(name))return 'sniper';
+  if(/spartan_laser/.test(name))return 'laser';
+  if(/shotgun/.test(name))return 'shotgun';
+  if(/energy_blade|sword/.test(name))return 'sword';
+  return 'other';
+ }
+ // The recording player's slot: the cause of most recorded medal events (null: the film has none).
+ function recorderSlot(replay){
+  const n=new Map();let best=null;
+  for(const e of replay.events||[]){const p=e.payload;if(e.name==='game_engine'&&p?.category===1&&p['field10.none']===0&&Number.isInteger(p.field10))n.set(p.field10,(n.get(p.field10)||0)+1);}
+  for(const [slot,count] of n)if(best===null||count>n.get(best))best=slot;
+  return best;
+ }
+ // deaths: HaloPlayback.deaths(replay). weaponState: the map's weapon-state.json or null (then no weapon
+ // medals). includeRecorder: also the recorder's (tests compare those with the recorded ones).
+ function reconstruct(replay,deaths,weaponState=null,{includeRecorder=false}={}){
+  const rate=replay.rate?.value||RATE,roster=root.HaloRoster.forReplay(replay),names=damageNames(weaponState),named=names.size>0;
+  const windowTicks=Math.round(MULTIKILL_SECONDS*rate),stickTicks=Math.round(STICK_SECONDS*rate),graveTicks=Math.round(GRAVE_SECONDS*rate),delay=Math.trunc(Math.fround(rate*Math.fround(.15)));
+  const slotOf=new Map((replay.players||[]).map(p=>[p.identifier,p.slot])),idOf=new Map((replay.players||[]).map(p=>[p.slot,p.identifier]));
+  const tracksOf=new Map();for(const t of replay.tracks||[])if(t.slot>=0&&Array.isArray(t.start))(tracksOf.get(t.slot)||tracksOf.set(t.slot,[]).get(t.slot)).push(t);
+  const teamAt=(slot,tick)=>{let team=null;for(const t of tracksOf.get(slot)||[])if(t.start[0]<=tick&&t.team!=null)team=t.team;return team;};
+  const aliveAt=(slot,tick)=>(tracksOf.get(slot)||[]).some(t=>t.start[0]<=tick&&(!Array.isArray(t.end)||t.end[0]>=tick));
+  // Damage and attachment events by victim slot.
+  const damageOn=new Map(),stuckOn=new Map();
+  for(const e of replay.events||[]){
+   if(e.name==='damage_aftermath'){const v=e.participants?.[0]?.slot,p=e.payload;if(!Number.isInteger(v)||!p)continue;
+    (damageOn.get(v)||damageOn.set(v,[]).get(v)).push({clock:e.clock,attacker:e.participants?.[1]?.slot??null,tag:p.damageDefinition?.tagIndex??null,body:p.damage?.body??0,special:p['field34.bit6']===1});}
+   else if(e.name==='projectile_attached'&&e.payload?.attachedToObject===1){const v=e.participants?.[1]?.slot;if(Number.isInteger(v)&&v>=0)(stuckOn.get(v)||stuckOn.set(v,[]).get(v)).push(e.clock);}
+  }
+  const teams=replay.gameVariant?.teamsEnabled===true;
+  const killsBy=new Map(),deathsOf=new Map();
+  for(const d of deaths||[]){
+   const victim=slotOf.get(d.playerId),tick=d.start?.[0];if(!Number.isInteger(victim)||!Number.isFinite(tick))continue;
+   (deathsOf.get(victim)||deathsOf.set(victim,[]).get(victim)).push(tick);
+   const killer=d.killer?slotOf.get(d.killer.playerId):null;if(!Number.isInteger(killer)||d.killer.suicide||killer===victim)continue;
+   if(teams){const a=teamAt(killer,tick),b=teamAt(victim,tick);if(a!=null&&a===b)continue;}
+   const near=(damageOn.get(victim)||[]).filter(x=>Math.abs(x.clock-tick)<=DEATH_SLACK_TICKS),own=near.filter(x=>x.attacker===killer);
+   const fatal=own.filter(x=>x.body>0).pop()??own.pop()??null,name=fatal?names.get(fatal.tag)??null:null;
+   // A dead killer's damage has no attacker unit (slot -1).
+   const stuck=(stuckOn.get(victim)||[]).some(c=>c<=tick&&tick-c<=stickTicks)&&near.some(x=>(x.attacker===killer||x.attacker===-1)&&!names.has(x.tag));
+   (killsBy.get(killer)||killsBy.set(killer,[]).get(killer)).push({clock:tick,order:d.start[1],victim,leaf:name?name.split('\\').pop():null,cls:named&&fatal?damageClass(name):null,special:!!fatal?.special,stuck:named&&stuck});
+  }
+  for(const list of killsBy.values())list.sort((a,b)=>a.clock-b.clock||a.order-b.order);
+  for(const list of deathsOf.values())list.sort((a,b)=>a-b);
+  const spreeOf=(slot,tick)=>{const died=(deathsOf.get(slot)||[]).filter(t=>t<tick).pop()??-Infinity;return (killsBy.get(slot)||[]).filter(k=>k.clock>died&&k.clock<=tick).length;};
+  const byMedal=new Map();for(const [id,definition] of Object.entries(D.definitions)){if(!shownMedal({definition}))continue;const k=definition.medal;if(!byMedal.has(k))byMedal.set(k,{eventId:+id,definition});}
+  const own=(eventId,medal)=>D.definitions[eventId]?.medal===medal&&shownMedal({definition:D.definitions[eventId]})?{eventId,definition:D.definitions[eventId]}:byMedal.get(medal);
+  const recorder=recorderSlot(replay),events=[];
+  for(const [slot,kills] of killsBy){
+   if(slot===recorder&&!includeRecorder)continue;
+   const playerId=idOf.get(slot),died=deathsOf.get(slot)||[];if(playerId==null)continue;
+   let chain=0,last=-Infinity,spree=0,di=0,run={cls:null,n:0},serial=0;
+   const award=(k,entry)=>{
+    if(!entry)return;const key=[k.clock+delay,2e15+serial++],recordedKey=[k.clock,k.order];
+    const cause=roster.atSlot(slot,recordedKey),effect=roster.atSlot(k.victim,recordedKey);
+    const text=(entry.definition.text||'').replace(/#cause_player|#effect_player/g,token=>token==='#cause_player'?cause?.name||'':effect?.name||token);
+    events.push({text:/#[a-z_]+/.test(text)?null:text,id:'medal:reconstructed:'+slot+':'+k.clock+':'+k.order+':'+entry.definition.medal+':'+serial,key,recordedKey,payload:null,queue:null,playerId,slot,eventId:entry.eventId,sourceBit:null,definition:entry.definition,reconstructed:true});
+   };
+   for(const k of kills){
+    while(di<died.length&&died[di]<k.clock){spree=0;run={cls:null,n:0};chain=0;last=-Infinity;di++;}
+    if(di&&!aliveAt(slot,k.clock)&&k.clock-died[di-1]>=graveTicks)award(k,byMedal.get('medal_deadplayer_kill_player'));
+    if(k.stuck)award(k,byMedal.get('medal_stickygrenade_kill'));
+    chain=k.clock-last<=windowTicks?chain+1:1;last=k.clock;
+    if(chain>=2&&chain<=10)award(k,byMedal.get('medal_multikill_'+chain));
+    spree++;if(spree%5===0&&spree<=30)award(k,byMedal.get('medal_kill_spree_'+spree));
+    if(spreeOf(k.victim,k.clock)>=5)award(k,byMedal.get('medal_player_kill_spreeplayer'));
+    if(!k.cls){run={cls:null,n:0};continue;}
+    if(k.cls==='melee'){
+     const weaponMelee=k.leaf==='crush_melee'?own(64,'medal_bash_kill'):k.leaf==='dash_melee'?own(69,'medal_bash_kill'):null;
+     if(k.special)award(k,byMedal.get('medal_bashbehind_kill'));
+     if(weaponMelee)award(k,weaponMelee);else if(!k.special)award(k,byMedal.get('medal_bash_kill'));
+    }
+    if(k.cls==='sniper'&&k.special)award(k,byMedal.get('medal_sniper_kill'));
+    if(k.cls==='laser')award(k,byMedal.get('medal_spartanlaser_kill'));
+    if(run.cls===k.cls)run.n++;else run={cls:k.cls,n:1};
+    if((k.cls==='sniper'||k.cls==='shotgun'||k.cls==='sword')&&(run.n===5||run.n===10))award(k,byMedal.get('medal_'+k.cls+'_'+run.n));
+   }
+  }
+  events.sort((a,b)=>a.key[0]-b.key[0]||a.key[1]-b.key[1]);
+  return {events,recorder,named};
+ }
+ // Puts the reconstruction into a compiled timeline: timeline.recorded keeps the film's own events and
+ // timeline.events becomes a NEW array of both (the per-list caches above key on the array). A
+ // reconstructed medal that the film recorded for that player (same medal within MEDAL_MATCH_TICKS:
+ // a killjoy on the recorder names the other player as its cause) is left out. Call again when the
+ // map's weapon-state.json arrives.
+ function applyReconstruction(timeline,replay,deaths,weaponState=null){
+  timeline.recorded??=timeline.events;
+  if(root.HaloPrototype?.reconstructedMedals===false){timeline.events=timeline.recorded;timeline.reconstruction={enabled:false};return timeline;}
+  const r=reconstruct(replay,deaths,weaponState);
+  const added=r.events.filter(e=>!timeline.recorded.some(o=>o.playerId===e.playerId&&o.definition.medal===e.definition.medal&&Math.abs(o.key[0]-e.key[0])<=MEDAL_MATCH_TICKS));
+  timeline.events=timeline.recorded.concat(added).sort((a,b)=>a.key[0]-b.key[0]||a.key[1]-b.key[1]);
+  timeline.reconstruction={enabled:true,recorder:r.recorder,named:r.named,count:added.length};
+  return timeline;
+ }
+ root.HaloMedals={compile,dispatchSchedule,nativeEventCompare,sample,nativeSlots,soundCues,interpolate,hudUnitChanges,shownMedal,reconstruct,applyReconstruction,recorderSlot,originalMedalLimit:ORIGINAL_MEDAL_LIMIT,tickRate:RATE,native:NATIVE};
 })(typeof window==='undefined'?globalThis:window);

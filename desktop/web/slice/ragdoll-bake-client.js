@@ -1,5 +1,5 @@
 import { RAGDOLL_BAKE_VERSION,restoreBakedTick } from './ragdoll-bake-core.js';
-export class RagdollBakeCache {
+class RagdollBakeCache {
  constructor(){this.worker=new Worker(new URL('./ragdoll-bake-worker.js',import.meta.url),{type:'module'});this.generation=0;this.sequence=0;this.pending=new Map();this.cache=new Map();this.status='uninitialized';this.worker.onmessage=({data})=>{const p=this.pending.get(data.id);if(!p||data.generation!==this.generation)return;this.pending.delete(data.id);if(data.type==='error'){this.status='error';this.error=data.error;p.reject(Error(data.error));}else{this.status='ready';p.resolve(data);}};this.worker.onerror=e=>{this.status='error';this.error=e.message;for(const p of this.pending.values())p.reject(Error(e.message));this.pending.clear();};}
  cancel(){this.workerEnvironmentIdentity=undefined;this.generation++;this.worker.postMessage({type:'cancel',generation:this.generation});for(const p of this.pending.values())p.reject(Error('Corpse preparation cancelled'));this.pending.clear();this.status=this.mapIdentity?'ready':'uninitialized';}
  request(data){const id=++this.sequence;return new Promise((resolve,reject)=>{this.pending.set(id,{resolve,reject});this.worker.postMessage({...data,id,generation:this.generation});});}

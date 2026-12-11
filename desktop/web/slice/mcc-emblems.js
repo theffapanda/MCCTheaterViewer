@@ -7,7 +7,7 @@
 
 const f32=Math.fround;
 const clamp01=v=>v<0?0:v>1?1:v;
-export const MCC_FOREGROUND_DEFAULT=0x31,MCC_BACKGROUND_DEFAULT=0x1f9,MCC_COLOR_DEFAULT=2;
+const MCC_FOREGROUND_DEFAULT=0x31,MCC_BACKGROUND_DEFAULT=0x1f9,MCC_COLOR_DEFAULT=2;
 export const MCC_HOST_TARGET_SIZE=128;
 
 const entity=s=>s.replace(/&(lt|gt|quot|apos|amp);/g,(_,e)=>({lt:'<',gt:'>',quot:'"',apos:"'",amp:'&'})[e]);
@@ -22,7 +22,7 @@ const byte=v=>Math.trunc(f32(f32(v)*f32(255)))&255;
 
 // 14037080C / 140370AF4: HaloPlayerCustomization/Emblems/Emblem and
 // Colors/Color. An Emblem with a background attribute is a background.
-export function parseCatalog(xml){
+function parseCatalog(xml){
  const text=String(xml).replace(/<!--[\s\S]*?-->/g,''),root=section(text,'HaloPlayerCustomization');
  if(!root)throw Error('MCC player customization catalog has no HaloPlayerCustomization root');
  const foregrounds=[],backgrounds=[],colors=[];
@@ -38,7 +38,7 @@ export function parseCatalog(xml){
  return {foregrounds,backgrounds,colors};
 }
 // 140371E04/E30/E64: first exact id in file order, else the last default-id entry.
-export function catalogLookup(list,id,fallbackId){
+function catalogLookup(list,id,fallbackId){
  let fallback=null;
  for(const entry of list){if(entry.id===id)return entry;if(entry.id===fallbackId)fallback=entry;}
  return fallback;
@@ -46,13 +46,13 @@ export function catalogLookup(list,id,fallbackId){
 
 // Film player identifiers are the XUID's little-endian bytes; carnage reports
 // write 0x-prefixed big-endian hex.
-export function filmIdentifierXuid(identifier){
+function filmIdentifierXuid(identifier){
  return /^[0-9a-f]{16}$/i.test(identifier??'')?identifier.match(/../g).reverse().join('').toUpperCase():null;
 }
-export const reportXuid=value=>/^0x[0-9a-f]{16}$/i.test(value??'')?value.slice(2).toUpperCase():null;
+const reportXuid=value=>/^0x[0-9a-f]{16}$/i.test(value??'')?value.slice(2).toUpperCase():null;
 // MCC uses the record current when the film is watched; the newest report
 // holding the XUID is the closest local copy.
-export function selectRecord(reports,xuid){
+function selectRecord(reports,xuid){
  let best=null;
  for(const report of reports??[])for(const row of report.players??[])
   if(reportXuid(row.xuid)===xuid&&(!best||report.modifiedUtc>best.report.modifiedUtc))best={row,report};
@@ -61,7 +61,7 @@ export function selectRecord(reports,xuid){
 
 // 140331CD8: every lookup and all six textures must resolve or no record is
 // registered (host colours stay 0, no host texture).
-export function buildHostRecord(row,catalog,available){
+function buildHostRecord(row,catalog,available){
  const fg=catalogLookup(catalog.foregrounds,row.foreground,MCC_FOREGROUND_DEFAULT);
  const bg=catalogLookup(catalog.backgrounds,row.background,MCC_BACKGROUND_DEFAULT);
  const colors=(row.colors??[]).slice(0,3).map(id=>catalogLookup(catalog.colors,id,MCC_COLOR_DEFAULT));
@@ -73,7 +73,7 @@ export function buildHostRecord(row,catalog,available){
 }
 
 // BC3 alpha block, interpolated without 8-bit requantization.
-export function decodeBc3Alpha(bytes,width,height){
+function decodeBc3Alpha(bytes,width,height){
  const out=new Float32Array(width*height),bw=Math.ceil(width/4),bh=Math.ceil(height/4);
  if(bytes.length!==bw*bh*16)throw Error('BC3 data size does not match its dimensions');
  const palette=new Float32Array(8);
@@ -89,6 +89,34 @@ export function decodeBc3Alpha(bytes,width,height){
  }
  return out;
 }
+// BC2: explicit 4-bit alpha per pixel in the block's first 8 bytes.
+function decodeBc2Alpha(bytes,width,height){
+ const out=new Float32Array(width*height),bw=Math.ceil(width/4),bh=Math.ceil(height/4);
+ if(bytes.length!==bw*bh*16)throw Error('BC2 data size does not match its dimensions');
+ for(let by=0;by<bh;by++)for(let bx=0;bx<bw;bx++){
+  const p=(by*bw+bx)*16;
+  for(let i=0;i<16;i++){
+   const x=bx*4+(i&3),y=by*4+(i>>2);
+   if(x<width&&y<height)out[y*width+x]=((bytes[p+(i>>1)]>>((i&1)*4))&15)/15;
+  }
+ }
+ return out;
+}
+// BC1: alpha is 1 except the punch-through texel (colour0 <= colour1, index 3), which samples as 0.
+function decodeBc1Alpha(bytes,width,height){
+ const out=new Float32Array(width*height),bw=Math.ceil(width/4),bh=Math.ceil(height/4);
+ if(bytes.length!==bw*bh*8)throw Error('BC1 data size does not match its dimensions');
+ for(let by=0;by<bh;by++)for(let bx=0;bx<bw;bx++){
+  const p=(by*bw+bx)*8,c0=bytes[p]|bytes[p+1]<<8,c1=bytes[p+2]|bytes[p+3]<<8,punch=c0<=c1;
+  for(let i=0;i<16;i++){
+   const index=(bytes[p+4+(i>>2)]>>((i&3)*2))&3,x=bx*4+(i&3),y=by*4+(i>>2);
+   if(x<width&&y<height)out[y*width+x]=punch&&index===3?0:1;
+  }
+ }
+ return out;
+}
+// The host serves the pack's own block format (MccEmblems.cs: bc1, bc2 or bc3); the EMBLEM shader reads alpha only.
+const ALPHA_DECODERS={bc1:decodeBc1Alpha,bc2:decodeBc2Alpha,bc3:decodeBc3Alpha};
 function bilinear(mask,u,v){
  const {alpha,width:w,height:h}=mask,x=u*w-.5,y=v*h-.5,x0=Math.floor(x),y0=Math.floor(y),fx=x-x0,fy=y-y0;
  const at=(i,j)=>alpha[Math.min(h-1,Math.max(0,j))*w+Math.min(w-1,Math.max(0,i))];
@@ -97,7 +125,7 @@ function bilinear(mask,u,v){
 }
 // data\shaders\shaders.temp.bin "EMBLEM" pixel shader (cbEmblem): background,
 // then secondary, then primary, each weighted by texture alpha x colour alpha.
-export function emblemShader(p,s,b,primary,secondary,background,global){
+function emblemShader(p,s,b,primary,secondary,background,global){
  const back=b*background[3],sw=s*secondary[3],keep=1-sw,pw=p*primary[3],over=1-pw;
  const out=[0,1,2].map(i=>(keep*background[i]+sw*secondary[i])*over+pw*primary[i]);
  out.push((keep*back+sw*sw)*over+pw*pw);
@@ -109,7 +137,7 @@ const unpack=argb=>[(argb>>>16)&255,(argb>>>8)&255,argb&255,(argb>>>24)&255].map
 // large textures and Illusion.AlphaState.Modulated (SrcAlpha/InvSrcAlpha on
 // colour and alpha). For Halo 3 the colours keep their alpha with pure green
 // (primary), red (secondary) and blue (background): halo3's emblem channels.
-export function composeHostTarget(masks,colors){
+function composeHostTarget(masks,colors){
  const size=MCC_HOST_TARGET_SIZE,out=new Uint8Array(size*size*4);
  const channel=(argb,rgb)=>[...rgb,f32(((argb>>>24)&255)/255)];
  const primary=channel(colors[0],[0,1,0]),secondary=channel(colors[1],[1,0,0]),background=channel(colors[2],[0,0,1]);
@@ -123,7 +151,7 @@ export function composeHostTarget(masks,colors){
 }
 // 1801DC0D0: extern colours are exact sRGB->linear of the host's bytes.
 const srgbToLinear=c=>{c=clamp01(c);return c<.04045?c/12.92:((c+.055)/1.055)**2.4;};
-export const hostExternColor=argb=>[16,8,0].map(shift=>srgbToLinear(((argb>>>shift)&255)/255));
+const hostExternColor=argb=>[16,8,0].map(shift=>srgbToLinear(((argb>>>shift)&255)/255));
 
 // Slot 72 (1401E6A70 -> 140330C10): GUI emblems draw straight into halo3's UI
 // with the small textures, record colours raised to 2.2 (Halo 3), widget alpha
@@ -157,9 +185,10 @@ export async function loadMccEmblems(identifiers,{fetch:get=globalThis.fetch,bas
  const mask=name=>{
   const key=name.toUpperCase();
   if(!masks.has(key))masks.set(key,json('texture/'+encodeURIComponent(key)).then(t=>{
-   if(t.format!=='bc3')throw Error('MCC emblem texture '+key+' is not BC3');
-   const bytes=Uint8Array.from(atob(t.data),c=>c.charCodeAt(0));
-   return {name:key,width:t.width,height:t.height,alpha:decodeBc3Alpha(bytes,t.width,t.height)};
+   const decode=ALPHA_DECODERS[t.format];
+   if(!decode)throw Error('MCC emblem texture '+key+' has unsupported format '+t.format);
+   const bytes=(r=>{const b=new Uint8Array(r.length);for(let i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b;})(atob(t.data));
+   return {name:key,width:t.width,height:t.height,format:t.format,alpha:decode(bytes,t.width,t.height)};
   }));
   return masks.get(key);
  };
@@ -168,7 +197,10 @@ export async function loadMccEmblems(identifiers,{fetch:get=globalThis.fetch,bas
   if(!found)return entries.set(id,{status:'mcc-no-record',reason:xuid?'no-carnage-report-record':'identifier-not-xuid'});
   const record=buildHostRecord(found.row,catalog,available);
   if(record.status!=='mcc-record')return entries.set(id,{status:'mcc-no-record',reason:record.status,report:found.report.file});
-  const loaded=Object.fromEntries(await Promise.all(Object.entries(record.textures).map(async([role,name])=>[role,await mask(name)])));
+  // 140331CD8: a texture that does not resolve leaves the player without a host record; it must not stop the film.
+  let loaded;
+  try{loaded=Object.fromEntries(await Promise.all(Object.entries(record.textures).map(async([role,name])=>[role,await mask(name)])));}
+  catch(error){return entries.set(id,{status:'mcc-no-record',reason:'mcc-record-texture-unreadable',detail:String(error?.message??error),report:found.report.file});}
   entries.set(id,{status:'mcc-record',xuid,record,report:found.report.file,reportModifiedUtc:found.report.modifiedUtc,
    hostTarget:composeHostTarget(loaded,record.colors),externColors:record.colors.map(hostExternColor),uiMasks:loaded});
  }));

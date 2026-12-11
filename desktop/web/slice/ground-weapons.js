@@ -1,7 +1,9 @@
 import * as T from './three.module.js';
+import {registerLightingSubject} from './lighting-subject-registry.js';
 import {ObjectInputCache} from './object-input-cache.js';
+import {placedObjectQuaternion} from './placed-object-pose.js';
 const assets=new URL('./assets/',import.meta.url),loader=new T.TextureLoader();
-const unpack=(s,Type)=>new Type(Uint8Array.from(atob(s),c=>c.charCodeAt(0)).buffer);
+const unpack=(s,Type)=>new Type((r=>{const b=new Uint8Array(r.length);for(let i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b;})(atob(s)).buffer);
 let catalogPromise;
 export async function loadWorldModels(entries,base=assets){
  const textures=new Map(),models=new Map();
@@ -126,11 +128,21 @@ export class GroundWeapons {
    for(const mesh of batch.meshes){mesh.count=0;mesh.visible=false;}
   }
  }
+ // A state's model path: the map-local model (mapHash:tagIndex) when packaged, else its lower-cased tag path. Cached per
+ // (mapHash, tagIndex, tagPath); the cache is dropped when the model set changes (update() visits every state up to three times
+ // a tick: the string keys cost 0.36 ms a tick in the 11-22 run 35 profile).
+ modelPath(s){
+  const models=this.assets.models;if(this.modelPathCacheSize!==models.size){this.modelPathCache=new Map();this.modelPathCacheSize=models.size;}
+  let byIndex=this.modelPathCache.get(s.mapHash);if(!byIndex)this.modelPathCache.set(s.mapHash,byIndex=new Map());
+  let entry=byIndex.get(s.tagIndex);
+  if(entry===undefined||entry.tagPath!==s.tagPath){const local=s.mapHash+':'+s.tagIndex;entry={tagPath:s.tagPath,path:models.has(local)?local:s.tagPath.toLowerCase()};byIndex.set(s.tagIndex,entry);}
+  return entry.path;
+ }
  update(states=[],camera=null,updateMarkers=true){
   const active=this.active;active.clear();this.order.clear();let unsupported=0,unsupportedShaderLayers=0;
   const markerGroups=new Map();
   if(this.ready)for(const s of states){
-   const path=this.assets.models.has(s.mapHash+':'+s.tagIndex)?s.mapHash+':'+s.tagIndex:s.tagPath.toLowerCase(),d=this.assets.models.get(path);if(!d){unsupported++;continue;}
+   const path=this.modelPath(s),d=this.assets.models.get(path);if(!d){unsupported++;continue;}
    if(d.worldBindBaked){let layers=this.unsupportedLayers.get(d);if(layers===undefined){layers=d.materials.filter(m=>!m.baseMap?.file&&!m.texture).length;this.unsupportedLayers.set(d,layers);}unsupportedShaderLayers+=layers;}
    if(!this.templates.has(path))this.templates.set(path,worldModel(this.assets,d));
    if(s.editorMarker){
@@ -155,14 +167,13 @@ export class GroundWeapons {
     const previousMatrix=created?null:instance.matrix.elements.slice();
     instance.position.fromArray(s.position);instance.scale.setScalar(s.scale??1);
     instance.traverse(o=>{o.userData.editorMarker=!!s.editorMarker;});
-    if(s.orientation){const {forward,left,up}=s.orientation;instance.quaternion.setFromRotationMatrix(this.poseMatrix.makeBasis(this.poseVectors[0].fromArray(forward),this.poseVectors[1].fromArray(left),this.poseVectors[2].fromArray(up)));}
-    else if(s.rotation){const [yaw,pitch,roll]=s.rotation;instance.quaternion.setFromAxisAngle(this.axisRoll,roll).multiply(this.poseQuaternion.setFromAxisAngle(this.axisPitch,pitch)).multiply(this.poseQuaternion.setFromAxisAngle(this.axisYaw,yaw));}
-    else instance.quaternion.identity();
+    // The placement rule lives in placed-object-pose.js: the sim worker's support world places the same object the same way.
+    placedObjectQuaternion(s,instance.quaternion,this.poseScratch??={});
     instance.updateMatrix();
     if(previousMatrix?.some((value,index)=>!Object.is(value,instance.matrix.elements[index])))this.collisionRevision++;
-    const subject=instance.userData.lightingSubject??={id:'object:'+s.id,kind:'object',tag:s.tagPath,position:[0,0,0],basis:[[0,0,0],[0,0,0],[0,0,0]],up:[0,0,0],scale:1};
+    const subject=registerLightingSubject(instance).userData.lightingSubject??={id:'object:'+s.id,kind:'object',tag:s.tagPath,position:[0,0,0],basis:[[0,0,0],[0,0,0],[0,0,0]],up:[0,0,0],scale:1};
     subject.tag=s.tagPath;subject.scale=s.scale??1;for(let i=0;i<3;i++){subject.position[i]=s.position[i];this.poseVectors[0].set(0,0,0).setComponent(i,1).applyQuaternion(instance.quaternion).toArray(subject.basis[i]);}this.poseVectors[0].set(0,0,1).applyQuaternion(instance.quaternion).toArray(subject.up);
-    instance.userData.lightingSubject=subject;
+    registerLightingSubject(instance).userData.lightingSubject=subject;
    }
    if(Number.isFinite(s.bodyVitality)){const imports=instance.userData.nativeObjectImports??=new Map();imports.set('body_vitality',s.bodyVitality);}
    // A world weapon is item state 0/2 (weapon handler 18036177C): ready, stowed and turning_on

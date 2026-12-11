@@ -12,7 +12,7 @@
     ['Map', ['viewHeatmap', 'showSpawnPoints', 'showSpawnInfluence', 'respawnEstimates']],
     ['Players', ['playerLabels', 'viewVitals', 'xrayMode']],
     ['Timeline', ['showKD', 'showRockets', 'showSniper', 'showOvershield', 'showCamo']],
-    ['Visuals', ['viewTracers', 'viewProjectiles', 'viewBlasts', 'detailedPlayers', 'firstPersonFov', 'scopeReview', 'googlyEyes', 'optionOneSceneRow', 'optionOneSceneNote', 'optionOneSceneExtras']]
+    ['Visuals', ['viewTracers', 'viewProjectiles', 'viewBlasts', 'viewRanges', 'detailedPlayers', 'firstPersonFov', 'scopeReview', 'googlyEyes', 'optionOneSceneRow', 'optionOneSceneNote', 'optionOneSceneExtras']]
   ];
   const rowSelector = '.option-one-toggle-row, .option-one-check-row, .field, .spawn-estimate-control, details:not(.option-one-menu)';
   const activeSelector = '.option-one-toggle-row button[aria-pressed="true"], .option-one-check-row input:checked';

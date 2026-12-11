@@ -36,17 +36,19 @@ export function selectArmorMeshes(resolved, source, profile, gear=null) {
   if(!gearMarker)missing.push('backpack-marker');
  }
  const key=(model===0?'':`model${model}|`)+resolved.regions.map(r=>`${r.name}:${r.selector}`).join('|');
- return {status:missing.length?'armor-geometry-partial':'armor-geometry-selected',meshIds,gearMeshIds,gearMarker,key,missing};
+ return {status:missing.length?'armor-geometry-partial':'armor-geometry-selected',meshIds,gearMeshIds,gearMarker,key,missing,selected};
 }
 
 export function baseArmorMeshes(base, source) {
+ const selected=new Map();
  const meshIds=base.meshes.map(mesh=>{
   const region=source.regions.find(r=>r.name===mesh.region);
   const permutation=region?.permutations.find(p=>p.name===mesh.permutation);
+  if(permutation)selected.set(mesh.region,permutation);
   if(permutation?.meshIds.length!==1)throw Error(`Base armor mesh ${mesh.region}/${mesh.permutation} is missing`);
   return permutation.meshIds[0];
  });
- return {status:'base-armor-fallback',meshIds,gearMeshIds:[],gearMarker:null,key:'base',missing:[]};
+ return {status:'base-armor-fallback',meshIds,gearMeshIds:[],gearMarker:null,key:'base',missing:[],selected};
 }
 
 export function baseEliteArmorMeshes(base, source) {

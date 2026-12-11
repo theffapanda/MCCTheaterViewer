@@ -23,6 +23,10 @@
 !/desktop/framework/MCCTheaterViewer.Framework.csproj
 !/desktop/framework/prepare.cjs
 !/desktop/framework/build.ps1
+# Host-owned object lighting: the C# port the host build compiles (docs/native-renderer.md).
+!/desktop/native-lighting/
+/desktop/native-lighting/*
+!/desktop/native-lighting/*.cs
 
 # Editable runtime code. Extracted JSON, images and audio already live in assets.zip.
 !/desktop/web/
@@ -34,8 +38,6 @@
 !/desktop/web/**/*.html
 /desktop/web/match-ui-data.js
 /desktop/web/notification-data.js
-/desktop/web/slice/native-scoreboard-harness.html
-/desktop/web/slice/native-shot-spread.js
 
 # The archive is a required build input; the EXE belongs in GitHub Releases only.
 !/desktop/generated/
@@ -52,6 +54,13 @@
 !/desktop/deps/microsoft.web.webview2/lib/net462/Microsoft.Web.WebView2.Core.dll
 !/desktop/deps/microsoft.web.webview2/lib/net462/Microsoft.Web.WebView2.Wpf.dll
 !/desktop/deps/microsoft.web.webview2/runtimes/win-x64/native/WebView2Loader.dll
+# Native 3D view: SharpDX 4.2 (MIT), referenced and embedded by the host build.
+!/desktop/deps/sharpdx/LICENSE.md
+!/desktop/deps/sharpdx/SharpDX.dll
+!/desktop/deps/sharpdx/SharpDX.DXGI.dll
+!/desktop/deps/sharpdx/SharpDX.Direct3D11.dll
+!/desktop/deps/sharpdx/SharpDX.D3DCompiler.dll
+!/desktop/deps/sharpdx/SharpDX.Mathematics.dll
 
 # Only the ordinary desktop build and its integrity checks are shared.
 !/desktop/tools/
@@ -77,3 +86,7 @@
 **/credentials.json
 **/*.log
 **/*.tmp
+# Assistant/tool state and session notes never ship (desktop/tools/audit-release.cjs also checks).
+**/.*/
+**/.codex/
+**/AGENTS.md

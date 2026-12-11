@@ -35,7 +35,7 @@ export function needsCrosshairReconstruction(replay,track,state){
 }
 // The followed unit's last applied action at [clock, order] within its life (unit_control persists
 // between actions).
-export function filmActionAt(frames,track,clock,order=Infinity){
+function filmActionAt(frames,track,clock,order=Infinity){
  if(!Array.isArray(frames)||!frames.length||!Number.isInteger(track?.slot))return null;
  return playerTimeline(frames,track).at(clock,order);
 }

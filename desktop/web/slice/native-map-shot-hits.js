@@ -5,7 +5,7 @@
 // is resolved locally by projectile collision 0x180387EA8, so the viewer repeats that test:
 //  - ray = recorded shot origin + recorded aim (decoder replay.shots). The origin is estimated
 //    from the shooter's recorded position, and the aim is the pre-spread fire direction: the
-//    error cone 0x180109648 draw is not reproduced (native-shot-spread.js, unvalidated);
+//    error cone 0x180109648 draw is not reproduced (unvalidated);
 //  - range = the barrel's projectile maximum range;
 //  - surfaces = the map's BSP collision resource (extractor MapEffects.ExportMapCollision,
 //    collision-surfaces.bin): one-sided unless two-sided (flag 1), wound to face their plane;
@@ -33,7 +33,7 @@ const SURFACE_TWO_SIDED=1,SURFACE_INVISIBLE=2;
 export const mapCollisionTriangleEnabled=collision=>t=>!(collision.flags[t]&SURFACE_INVISIBLE);
 // raycastNearest(origin, direction, far) -> {distance, triangle} | null, two-sided, over enabled
 // triangles. Back faces of one-sided surfaces are passed through (the ray continues).
-export function mapShotSurfaceHit(collision,raycastNearest,origin,direction,maximum){
+function mapShotSurfaceHit(collision,raycastNearest,origin,direction,maximum){
  let start=origin.slice(),travelled=0;
  for(let step=0;step<16&&travelled<maximum;step++){
   const hit=raycastNearest(start,direction,maximum-travelled);if(!hit)return null;
@@ -51,8 +51,10 @@ export function mapShotSurfaceHit(collision,raycastNearest,origin,direction,maxi
  return null;
 }
 // Creation records for every unrecorded instantaneous round of the film.
-export function mapShotImpactRecords({shots,events,weapons,dispatch,projectileAssets,collision,raycastNearest}){
- const stats={shots:0,instantaneous:0,objectTargetRecorded:0,multiProjectile:0,noOrigin:0,missed:0,hits:0,records:0,rejected:{},grazing:0,hitSources:{structure:0,instance:0}};
+// machineSegment(a, b, tick) -> {distance} | null (slice/machine-collision.js): a device machine in its pose of the shot's tick.
+// A round it stops before the map surface gets no map impact (the machine hit has no collision material to dispatch from).
+export function mapShotImpactRecords({shots,events,weapons,dispatch,projectileAssets,collision,raycastNearest,machineSegment=null}){
+ const stats={shots:0,instantaneous:0,objectTargetRecorded:0,multiProjectile:0,noOrigin:0,missed:0,hits:0,records:0,rejected:{},grazing:0,machineBlocked:0,hitSources:{structure:0,instance:0}};
  const records=[];
  if(!collision||!dispatch)return {records,stats};
  const byWeapon=new Map(Object.values(weapons||{}).map(w=>[w.weaponTagIndex,w]));
@@ -70,12 +72,13 @@ export function mapShotImpactRecords({shots,events,weapons,dispatch,projectileAs
   const direction=d.map(x=>x/l),maximum=barrel.maximumRange>0?barrel.maximumRange:1000;
   const hit=mapShotSurfaceHit(collision,raycastNearest,origin,direction,maximum);
   if(!hit){stats.missed++;continue;}
+  if(machineSegment&&machineSegment(origin,hit.position,shot.clock)){stats.machineBlocked++;continue;}
   stats.hits++;stats.hitSources[hit.source===1?'instance':'structure']++;
   const projectile=projectilesByTag.get(barrel.projectileTagIndex),assets=projectile&&assetsByPath.get(projectile.path);
   if(!projectile||!assets){const reason=!projectile?'projectile-not-in-dispatch':'projectile-responses-unavailable';stats.rejected[reason]=(stats.rejected[reason]||0)+1;continue;}
   // Recorder shots (recorder-fire-simulation.js) have no film source bit.
   const id=shot.sourceBit!=null?`map-shot:${shot.sourceBit}`:`map-shot:recorder:${shot.lifetime}:${shot.clock}:${shot.weaponSlot}:${shot.barrel||0}`;
-  const result=mapHitCreations({dispatch,projectile,projectileAssets:assets,hit:{...hit,direction},key:[shot.clock,shot.order],id});
+  const result=mapHitCreations({dispatch,projectile,projectileAssets:assets,hit:{...hit,direction},key:[shot.clock,shot.order],id,speed:barrel.initialVelocity??null});
   if(result.reason==='grazing-incidence'){stats.grazing++;continue;}
   if(!result.records?.length){const reason=result.reason||'no-effects';stats.rejected[reason]=(stats.rejected[reason]||0)+1;continue;}
   for(const r of result.records)records.push({...r,sourceBit:shot.sourceBit,surfaceTriangle:hit.triangle,surfaceSource:hit.source===1?'instance':'structure'});

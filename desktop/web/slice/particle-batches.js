@@ -2,12 +2,12 @@ import * as T from './three.module.js';
 import {nativeParticleMaterial} from './native-particle-material.js';
 import {particleResourceLayer} from './particle-resource-identity.js';
 import {installSceneRadiance,setSceneRadiance} from './scene-radiance.js';
+import {rowFields as fields,rowStride as stride,rowQuadPositions,rowQuadUvs,rowQuadIndex,writeSpriteRow} from './particle-row-layout.js';
+import {fillParticleRows,adjustParticleRowDepth} from './particle-rows.js';
 
 // Batch only adjacent entries in Three's completed transparent sort. No particle
 // is moved across a differently blended layer, actor, glass surface or effect.
 const contexts=new WeakMap();
-const fields={batchView:3,batchColumn0Rotation:4,batchColumn1:3,batchCenter:2,batchColor:4,batchFrame:4,batchNext:4,batchScales:2,batchMirrorScroll:4,batchProperties:3};
-const stride=Object.values(fields).reduce((a,b)=>a+b,0);
 const varyingTypes={nativeFrame:'vec4',nativeFrameNext:'vec4',nativeFrameUvScales:'vec2',nativeMirror:'vec2',nativeScroll:'vec2',nativePaletteV:'float',nativeBlackPoint:'float',nativeFrameBlend:'float'};
 function materialFor(source){
  const material=nativeParticleMaterial(source.layer,source.textures),compile=material.onBeforeCompile,key=material.customProgramCacheKey();
@@ -24,11 +24,34 @@ function materialFor(source){
  };
  material.customProgramCacheKey=()=>key+'-ordered-instance-v1';installSceneRadiance(material);return material;
 }
-function createBatch(source,capacity){
- const geometry=new T.InstancedBufferGeometry();geometry.setAttribute('position',new T.Float32BufferAttribute([-.5,-.5,0,.5,-.5,0,.5,.5,0,-.5,.5,0],3));geometry.setAttribute('uv',new T.Float32BufferAttribute([0,0,1,0,1,1,0,1],2));geometry.setIndex([0,1,2,0,2,3]);
+// Particle-row objects (particle-rows.js) share one instanced material per authored layer and
+// texture table, the same material the effect holder below is prepared with, so a new system
+// object carries an already certified material/program key (native-world-pass steadyReady).
+const rowMaterials=new WeakMap();
+export function rowMaterialFor(layer,textures){
+ const resource=particleResourceLayer(layer);let byTextures=rowMaterials.get(resource);if(!byTextures)rowMaterials.set(resource,byTextures=new Map());
+ let material=byTextures.get(textures);
+ if(!material){material=materialFor({layer,textures});byTextures.set(textures,material);material.addEventListener('dispose',()=>{if(byTextures.get(textures)===material)byTextures.delete(textures);});}
+ return material;
+}
+// Lit systems carry per-system lightprobe uniforms: one material per live system, pooled per
+// authored layer so steady playback reuses certified materials.
+const litPools=new WeakMap();
+export function rowLitMaterialFor(layer,textures){
+ const resource=particleResourceLayer(layer);let pool=litPools.get(resource);if(!pool)litPools.set(resource,pool=[]);
+ const idle=pool.find(entry=>entry.textures===textures);if(idle){pool.splice(pool.indexOf(idle),1);return idle.material;}
+ return materialFor({layer,textures});
+}
+export function releaseRowLitMaterial(layer,material){
+ const resource=particleResourceLayer(layer);let pool=litPools.get(resource);if(!pool)litPools.set(resource,pool=[]);
+ if(pool.length>=64){material.map.dispose();material.dispose();return;}
+ material.userData.nativeUniforms.nativeLightingEnabled.value=0;pool.push({textures:material.userData.nativeParticleSource.textures,material});
+}
+function createBatch(source,capacity,material=materialFor(source)){
+ const geometry=new T.InstancedBufferGeometry();geometry.setAttribute('position',new T.Float32BufferAttribute(rowQuadPositions,3));geometry.setAttribute('uv',new T.Float32BufferAttribute(rowQuadUvs,2));geometry.setIndex(rowQuadIndex);
  const data=new T.InstancedInterleavedBuffer(new Float32Array(capacity*stride),stride).setUsage(T.DynamicDrawUsage),offsets={};let offset=0;
  for(const [name,size]of Object.entries(fields)){offsets[name]=offset;geometry.setAttribute(name,new T.InterleavedBufferAttribute(data,size,offset));offset+=size;}
- geometry.instanceCount=1;const material=materialFor(source),mesh=new T.Mesh(geometry,material);mesh.frustumCulled=false;
+ geometry.instanceCount=1;const mesh=new T.Mesh(geometry,material);mesh.frustumCulled=false;
  return {geometry,material,mesh,capacity,source,data,offsets};
 }
 function createContrailBatch(source,capacity){
@@ -72,7 +95,7 @@ class ParticleBatches{
   for(const [layer,b]of this.effectHolders)if(!sources.has(layer)||sources.get(layer).textures!==b.source.textures){b.mesh.removeFromParent();disposeBatch(b);this.effectHolders.delete(layer);}
   // Old asset-generation batches cannot retain textures indefinitely.
   for(const [layer,pool]of this.layers)if(!sources.has(layer)||pool.some(b=>b.source.textures!==sources.get(layer).textures)){for(const b of pool){b.mesh.removeFromParent();disposeBatch(b);}this.layers.delete(layer);}
-  for(const [layer,source]of sources){let b=this.effectHolders.get(layer);if(!b){b=(source.kind==='contrail'?createContrailBatch:createBatch)(source,16);this.effectHolders.set(layer,b);this.effectWarmup.add(b.mesh);}objects.push(b.mesh);}
+  for(const [layer,source]of sources){let b=this.effectHolders.get(layer);if(!b){b=source.kind==='contrail'?createContrailBatch(source,16):createBatch(source,16,rowMaterialFor(source.layer,source.textures));this.effectHolders.set(layer,b);this.effectWarmup.add(b.mesh);}objects.push(b.mesh);}
   // Stable across repeated collection; changes when an asset holder is replaced.
   // Context readiness is owned separately by the exact world-pass instance.
   Object.defineProperty(objects,'resourceKey',{value:objects.map(o=>o.id).sort((a,b)=>a-b).join(':')});
@@ -90,11 +113,9 @@ class ParticleBatches{
     batch.data.clearUpdateRanges();batch.data.addUpdateRange(0,cursor);batch.data.needsUpdate=true;batch.geometry.setDrawRange(0,cursor/11);
    }else{
    for(let i=start;i<end;i++){
-    const object=entries[i].object,material=entries[i].material,u=material.userData.nativeUniforms,j=i-start,e=object.matrixWorld.elements;
-    this.matrix.multiplyMatrices(camera.matrixWorldInverse,object.matrixWorld);const mv=this.matrix.elements;
-    const out=batch.data.array,base=j*stride;
-    out[base]=mv[12];out[base+1]=mv[13];out[base+2]=mv[14];out[base+3]=e[0];out[base+4]=e[1];out[base+5]=e[2];out[base+6]=material.rotation;out[base+7]=e[4];out[base+8]=e[5];out[base+9]=e[6];object.center.toArray(out,base+10);material.color.toArray(out,base+12);out[base+15]=material.opacity;
-    u.nativeFrame.value.toArray(out,base+16);u.nativeFrameNext.value.toArray(out,base+20);u.nativeFrameUvScales.value.toArray(out,base+24);u.nativeMirror.value.toArray(out,base+26);u.nativeScroll.value.toArray(out,base+28);out[base+30]=u.nativePaletteV.value;out[base+31]=u.nativeBlackPoint.value;out[base+32]=u.nativeFrameBlend.value;
+    const object=entries[i].object,material=entries[i].material;
+    this.matrix.multiplyMatrices(camera.matrixWorldInverse,object.matrixWorld);
+    writeSpriteRow(batch.data.array,(i-start)*stride,object,material,this.matrix.elements);
    }
    batch.data.clearUpdateRanges();batch.data.addUpdateRange(0,(end-start)*stride);batch.data.needsUpdate=true;
    const src=first.material.userData.nativeUniforms,dst=batch.material.userData.nativeUniforms;for(const name of ['nativeSceneDepth','nativeDepthAvailable','nativeResolution','nativeCameraRange'])dst[name].value=src[name].value;
@@ -116,18 +137,22 @@ export function prepareEffectResources(renderer,scene){return context(renderer).
 export function prepareParticleBatches(renderer,scene){return context(renderer).prepare(scene);}
 export function renderParticleBatches(renderer,scene,camera,radianceProfile,drawPhaseTimings=null){
  drawPhaseTimings?.beginParticleBatch();
+ // Row objects (particle-rows.js) carry camera-independent rows; their view positions are
+ // written for this camera before three collects (and uploads) the scene.
+ const rowsFilled=fillParticleRows(camera);
  if(!renderer.renderLists||!renderer.sortObjects){
-  drawPhaseTimings?.particleBatchMark('particle-context',{fallback:true});
+  drawPhaseTimings?.particleBatchMark('particle-context',{fallback:true,rowsFilled});
   const result=renderer.render(scene,camera);
   drawPhaseTimings?.particleBatchMark('particle-renderer-submit',{fallback:true,rewriteCalls:0,rewriteMs:0});
   return result;
  }
  const batches=context(renderer),list=renderer.renderLists.get(scene,0),sort=list.sort;batches.radianceProfile=radianceProfile;
- drawPhaseTimings?.particleBatchMark('particle-context',{fallback:false});
- let rewriteCalls=0,rewriteMs=0;
- try{list.sort=function(...args){sort.apply(this,args);const started=drawPhaseTimings?performance.now():0;batches.rewrite(this.transparent,camera);if(drawPhaseTimings){rewriteCalls++;rewriteMs+=performance.now()-started;}};renderer.render(scene,camera);
-  drawPhaseTimings?.particleBatchMark('particle-renderer-submit',{fallback:false,rewriteCalls,rewriteMs,particles:batches.stats.particles,callsSaved:batches.stats.callsSaved,runs:batches.stats.runs});}
+ drawPhaseTimings?.particleBatchMark('particle-context',{fallback:false,rowsFilled});
+ let rewriteCalls=0,rewriteMs=0,rowsSorted=0;
+ try{list.sort=function(...args){rowsSorted+=adjustParticleRowDepth(this.transparent,camera);sort.apply(this,args);const started=drawPhaseTimings?performance.now():0;batches.rewrite(this.transparent,camera);if(drawPhaseTimings){rewriteCalls++;rewriteMs+=performance.now()-started;}};renderer.render(scene,camera);
+  drawPhaseTimings?.particleBatchMark('particle-renderer-submit',{fallback:false,rewriteCalls,rewriteMs,particles:batches.stats.particles,callsSaved:batches.stats.callsSaved,runs:batches.stats.runs,rowsFilled,rowsSorted});}
  finally{list.sort=sort;for(const batch of batches.uploads)setSceneRadiance(batch.material,radianceProfile,false);batches.radianceProfile=null;drawPhaseTimings?.particleBatchMark('particle-restore');}
+ batches.stats.rowsFilled=rowsFilled;batches.stats.rowsSorted=rowsSorted;
  if(renderer.info)renderer.info.particleBatches=batches.stats;
  return batches.stats;
 }

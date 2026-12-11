@@ -33,45 +33,6 @@ export function nativeChannelFrameRatio(asset,requestedFrame){
 }
 // 26B294 numeric path for assets with no FrameEvents and no synchronous native
 // callback mutation. Eventful actions must use the native event dispatcher.
-export function nativeEventlessSetRequestedFrame(channel,asset,requestedFrame,{selectVariant}={}){
-  const frameEvents=asset.FrameEvents??asset.frameEvents??asset.AnimationData?.FrameEvents;
-  if(!Array.isArray(frameEvents)||frameEvents.length)throw Error('Native eventless setter requires explicit empty FrameEvents');
-  if(channel.stringId===0xb9)throw Error('Native 0xB9 specialized boundary path requires its source action semantics');
-  let result={...channel,eventHistory:((channel.eventHistory??0)|(channel.pendingEvents??0))&65535,pendingEvents:0,currentFrameEvents:0};
-  const n=f(assetFrameCount(asset)),last=f(n-1),old=Math.max(0,finite(channel.frame,'frame')),requested=Math.max(0,finite(requestedFrame,'requested frame'));
-  let state=(channel.stateFlags??0)&0xef;
-  if(requested===old&&!(state&8)){
-    if(old>=last){result.frame=Math.min(f(n-f(.0001)),channel.frame);result.ratio=1;state|=2;state=channel.flags&2?state&~4:state|4;}
-    result.stateFlags=state;return {channel:result,asset,boundaryEvents:[],advanced:false};
-  }
-  state=(state&0xf1)|0x10;
-  if(old>=last){state|=2;state=channel.flags&2?state&~4:state|4;}
-  result.frame=requested;result.ratio=last>0?Math.min(1,Math.max(0,f(requested/last))):1;
-  if(requested<n){result.stateFlags=state;return {channel:result,asset,boundaryEvents:[],advanced:true};}
-  state|=2;result.frame=last;result.ratio=1;
-  if(!(channel.flags&2)){
-    // 26B5F7 uses silent setter at terminal then emits native boundary type4.
-    const stopped=nativeSilentSetFrame({...result,stateFlags:state},asset,last);
-    return {channel:stopped,asset,boundaryEvents:[{frame:last,type:4}],advanced:true};
-  }
-  const excess=f(requested-n),loopStart=asset.LoopFrameIndex??asset.loopFrameIndex;
-  if(!Number.isInteger(loopStart))throw Error('Missing native LoopFrameIndex');
-  const boundaryEvents=[{frame:last,type:5}];
-  result.eventHistory=0;result.currentFrameEvents=0;
-  if(!(channel.flags&0x20)&&loopStart===0){
-    if(typeof selectVariant!=='function')throw Error('Native loop requires explicit variant selection');
-    const selected=selectVariant({...result,stateFlags:state},asset);
-    if(!selected?.asset||!selected?.channel)throw Error('Native variant selector must return channel and asset');
-    result={...selected.channel,stateFlags:state,eventHistory:0,currentFrameEvents:0,pendingEvents:0};asset=selected.asset;
-    const nextEvents=asset.FrameEvents??asset.frameEvents??asset.AnimationData?.FrameEvents;
-    if(!Array.isArray(nextEvents)||nextEvents.length)throw Error('Selected native variant is eventful');
-  }
-  const nextLast=f(assetFrameCount(asset)-1);
-  result.frame=Math.min(nextLast,Math.max(0,f(f(loopStart)+excess)));
-  result.ratio=nextLast>0?Math.min(1,Math.max(0,f(result.frame/nextLast))):1;
-  result.stateFlags=state;
-  return {channel:result,asset,boundaryEvents,advanced:true};
-}
 export function nativeSilentSetFrame(channel,asset,requestedFrame){
   // 26B1A0 calls26B924 twice to update event masks. Empty native FrameEvents
   // make both passes exactly zero. Eventful assets require the event interpreter.
@@ -86,4 +47,4 @@ export function nativeSilentSetFrame(channel,asset,requestedFrame){
   return {...channel,frame,ratio,stateFlags,currentFrameEvents:0};
 }
 export function nativeSilentSetNormalized(channel,asset,phase){return nativeSilentSetFrame(channel,asset,nativeNormalizedRequestedFrame(asset,phase));}
-export const nativeChannelTimeProvenance=Object.freeze({dllSha256:'B209D8454B12DC77E54CCD2C9924EC8D44B8619D21CF98E36FFAF601E67EFB63',silentSetFrameRva:'0x26B1A0',silentNormalizedRva:'0x26B250',temporalRequestedFrameRva:'0x26B840',eventfulNormalizedRequestRva:'0x26B8CC',limitations:'No goal resolution, phase driver, eventful26B294 completion, looping variant selection or render-time substitution.'});
+const nativeChannelTimeProvenance=Object.freeze({dllSha256:'B209D8454B12DC77E54CCD2C9924EC8D44B8619D21CF98E36FFAF601E67EFB63',silentSetFrameRva:'0x26B1A0',silentNormalizedRva:'0x26B250',temporalRequestedFrameRva:'0x26B840',eventfulNormalizedRequestRva:'0x26B8CC',limitations:'No goal resolution, phase driver, eventful26B294 completion, looping variant selection or render-time substitution.'});

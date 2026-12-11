@@ -19,7 +19,9 @@ namespace MCCTheaterViewer;
 // starts while another one bakes (each open costs a process start + world build).
 internal sealed class NativePhysicsBridge : IDisposable
 {
-    const int MaxSessions=8;
+    // Leak bound, not a schedule: the corpse bake cache keeps at most twelve
+    // sessions (six running, three warm, three parked; native-corpse-replay.js).
+    const int MaxSessions=16;
     sealed class Worker
     {
         public Worker(Process process){Process=process;Diagnostics=process.StandardError.ReadToEndAsync();}
@@ -71,7 +73,7 @@ internal sealed class NativePhysicsBridge : IDisposable
         try {process.PriorityClass=ProcessPriorityClass.BelowNormal;}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
         try {
             using var request=JsonDocument.Parse(JsonSerializer.Serialize(new {id=worker.Sequence++,op="initialize",tickRate,mapSha256=expectedMapHash,collisionPolicy}));
-            var identity=(await Exchange(worker,new List<JsonElement>{request.RootElement}))[0];
+            var identity=JsonSerializer.Deserialize<JsonElement>((await Exchange(worker,new List<JsonElement>{request.RootElement}))[0]);
             string session=Guid.NewGuid().ToString("N");Worker? evicted=null;
             lock(gate) {
                 if(disposed)throw new ObjectDisposedException(nameof(NativePhysicsBridge));
@@ -127,7 +129,9 @@ internal sealed class NativePhysicsBridge : IDisposable
         if(!File.Exists(file))return false;
         try {
             using var manifest=JsonDocument.Parse(File.ReadAllText(file));
-            return manifest.RootElement.GetProperty("mapSha256").GetString()?.Equals(mapHash,StringComparison.OrdinalIgnoreCase)==true;
+            // placedObjects: the export carries the physics models of machines and hinged objects (exports before 12-08 do not
+            // and are made again).
+            return manifest.RootElement.GetProperty("mapSha256").GetString()?.Equals(mapHash,StringComparison.OrdinalIgnoreCase)==true&&manifest.RootElement.TryGetProperty("placedObjects",out _);
         } catch(JsonException) {return false;} catch(KeyNotFoundException) {return false;}
     }
     public async Task<object> Execute(string token,JsonElement operations)
@@ -140,41 +144,69 @@ internal sealed class NativePhysicsBridge : IDisposable
                 if(requests.Count>=4096)throw new InvalidDataException("Native operation batch limit.");
                 requests.Add(operation);
             }
-            List<JsonElement> results;
-            try {results=await Exchange(worker,requests);}
+            // The helper's reply lines are already the JSON the page receives.
+            // Joining them as text on the pool thread replaces parsing every line
+            // and re-serializing about 1 MB per bake on the window thread, which
+            // kept bakes in separate helpers queued behind each other.
+            string results;
+            try {results=await Task.Run(async()=>{
+                var lines=await Exchange(worker,requests);
+                var text=new StringBuilder(lines.Sum(line=>line.Length+1)+96);
+                text.Append("{\"session\":").Append(JsonSerializer.Serialize(token)).Append(",\"results\":[");
+                for(int i=0;i<lines.Count;i++){if(i>0)text.Append(',');text.Append(lines[i]);}
+                return text.Append("]}").ToString();
+            });}
             catch {Remove(token);throw;}
-            return new {session=token,results};
+            return new RawJson(results);
         }finally {worker.Serial.Release();}
     }
+    // A complete JSON value for the page, posted as is (App.MessageReceived).
+    internal sealed class RawJson {public RawJson(string text){Text=text;}public readonly string Text;}
     // The helper answers one line per request, strictly in order. A corpse step
     // returns large body/contact snapshots, so responses are drained while the
     // requests are still being written: neither pipe can fill while the other
     // side waits, and the helper never idles on a per-operation round trip.
     // Operations remain in exact tick order.
-    static async Task<List<JsonElement>> Exchange(Worker worker,List<JsonElement> requests)
+    //
+    // The whole exchange runs on the thread pool, never on the caller's (UI)
+    // thread: with one awaited reply per operation resumed through the window's
+    // message loop, 600 operations cost about 190 ms and every session's replies
+    // queued behind every other's and behind UI work, so bakes in separate
+    // helpers ran one after the other (the helper itself answers 600 empty steps
+    // in under 10 ms). Each session's exchange now owns a pool thread for its
+    // duration; sessions are independent processes, so they overlap fully.
+    const int ReplyTimeoutMs=30000;
+    static Task<List<string>> Exchange(Worker worker,List<JsonElement> requests)=>Task.Run(()=>ExchangeBlocking(worker,requests));
+    static List<string> ExchangeBlocking(Worker worker,List<JsonElement> requests)
     {
         var active=worker.Process;
         var lines=requests.Select(request=>JsonSerializer.Serialize(request)).ToList();
         if(lines.Any(line=>line.Length>4*1024*1024))throw new InvalidDataException("Native request size limit.");
-        var writing=Task.Run(async()=>{foreach(var line in lines)await active.StandardInput.WriteLineAsync(line);await active.StandardInput.FlushAsync();});
-        var results=new List<JsonElement>(lines.Count);
+        var writing=Task.Run(()=>{foreach(var line in lines)active.StandardInput.WriteLine(line);active.StandardInput.Flush();});
+        var results=new List<string>(lines.Count);
+        // One reply may take at most 30 s. The watchdog is re-armed after every
+        // reply; when it fires it kills the helper, which ends the blocked read.
+        int timedOut=0;
+        using var watchdog=new Timer(_=>{Interlocked.Exchange(ref timedOut,1);Kill(worker);},null,ReplyTimeoutMs,Timeout.Infinite);
         try {
-            for(int i=0;i<lines.Count;i++)results.Add(await ReadResponse(worker));
-            await writing;
+            for(int i=0;i<lines.Count;i++) {
+                string? response=active.StandardOutput.ReadLine();
+                if(Volatile.Read(ref timedOut)!=0)throw new TimeoutException("Native world operation timed out.");
+                if(response==null)throw new IOException("Native world stopped: "+(worker.Diagnostics.Wait(250)?worker.Diagnostics.Result:"no response"));
+                watchdog.Change(ReplyTimeoutMs,Timeout.Infinite);
+                // The helper writes one JSON object per line (NativeSession.Serve).
+                if(response.Length<2||response[0]!='{'||response[response.Length-1]!='}')throw new InvalidDataException("Malformed native world reply.");
+                results.Add(response);
+            }
+            watchdog.Change(Timeout.Infinite,Timeout.Infinite);
+            writing.GetAwaiter().GetResult();
         }catch {
+            watchdog.Change(Timeout.Infinite,Timeout.Infinite);
             Kill(worker);
-            try {await writing;}catch(IOException){}catch(ObjectDisposedException){}catch(InvalidOperationException){}
+            try {writing.Wait();}catch(AggregateException){}
             throw;
         }
         return results;
-    }
-    static async Task<JsonElement> ReadResponse(Worker worker)
-    {
-        var read=worker.Process.StandardOutput.ReadLineAsync();
-        if(await Task.WhenAny(read,Task.Delay(30000))!=read)throw new TimeoutException("Native world operation timed out.");
-        string? response=await read;
-        if(response==null)throw new IOException("Native world stopped: "+(worker.Diagnostics.IsCompleted?await worker.Diagnostics:"no response"));
-        return JsonSerializer.Deserialize<JsonElement>(response);
     }
     public Task<object> Close(string token){
         Remove(token);return Task.FromResult<object>(new {closed=true});

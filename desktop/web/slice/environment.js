@@ -50,7 +50,7 @@ export class Environment {
   this.nativeModels=new WeakMap();this.bindingTemplates=new Map();this.authoredProbes=new WeakMap();this.registeredScenery=new WeakMap();
   this.promise=(async()=>{
    const registry=await fetch(new URL('../animated/environment.json',import.meta.url)).then(r=>{if(!r.ok)throw Error('Environmental asset index unavailable');return r.json();});this.profile=registry.maps[mapHash];
-   const replay=window.parent?.HALO_REPLAY||window.HALO_REPLAY,needed=new Set(replay?[...(replay.environment?.objects||[]),...(replay.mapVariant?.scene?.objects||[]),...(replay.mapVariant?.scene?.retainedDefaults||[])].map(t=>t.tagIndex):Object.keys(this.profile?.definitions||{}).map(Number));
+   const replay=(window.HaloHost||window.parent)?.HALO_REPLAY||window.HALO_REPLAY,needed=new Set(replay?[...(replay.environment?.objects||[]),...(replay.mapVariant?.scene?.objects||[]),...(replay.mapVariant?.scene?.retainedDefaults||[])].map(t=>t.tagIndex):Object.keys(this.profile?.definitions||{}).map(Number));
    if(authoredCrates)for(const s of this.authoredSources())needed.add(s.tagIndex);
    const worldModels=loadWorldModels(Object.values(this.profile?.definitions||{}).filter(d=>needed.has(d.tagIndex)||d.editorOnly&&/\\(?:respawn_point|[^\\]*initial_spawn_point)$/.test(d.tagPath)).map(d=>({...d,key:mapHash+':'+d.tagIndex})));
    this.models=new GroundWeapons(scene,refresh,worldModels);
@@ -111,7 +111,7 @@ export class Environment {
  // scenery block +0xB4 entry, object id +0x38, airprobe name +0x34, hlmt +0xE8 byte), joined to
  // this profile by index, tag and (when known) its file offset.
  sceneryIdentity(index,tagIndex,sourceFileOffset){
-  const replay=window.parent?.HALO_REPLAY||window.HALO_REPLAY,host=replay?.map?.sceneryLighting;
+  const replay=(window.HaloHost||window.parent)?.HALO_REPLAY||window.HALO_REPLAY,host=replay?.map?.sceneryLighting;
   if(host?.schema!=='halo3-scenery-lighting/v1'||!Array.isArray(host.placements)||replay.map.sha256!==this.mapHash)return null;
   if(this.sceneryHost!==host){this.sceneryHost=host;this.sceneryIndex=new Map(host.placements.map(p=>[p.index,p]));}
   const h=this.sceneryIndex.get(index);return h&&h.tagIndex===tagIndex&&(sourceFileOffset===undefined||h.sourceFileOffset===sourceFileOffset)?h:null;
@@ -142,7 +142,7 @@ export class Environment {
   const definition=this.models?.ready?this.models.assets.models.get(this.modelPath({mapHash:this.mapHash,tagIndex:x.tagIndex,tagPath:d.tagPath})):null;
   const part=local.scene.parts.find(p=>p.scenarioPlacement?.kind===x.kind&&p.scenarioPlacement.index===x.index&&p.scenarioMesh===0);
   let source=definition&&cache.get(definition);
-  if(definition&&!source){const mesh=definition.meshes?.[0],model=mesh?.positions?new Float32Array(Uint8Array.from(atob(mesh.positions),c=>c.charCodeAt(0)).buffer):new Float32Array(0),n=model.length/3,centroid=[0,0,0];for(let i=0;i<n;i++)for(let k=0;k<3;k++)centroid[k]+=model[i*3+k]/n;cache.set(definition,source={model,n,centroid});}
+  if(definition&&!source){const mesh=definition.meshes?.[0],model=mesh?.positions?new Float32Array((r=>{const b=new Uint8Array(r.length);for(let i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b;})(atob(mesh.positions)).buffer):new Float32Array(0),n=model.length/3,centroid=[0,0,0];for(let i=0;i<n;i++)for(let k=0;k<3;k++)centroid[k]+=model[i*3+k]/n;cache.set(definition,source={model,n,centroid});}
   const n=source?.n,first=part?.scenarioVertexStart;
   if(!world||!part||!n||part.scenarioVertexCount!==n||first+n>world.length/8)return attached?null:editor;
   const a=(i,k)=>source.model[i*3+k],b=(i,k)=>world[(first+i)*8+k],ma=source.centroid,mb=[0,0,0],C=[[0,0,0],[0,0,0],[0,0,0]],D=[[0,0,0],[0,0,0],[0,0,0]];
@@ -182,8 +182,9 @@ export class Environment {
  }
 }
 export function applyEnvironmentGeometry(mesh,map,state,environment){
- const enabled=!!environment?.models?.ready,ranges=window.parent.HaloEnvironment?.ranges(map,enabled?state?.replaced:state?.removed)||[{start:0,count:map.triangleCount*3}],key=JSON.stringify(ranges);
- if(mesh.userData.environmentRangeKey!==key){mesh.userData.environmentRangeKey=key;mesh.geometry.clearGroups();for(const r of ranges)mesh.geometry.addGroup(r.start,r.count,0);if(!Array.isArray(mesh.material))mesh.material=[mesh.material];mesh.userData.triangleEnabled=t=>{const offset=t*3;return ranges.some(r=>offset>=r.start&&offset<r.start+r.count);};}
+ const enabled=!!environment?.models?.ready,ranges=(window.HaloHost||window.parent).HaloEnvironment?.ranges(map,enabled?state?.replaced:state?.removed)||[{start:0,count:map.triangleCount*3}],absent=mesh.userData.machineMask??null,key=JSON.stringify(ranges)+(absent?'|absent:'+absent.key:'');
+ if(mesh.userData.environmentRangeKey!==key){mesh.userData.environmentRangeKey=key;mesh.geometry.clearGroups();for(const r of ranges)mesh.geometry.addGroup(r.start,r.count,0);if(!Array.isArray(mesh.material))mesh.material=[mesh.material];// userData.machineMask: the baked triangles of device machines (machine-collision.js machineBakedMask).
+  mesh.userData.triangleEnabled=t=>{if(absent&&absent.disabled[t])return false;const offset=t*3;return ranges.some(r=>offset>=r.start&&offset<r.start+r.count);};}
  // Collision ignores editor markers. Leave their camera-filtered instance
  // buffer alone while updating the recorded solid object transforms.
  if(enabled){environment.models.update(state?.objects||[],null,false);prepareEnvironmentCollision(environment.models.group);mesh.userData.environmentRaycast=(raycaster,hits)=>hits.push(...environment.raycast(raycaster));mesh.userData.environmentTriangles=(box,callback)=>environment.queryTriangles(box,callback);}else{delete mesh.userData.environmentRaycast;delete mesh.userData.environmentTriangles;}

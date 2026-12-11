@@ -21,7 +21,7 @@
 //    frame/sound/effect/dialogue events (2328B8), sound/effect reference tables.
 //  * globals: matg player representations (binocular zoom sounds) and player information
 //    (binocular zoom count/range) for the 34F3D0 binocular route.
-export const NATIVE_FILM_DEFINITIONS_SCHEMA='mcc-native-film-definitions/v1';
+const NATIVE_FILM_DEFINITIONS_SCHEMA='mcc-native-film-definitions/v1';
 const ref=r=>r&&Number.isInteger(r.tagIndex)?{id:r.tagIndex,name:r.name??null,group:r.group??null}:null;
 const soundRef=r=>ref(r)??{id:-1};
 

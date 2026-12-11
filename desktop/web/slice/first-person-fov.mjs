@@ -56,7 +56,7 @@ export function nativeProfileHorizontalFov(degrees) {
 }
 
 // 1801815F4: observer vertical FOV and FOV scale from the (zoomed) horizontal FOV.
-export function nativeObserverFov(horizontalFovRadians) {
+function nativeObserverFov(horizontalFovRadians) {
  if (!(horizontalFovRadians > 0) || !(horizontalFovRadians < Math.PI)) throw new RangeError('Native observer horizontal FOV out of range');
  const h = f(horizontalFovRadians);
  const vertical = f(2 * f(Math.atan2(f(f(Math.tan(f(h * 0.5))) / NATIVE_CAMERA.observerAspect), 1)));

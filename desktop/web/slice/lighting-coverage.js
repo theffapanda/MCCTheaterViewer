@@ -7,7 +7,7 @@ export class LightingCoverage {
  begin(){this.records.clear();}
  add(subject,source,feature,reason,state='unsupported',binding){
   const model=source?.model??subject.tag,material=source?.name??null,index=source?.index??null;
-  const key=[state,model,index,material,feature,reason].join('\0');
+  const key=state+'\0'+(model??'')+'\0'+(index??'')+'\0'+(material??'')+'\0'+feature+'\0'+reason;
   let row=this.records.get(key);if(!row){row={state,feature,reason,model,material,index,shader:binding?.sourceTag??null,template:binding?.template??null,subjects:new Set()};this.records.set(key,row);}
   row.subjects.add(subject.id);
  }

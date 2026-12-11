@@ -16,7 +16,7 @@
 // player-window +0x2B8, used by the other branch. At our submitted draw both
 // branches therefore use its resolved profile.exposure. The native branch's
 // original update timing/history is not recorded and is not claimed here.
-export function authoredMinimumLuminance(table,zoneSetIndex,objectType){
+function authoredMinimumLuminance(table,zoneSetIndex,objectType){
  if(table?.schema!=='halo3-min-luminance/v1'||!Number.isInteger(zoneSetIndex)||!Number.isInteger(objectType))throw Error('Native minimum-luminance table, zone set and object type required');
  let mountain=table.defaultMountain??null;
  const zone=zoneSetIndex>=0?table.zoneSets?.[zoneSetIndex]:undefined;
@@ -30,7 +30,7 @@ export function authoredMinimumLuminance(table,zoneSetIndex,objectType){
 // Without a recorded zone-set index, apply a value only if every possible
 // zone selection (including the default/no-zone case) produces that value.
 // This is exact for zone-independent tables, not a guessed zone zero.
-export function resolveMinimumLuminance(table,objectType,zoneSetIndex=null){
+function resolveMinimumLuminance(table,objectType,zoneSetIndex=null){
  const unresolved=reason=>({status:'unresolved',reason,authored:null,objectType,zoneSetIndex});
  if(table?.schema!=='halo3-min-luminance/v1')return unresolved('authored minimum-luminance table unavailable');
  if(!Number.isInteger(objectType))return unresolved('authored object type unavailable');

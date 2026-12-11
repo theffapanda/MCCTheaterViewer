@@ -28,19 +28,19 @@ const capabilityCache=new WeakMap();
 export class FirstPersonForegroundPass {
  constructor(){
   this.camera=new T.PerspectiveCamera();this.unsquishedCamera=new T.PerspectiveCamera();
-  this.roots=new Set();this.unsquishedRoots=new Set();this.enabled=false;
+  this.roots=new Set();this.unsquishedRoots=new Set();this.bodyRoots=new Set();this.enabled=false;
   this.state={status:'inactive'};this.depthCapability=null;
  }
  // nativeModels: {hands, weapons:[...], body:{included|gate inputs, root?}}.
  // effects: first-person effect drawables; native draws them under the
  // squished projection (18028377C precedes the particle loop at 18028385C).
  configure({scene,worldCamera,worldProjection,roots=[],unsquishedRoots=[],nativeModels=null,effects=[],enabled=true,nativeOrder=globalThis.window?.HaloPrototype?.foregroundNativeOrder===true}){
-  this.roots.clear();this.unsquishedRoots.clear();this.enabled=false;this.nativeOrder=nativeOrder===true;
+  this.roots.clear();this.unsquishedRoots.clear();(this.bodyRoots??=new Set()).clear();this.enabled=false;this.nativeOrder=nativeOrder===true;
   if(!enabled||!worldCamera?.isPerspectiveCamera||!worldProjection){this.state={status:'inactive'};return this;}
   let partition=null;
   if(nativeModels){
    partition=nativeFirstPersonModelList(nativeModels);
-   for(const entry of partition.entries)if(entry.rendered&&entry.root){this.roots.add(entry.root);if(!entry.squished)this.unsquishedRoots.add(entry.root);}
+   for(const entry of partition.entries)if(entry.rendered&&entry.root){this.roots.add(entry.root);if(!entry.squished)this.unsquishedRoots.add(entry.root);if(entry.kind==='body')this.bodyRoots.add(entry.root);}
    for(const root of effects)if(root)this.roots.add(root);
   }
   for(const root of roots)if(root)this.roots.add(root);
@@ -53,7 +53,7 @@ export class FirstPersonForegroundPass {
   scene?.traverseVisible(object=>{
    if(object.userData?.nativeFirstPerson)this.roots.add(object);
    const parent=object.userData?.nativeAttachmentParent;
-   if(parent&&this.roots.has(parent)){this.roots.add(object);if(this.unsquishedRoots.has(parent))this.unsquishedRoots.add(object);}
+   if(parent&&this.roots.has(parent)){this.roots.add(object);if(this.unsquishedRoots.has(parent))this.unsquishedRoots.add(object);if(this.bodyRoots.has(parent))this.bodyRoots.add(object);}
   });
   this.enabled=[...this.roots].some(visibleInTree);
   if(!this.enabled){this.state={status:'inactive'};return this;}
@@ -168,9 +168,18 @@ export class FirstPersonForegroundPass {
   const selected=new Set([...this.roots].filter(root=>this.unsquishedRoots.has(root)===unsquished&&visibleInTree(root)));
   if(!selected.size)return;
   const hidden=[],depth=[],phased=[],candidates=[];
+  // A subtree that holds no foreground root (so nothing this pass draws) is hidden at its top node
+  // instead of drawable by drawable: Three draws nothing below a hidden node either way, so the
+  // pixels are the same while the walk visits only the roots' ancestor chains and their subtrees.
+  // Ancestors of any root are still walked and hidden per drawable, exactly as before, so a root
+  // nested under a drawable or under a root of the other projection keeps its old treatment.
+  // HaloPrototype.foregroundDrawableWalk=true restores the per-drawable walk.
+  let ancestors=null;
+  if(globalThis.window?.HaloPrototype?.foregroundDrawableWalk!==true){ancestors=new Set();for(const root of this.roots)for(let at=root.parent;at;at=at.parent)ancestors.add(at);}
   const visit=(object,owner=null)=>{
    if(object.visible===false)return;
    if(this.roots.has(object))owner=object;
+   if(ancestors&&!ancestors.has(object)&&(!owner||this.unsquishedRoots.has(owner)!==unsquished)){hidden.push([object,object.visible]);object.visible=false;return;}
    if(object.material){
    if(!owner||this.unsquishedRoots.has(owner)!==unsquished){hidden.push([object,object.visible]);object.visible=false;return;}
    if(object.isMesh||object.isSprite||object.isPoints||object.isLine)candidates.push(object);

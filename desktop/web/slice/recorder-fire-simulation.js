@@ -48,7 +48,7 @@
 //  "cannot fire at maximum age" gates can-fire (0x1803659F6) and fire (0x180366CF6) unless
 //  barrel flag 14 "can fire at maximum age"; charged drain +0x60 per tick (0x180360690).
 import {weaponHeatDefinitions,updateWeaponHeat,fireWeaponHeat} from './native-weapon-heat-state.js';
-import {resolveReloadAnimation,animationTicks} from './native-weapon-magazine-state.js';
+import {resolveReloadAnimation,animationTicks,graphEntry,magazineTimers} from './native-weapon-magazine-state.js';
 export const RECORDER_FIRE_SCHEMA='halo3-recorder-fire/v1';
 const f32=Math.fround;
 // 0x1800F3A88(seconds): float32 seconds * tps, round half away from zero.
@@ -105,7 +105,13 @@ function unsupported(def,{analog,lockable}){
  if(def.barrels.some(b=>b.magazine<0&&b.agePerRound==null))return 'weapon-state.json predates the barrel age fields (WeaponFireAssets rebuild)';
  return null;
 }
-const newBarrel=()=>({state:0,since:0,timer:0,flags:0,shots:0,rate:0,multi:0,recovery:0});// object_new zero fill
+// A barrel that has never fired passes the rate-of-fire gate on its first tick, like one that has stopped
+ // (stop() leaves since = 127): halo3.dll's first round of a fresh weapon drops on the tick the trigger is
+ // applied (film 6eef7f40, owner, 448 shots: with since 0 here 99 first bursts came one tick late).
+ // marker: barrel state +0x1DE, a byte the fire call adds 1 to on every fired shot (0x180367089) before the firing effect is
+// created at that marker index (0x1803676A1 -> 0x18014D31C, effect +0x14); the location takes instance index % count of the
+// same-named markers (0x18014F921 / 0x18014F9EE). A new weapon object starts it at 0; nothing else writes it.
+ const newBarrel=weaponType=>({state:0,since:weaponType===3?0:127,timer:0,flags:0,shots:0,rate:0,multi:0,recovery:0,marker:0});
 const newTrigger=()=>({state:0,flags:0,window:0,timer:0});
 // 0x1800A35F8(v, 0, 1, 5 bits, exact midpoint 0) then *255 truncated (0x180362947..95A).
 const analogByte=v=>{v=Number(v)||0;const q=v<=0?0:v>=31?1:f32(f32(v)/31);return Math.trunc(f32(q*255))&255;};
@@ -122,9 +128,13 @@ function rowIndexAt(rows,tick){let lo=0,hi=rows.length;while(lo<hi){const m=(lo+
 // clears bit 29 for 0x180 (carried turrets, vehicle guns). The throw start refuses bit 3, "prevents grenade
 // throwing" (flag, ball, bomb), at 0x1803B1BBE. That start's other refusal, 0x180363E78 (weapon +0x17C state
 // 5..10: reload, charged, ready, put away), is not modelled.
+// Length, measured on halo3.dll (film 6eef7f40, full recording, every player: weapon +0x172 bit 5 from the tick
+// the request is applied): 74 ticks on 99 of 121 runs, i.e. (38 - 1) frames; the other 22 were shorter or ran
+// into a following action and were not looked at one by one. The weapon is already busy in its update of that
+// first tick (seen on the melee start, same order).
 const THROW_ACTION_FRAMES=38,DEF_THROW_REFUSED=0x188;
 function recorderThrowBusy(track,cmds,begin,end,tps,defs){
- const busy=new Uint8Array(end-begin),throws=[],rows=track.inventory,length=ticks(THROW_ACTION_FRAMES/30,tps);
+ const busy=new Uint8Array(end-begin),throws=[],rows=track.inventory,length=ticks((THROW_ACTION_FRAMES-1)/30,tps);
  let prior=null,current=-1,until=-Infinity;
  for(const tick of [...cmds.keys()].sort((a,b)=>a-b)){
   const c=cmds.get(tick),edge=prior&&prior.update+1===c.update&&bit(c.controls,29)&&!bit(prior.controls,29);prior=c;
@@ -138,13 +148,140 @@ function recorderThrowBusy(track,cmds,begin,end,tps,defs){
  }
  return {busy,throws};
 }
+// Recorder melees and weapon switches, from the recorded commands. Measured on halo3.dll's weapon objects in the
+// full recording of film 6eef7f40 (every tick, every player; weapon window +0x150..+0x260), then checked against
+// the tags: 0x18036A610(weapon, label) loads the busy word +0x17E = max(+0x17E, 0x1802C1CAC(weapon, label, 1)) for
+// ready, put_away, the melee strikes and lunges, and the unit action sets +0x172 bit 5 while it runs.
+//  The load happens in the unit's update, before the weapon's own update of that tick, so the word reads N - 1
+//  after it: ready 37/39/41/51/43 (battle rifle, assault rifle, sniper, rocket launcher, magnum; N = 38, 40, 42,
+//  52, 44 = animationTicks of the first-person clip), put_away 7/9/11, melee_strike 45/45/51, sword lunge 77/69.
+//  Melee (control bit 5 edge, command K, applied on tick K + 1): the action runs N ticks (46 battle rifle and
+//   assault rifle, 52 sniper), N = the weapon's first-person melee_strike clip. A held trigger does not fire in
+//   it: the barrel is stopped on the first tick (tick 5711: state 1 -> 2, the trigger flags cleared).
+//  Switch (command weapon1 changes at K): put-away starts on tick P = K + 1 (758 -> 759); with no such command
+//   the replicated row F starts it on F + 1 (122 -> 123). The hand changes on E = P + 2 * frames - 1 of the
+//   unit's third-person put_away overlay for the old weapon's class (rifle 6 frames -> 11 ticks, pistol, missile
+//   and support 5 -> 9), and the drawn weapon is busy for 2 * frames - 1 ticks of the unit's ready overlay (19
+//   -> 37; sword 55 -> 109) and for its own +0x17E. The film's row shows the new hand earlier (E - 8 here).
+//  Barrels: put-away stops every barrel on P (0x180367F00: state 2, the recovery timer and its fraction, whatever
+//   the state was), and the unequip on E does it again: a battle rifle's recovery fraction +0x1D8 moved by 0.6 =
+//   two more steps of 0.8 across each of its 32 holstered periods, and the rocket launcher's and sniper's timers
+//   at their next draw count from E. A holstered weapon keeps counting its barrel timers down.
+//  A weapon picked up into the hand (new object in the held slot, row F) is drawn on F + 1 with the same ready.
+// Not modelled: the melee variant (strike_1 is timed; the engine picks one at random, and for some weapons the
+// clips differ in length), a switch requested while a throw or melee holds the channel (the engine waits),
+// dual-wield switches, lunges of melee-only weapons (they have no barrel to mis-fire).
+const SWITCH_COMMAND_WINDOW=60,SWITCH_HOLD_WINDOW=20;
+function recorderUnitActions(track,cmds,begin,end,tps,weaponState,representation,throwBusy){
+ const rows=track.inventory,n=end-begin,q=Math.trunc(tps/30),busy=new Map(),hand=new Int8Array(n).fill(-2),loads=new Map(),stops=new Map(),melees=[],switches=[];
+ const push=(m,t,v)=>{if(t<begin||t>=end)return;let a=m.get(t);if(!a)m.set(t,a=[]);a.push(v);};
+ // Busy ticks per weapon slot: an action belongs to the weapon it started on.
+ // 1: the channel is held (melee, held switch button, put-away); 2: the drawn weapon's ready.
+ const mark=(slot,a,b,kind=1)=>{let x=busy.get(slot);if(!x)busy.set(slot,x=new Uint8Array(n));for(let t=Math.max(a,begin);t<=b&&t<end;t++)x[t-begin]=kind;};
+ const clear=(slot,a)=>{const x=busy.get(slot);if(x)for(let t=Math.max(a,begin);t<end&&x[t-begin];t++)x[t-begin]=0;};
+ const busyFor=(slot,tick)=>busy.get(slot)?.[tick-begin]>0,readyAt=(slot,tick)=>busy.get(slot)?.[tick-begin]===2;
+ // The slot the unit wants on `tick`: the last command applied by then (command K is applied on K + 1).
+ const desiredAt=tick=>{for(let K=tick-1;K>=tick-1-SWITCH_COMMAND_WINDOW;K--){const c=cmds.get(K);if(c)return c.weapon1;}return null;};
+ const valid=s=>Number.isInteger(s)&&s>=0;
+ const fpTicks=(tag,label)=>{const r=resolveReloadAnimation(weaponState,tag,{representation,dual:false,label});return r.animation?animationTicks(r.animation,1,tps):null;};
+ // The unit's graph: the biped whose graph lives beside this representation's first-person graphs.
+ let unitGraph;
+ const unitFrames=(tag,label)=>{
+  const w=weaponState?.weapons?.[tag];if(!w)return null;
+  if(unitGraph===undefined){
+   const fp=w.firstPerson?.[representation===1?1:0]?.animations?.name,root=fp?.match(/^(.*?\\characters\\[^\\]+\\)/)?.[1];
+   const unit=root?Object.values(weaponState?.nativeFilm?.units||{}).find(u=>u.group==='bipd'&&u.animationGraph?.name?.startsWith(root)):null;
+   unitGraph=unit?weaponState.graphs?.[unit.animationGraph.tagIndex]??null:null;
+  }
+  for(let g=unitGraph,depth=0;g&&depth<4;g=g.parentAnimationGraph?weaponState.graphs?.[g.parentAnimationGraph.tagIndex]:null,depth++){
+   const hit=graphEntry(g,['combat',w.graphClass?.label??'any',w.graphType?.label??'any'],'overlays',label);
+   if(hit){const owner=hit.entry.graphIndex===-1?g:weaponState.graphs?.[g.inheritance?.[hit.entry.graphIndex]?.tagIndex],a=owner?.animations?.[hit.entry.animation];if(a?.frameCount>0)return a.frameCount;}
+  }
+  return null;
+ };
+ let consumed=-1;
+ for(let j=1;j<rows.length;j++){
+  const prev=rows[j-1],row=rows[j],F=row.key[0];if(j<=consumed||F<=begin||F>=end)continue;
+  const from=prev.primary,to=row.primary;if(!valid(to))continue;
+  const newTag=row.weapons?.[to]?.tagIndex;if(newTag==null)continue;
+  if(from===to){
+   // A new weapon object in the held slot.
+   if(prev.weapons?.[to]?.tagIndex===newTag||valid(row.secondary))continue;
+   const ready=unitFrames(newTag,'ready'),readyWord=fpTicks(newTag,'ready');
+   if(ready==null||readyWord==null){switches.push({tick:F,kind:'pickup',slot:to,weaponTagIndex:newTag,reason:'ready animation unavailable'});continue;}
+   clear(to,F);mark(to,F,F+ready*q-1,2);push(loads,F+1,{slot:to,value:readyWord});
+   switches.push({tick:F,kind:'pickup',slot:to,weaponTagIndex:newTag,draw:F+1,busyUntil:F+ready*q-1});continue;
+  }
+  const oldTag=prev.weapons?.[from]?.tagIndex;
+  if(!valid(from)||oldTag==null||row.weapons?.[from]?.tagIndex!==oldTag||valid(prev.secondary)||valid(row.secondary))continue;// drop (dropDraw) or dual
+  // Whichever comes first starts it: the row (applied on F + 1) or the recorder's own command (K + 1).
+  let P=F+1,commandTick=null;
+  for(let K=F-1;K>=F-SWITCH_COMMAND_WINDOW;K--){const c=cmds.get(K),p=cmds.get(K-1);if(c&&p&&p.update+1===c.update&&c.weapon1===to&&p.weapon1!==to){P=K+1;commandTick=K;break;}}
+  const away=unitFrames(oldTag,'put_away');
+  if(away==null){switches.push({tick:F,kind:'switch',from,to,reason:'put_away animation unavailable'});continue;}
+  const E=P+away*q-1,first=Math.min(P,F);
+  // The weapon drawn on E is the one wanted then. A switch taken back before the hand changes draws the same
+  // weapon again (10830: sniper put away, 10840: back to it, 10841: the sniper's ready, never the battle
+  // rifle), and the rows' later return to it is that same event.
+  let drawn=to,until=F;
+  if(desiredAt(E)===from)for(let k=j+1;k<rows.length&&rows[k].key[0]<=E+SWITCH_COMMAND_WINDOW;k++){
+   if(rows[k].primary===from&&rows[k].weapons?.[from]?.tagIndex===oldTag){drawn=from;consumed=k;until=rows[k].key[0];break;}
+   if(rows[k].primary!==to)break;
+  }
+  const drawnTag=drawn===to?newTag:oldTag,ready=unitFrames(drawnTag,'ready'),readyWord=fpTicks(drawnTag,'ready');
+  // A weapon whose class has no ready overlay (the flag) is still drawn: the put-away, its barrel stops and the
+  // weapon's own busy word apply (film bffc84a3: flag row 3023, battle rifle put away on 3024, flag in hand on 3035).
+  const readyTicks=ready!=null?ready*q-1:0;
+  for(let t=Math.max(first,begin);t<Math.max(E,until)&&t<end;t++)hand[t-begin]=t<E||drawn===from?from:to;
+  // A switch that follows a control bit 4 press: the unit holds the weapon channel from the tick the press is
+  // applied until the put-away (11299 -> 11300: +0x172 bit 5 on and the battle rifle's burst stopped after two
+  // rounds; weapon1 changed at 11313, put-away on 11314). All four bit 4 presses of the recorder in film
+  // 6eef7f40 were followed by a switch 9 to 14 ticks later, the channel busy throughout (7496, 11300, 15530,
+  // 25410). What the press does when no switch follows was not seen, so only this case is modelled.
+  let heldFrom=null;
+  if(commandTick!=null)for(let K=commandTick-1;K>=commandTick-SWITCH_HOLD_WINDOW;K--){
+   const c=cmds.get(K),p=cmds.get(K-1);if(!c||!p)break;if(c.weapon1!==p.weapon1)break;
+   if(p.update+1===c.update&&bit(c.controls,4)&&!bit(p.controls,4)){mark(from,K+1,P-1);heldFrom=K+1;break;}
+  }
+  clear(from,P);mark(from,P,E-1);clear(drawn,E);if(readyTicks>0)mark(drawn,E,E+readyTicks-1,2);
+  push(stops,P,{slot:from,count:1});push(stops,E,{slot:from,count:2});if(readyWord!=null)push(loads,E,{slot:drawn,value:readyWord});
+  switches.push({tick:F,kind:drawn===to?'switch':'switch-back',from,to,commandTick,...(heldFrom!=null?{heldFrom}:{}),start:P,draw:E,busyUntil:E+readyTicks-1,droppedTagIndex:oldTag,weaponTagIndex:drawnTag});
+ }
+ const handAt=tick=>{const h=hand[tick-begin];if(h!==-2)return h;const row=rows[rowIndexAt(rows,tick)];return row?row.primary:-1;};
+ let prior=null,cooldownUntil=-Infinity;
+ for(const K of [...cmds.keys()].sort((a,b)=>a-b)){
+  const c=cmds.get(K),edge=prior&&prior.update+1===c.update&&bit(c.controls,5)&&!bit(prior.controls,5);prior=c;
+  const S=K+1;if(!edge||S<begin||S>=end)continue;
+  const slot=handAt(S),tag=rows[rowIndexAt(rows,S)]?.weapons?.[slot]?.tagIndex;if(tag==null)continue;
+  // A drawn weapon's ready does not refuse a melee (28552: the strike's 60 loaded 29 ticks into a rocket
+  // launcher's ready); a put-away, a held switch button, a running melee or a throw does.
+  if(busyFor(slot,S)&&!readyAt(slot,S)||throwBusy?.busy[S-begin]===1)continue;
+  // The player's melee cooldown (weapon +0x172 bit 6 from 6 ticks into a melee until the clip's full length has
+  // passed: battle rifle ticks 6..59, sniper 6..69, rocket launcher 6..83) refuses a press whatever weapon is in
+  // hand by then (12575 and 16744 refused; 28551, 29 ticks into a ready with no cooldown, accepted).
+  if(S<=cooldownUntil)continue;
+  const N=fpTicks(tag,'melee_strike_1');if(N==null||N<=0)continue;
+  const clip=resolveReloadAnimation(weaponState,tag,{representation,dual:false,label:'melee_strike_1'}).animation;cooldownUntil=S+animationTicks(clip,0,tps)-1;
+  mark(slot,S,S+N-1);push(loads,S,{slot,value:N});
+  melees.push({tick:K,start:S,busyUntil:S+N-1,cooldownUntil,slot,weaponTagIndex:tag});
+ }
+ return {busyFor,readyAt,handAt,loads,stops,melees,switches};
+}
 // options.lockable({trackId,tick,targetDatum,subtarget}) -> boolean: the target object's model
 // target `subtarget` has flag bit 0 (0x18036AED2); needed only by human-tracking latch weapons.
 // options.remoteCharge: also run the trigger state machine (no barrels, no shots, no ammo) for the
 // other players' recorded commands, which carry only control bit 21 (+0x172 0x8, the flag input)
 // and analog 0; their charge then follows the flag path (+0x21E 0x40: charge, cancel on release)
-// and their discharges stay the recorded weapon_fire events. Results: triggerAt() only.
-export function createRecorderFireSimulation(replay,{weaponState=null,magazineState=null,localSlots=null,lockable=null,remoteCharge=false}={}){
+// and their discharges stay the recorded weapon_fire events. Results: triggerAt(), and chargeRoundsFor(): the
+// rounds of a spew-charge trigger's primary barrel while it charges, which no film event records. That barrel
+// alone runs the barrel update for them (same 0x1803653C0 gate and stop / recover / idle cycle as the recorder's):
+// with one shot per fire and no recovery time it fires, recovers for q ticks, idles for q ticks and fires again,
+// q = ticks per 30 Hz tick, so every 1 + 2q = 5 ticks at 60. Spartan Laser of another player, Standoff bffc84a3
+// ticks 3009..4567: weapon +0x1B1 state 1 / 2,2 / 0,0 with +0x1B2 timer 2,1 / 2,1, 235 rounds, each one tick of
+// the unit's fire_1 action. Magazine, age and heat are not run for them (the laser's charging barrel uses none).
+// options.trace(tick, slot, hand, weapon): test hook, called for a local player's weapon after its update of
+// that tick (the state halo3.dll's weapon object holds after objects_update; test-recorder-fire-recording.mjs).
+export function createRecorderFireSimulation(replay,{weaponState=null,magazineState=null,localSlots=null,lockable=null,remoteCharge=false,trace=null}={}){
  const tps=replay?.rate?.value??60,spt=f32(1/tps),q=Math.trunc(tps/30);
  // Player trait infinite ammo (player +0x20A): 2/3 -> 0x18036AD48 true (no age), 3 bottomless ->
  // no magazine use and no heat (0x1803669B2, 0x180366C6E, 0x18036727D). Base traits only.
@@ -152,6 +289,13 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
  const go=replay?.gameOptions,local=localSlots?new Set(localSlots):new Set(go?.localMachineIdentifier?(go.players||[]).filter(p=>p.machineIdentifier===go.localMachineIdentifier).map(p=>p.index):[]);
  const holdTicks=go?.gameSimulation===SIMULATION_DIST_CLIENT?Math.min(255,ticks(HOLD_SECONDS,tps)):0;
  const defs=weaponFireDefinitions(weaponState,replay),heatDefs=weaponHeatDefinitions(weaponState,replay);
+ // Barrel prediction type (weapon-state.json heat.barrels[].predictionType). Instant barrels of the other players
+ // reach the film as weapon_fire events and None barrels as replicated projectile objects; Continuous barrels
+ // (plasma rifle, needler, spiker, assault rifle, SMG, sentinel beam, laser charge) have neither, so the client
+ // fires them itself from the replicated firing input. Guardian FDB647AF: slots 1 and 4 drained plasma rifle /
+ // plasma pistol batteries with no weapon_fire event of those barrels.
+ const continuous=(tag,bi)=>weaponState?.weapons?.[tag]?.heat?.barrels?.[bi]?.predictionType==='Continuous';
+ const spewChargePrimary=(def,bi)=>def.triggers.some(t=>t.behavior===6&&t.primaryBarrel===bi&&t.secondaryBarrel!==bi);
  // weapon-state.json objectGraph of a weapon tag: true when its exported object graph authors only fire_1/fire_2 or
  // one-frame animations, or has none (animationGraph null: 0x18023120C plays nothing, +0x17C keeps 0x18035EE44's 0);
  // measured only on the battle rifle and sniper rifle, see chamberGate. A missing export, inheritance and transition
@@ -182,7 +326,7 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
   if(!(remoteCharge||local.has(a.player))||!Number.isFinite(a.controls))continue;let m=commands.get(a.player);if(!m)commands.set(a.player,m=new Map());
   // Unit control (0x180350ED4): +0x210/+0x214 analog triggers, +0x218.. aim-assist block (lock).
   const g=a.targeting;
-  m.set(frame.key[0],{controls:a.controls,key:frame.key,update:frame.update,grenade:a.grenade,analog:Array.isArray(a.triggers)?[analogByte(a.triggers[0]),analogByte(a.triggers[1])]:null,
+  m.set(frame.key[0],{controls:a.controls,key:frame.key,update:frame.update,grenade:a.grenade,weapon1:a.weapon1,analog:Array.isArray(a.triggers)?[analogByte(a.triggers[0]),analogByte(a.triggers[1])]:null,
    lock:g?.present?{fraction:g.channelA,targetDatum:g.targetDatum,subtarget:g.subtargetPresent?g.subtarget:null}:null});
  }
  const hasAnalog=[...commands.values()].some(m=>[...m.values()].some(c=>c.analog));
@@ -198,6 +342,9 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
   result.ammoAt=(trackId,slot,clock)=>{
    const t=result.tracks.get(trackId);if(!t)return null;const tick=Math.floor(clock),i=tick-t.begin;const s=t.slots.get(slot);
    if(!s||i<0||i>=s.loaded.length||s.loaded[i]===-32768)return null;
+   // Between a pickup into this slot and its draw tick the hand still holds the previous object: the slot's
+   // simulated rounds already belong to the new one, so defer to the presented (adjusted) inventory row.
+   if(t.switches?.some(w=>w.kind==='pickup'&&w.slot===slot&&w.draw>tick&&tick>=w.tick))return null;
    // Battery percent as the decoder converts replicated age (0x1800EBDDA): trunc((1-age)*100+.5).
    const age=s.age[i],batteryPercent=Number.isFinite(age)?Math.trunc(f32(f32(f32(1-age)*100)+.5)):null;
    // reloading: magazine 0 busy as the CHUD reads it (see magazineBusy), null when unresolved.
@@ -213,6 +360,7 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
     source:t.remote?'remote command flag input (trigger +0x218)':'recorder-fire-simulation (trigger +0x218)'};
   };
   result.triggerEventsFor=trackId=>(result.tracks.get(trackId)||result.remoteTracks.get(trackId))?.events||[];
+  result.chargeRoundsFor=trackId=>result.remoteTracks.get(trackId)?.chargeRounds||[];
   // Keep each weapon slot's native inputs separate, including identical dual
   // weapons. Samples are taken after that tick's weapon update and fire calls.
   result.weaponInputsAt=(trackId,slot,clock,tagIndex)=>{
@@ -223,6 +371,8 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
     source:t.remote?'remote-command-trigger-state':'recorder-fire-simulation'};
   };
   result.shotsFor=trackId=>result.tracks.get(trackId)?.shots||[];
+  // Inventory rows on the engine's hand timeline for a recorder track (null: use the film's rows).
+  result.inventoryFor=trackId=>result.tracks.get(trackId)?.inventory??null;
   // True when this track's shots of `tagIndex` come from the simulation (replicated decrements
   // of that weapon are then the server echo, not the presented shot).
   result.resolves=(trackId,tagIndex)=>result.tracks.has(trackId)&&!result.unresolved.has(trackId+':'+tagIndex);
@@ -234,11 +384,13 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
   let end=track.end?track.end[0]:last+1;
   for(const v of track.vitality||[])if(v.health&&v.health.value<=0&&v.key[0]>=begin&&v.key[0]<end){end=v.key[0];break;}
   if(!(end>begin))return;
-  const n=end-begin,slots=new Map(),out={begin,end,slots,shots:[],lags:[],events:[],draws:[],remote},weapons=new Map();// slot -> weapon object state
+  const n=end-begin,slots=new Map(),out={begin,end,slots,shots:[],lags:[],events:[],draws:[],chargeRounds:[],remote},weapons=new Map();// slot -> weapon object state
   const throwBusy=remote?null:recorderThrowBusy(track,cmds,begin,end,tps,defs);out.throws=throwBusy?.throws??[];
   // Owner representation for the first-person graph (0x1803A6180: 0 Spartan, 1 Elite), as
   // native-weapon-magazine-state.js reads it.
   const representation=track.appearance?.[0]?.model===1?1:0;
+  const unit=remote?null:recorderUnitActions(track,cmds,begin,end,tps,weaponState,representation,throwBusy);out.melees=unit?.melees??[];out.switches=unit?.switches??[];
+  const reloadStarts=new Set((reloadEdges.get(track.slot)||[]).map(k=>k+1)),valid=s=>Number.isInteger(s)&&s>=0;out.reloadStarts=[];
   const transfers=remote?[]:(magazineState?.records||[]).filter(r=>r.trackId===track.id&&r.transferApplied&&r.transferTick!=null&&r.transferTick>=begin&&r.transferTick<end);
   let controls=0,analog=[0,0],lock=null,rowIndex=-1;
   const series=slot=>{let s=slots.get(slot);if(!s){s={loaded:new Int16Array(n).fill(-32768),reserve:new Int16Array(n).fill(-32768),held:new Uint8Array(n),
@@ -338,7 +490,9 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
     const dual=held(row,row.primary)&&held(row,row.secondary);
     const r=resolveReloadAnimation(weaponState,o.tagIndex,{representation,dual,label:'ready'});
     const busyTicks=r.animation?animationTicks(r.animation,1,tps):null;
-    if(busyTicks!==null)o.busy17E=busyTicks;
+    // The row is applied on the tick after its key (drop row 3039, the battle rifle's ready loaded on 3040 in film
+    // bffc84a3), so the word loads then; the weapon cannot fire on the row's own tick either.
+    if(busyTicks!==null){if(unit){o.busy17E=Math.max(o.busy17E,2);let list=unit.loads.get(tick+1);if(!list)unit.loads.set(tick+1,list=[]);list.push({slot:to,value:busyTicks});}else o.busy17E=busyTicks;}
     out.draws.push({tick,hand,slot:to,weaponTagIndex:o.tagIndex,droppedSlot:from,droppedTagIndex:prev.weapons[from].tagIndex,busyTicks,...(busyTicks===null?{reason:'ready animation: '+r.reason}:{})});
    }
   }
@@ -367,7 +521,7 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
       if(!o||o.tagIndex!==w.tagIndex){o={tagIndex:w.tagIndex,since:tick,def:defs.get(w.tagIndex)||null,heat:{heat:0,overheated:false},hold:0,busy17E:0,loaded:w.loaded,reserve:w.reserve,shadowLoaded:w.loaded,shadowReserve:w.reserve,
         age:Number.isFinite(w.age)?f32(w.age):0,shadowAge:Number.isFinite(w.age)?f32(w.age):0,analogCur:0,analogPrev:0,analogPeak:0,analogMode:0,analogCounter:0,lockTarget:null,triggers:null,barrels:null};
        o.reason=unsupported(o.def,{analog:hasAnalog,lockable});if(o.reason)note(track,w.tagIndex,o.reason);
-       if(o.def){o.triggers=o.def.triggers.map(newTrigger);o.barrels=o.def.barrels.map(newBarrel);}
+       if(o.def){o.triggers=o.def.triggers.map(newTrigger);o.barrels=o.def.barrels.map(()=>newBarrel(o.def.weaponType));}
        weapons.set(slot,o);}
       if(Number.isFinite(w.loaded))o.shadowLoaded=w.loaded;if(Number.isFinite(w.reserve))o.shadowReserve=w.reserve;
       // 0x18035D2F6..D30A: replicated age -> shadow +0x190 always, live +0x18C only without hold.
@@ -381,10 +535,52 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
    }
    const row=ri>=0?rows[ri]:null;
    // 2. Commands (E444C): the unit control is replaced only when a command for this tick exists.
-   const cmd=cmds.get(tick);if(cmd){controls=cmd.controls;if(cmd.analog)analog=cmd.analog;lock=cmd.lock;}
+   // A film command keyed K is the one game tick K+1 consumes (unit aim(T) = command(T-1) for every player).
+   // halo3.dll's magazine drops at (first trigger command key) + 1: 6eef7f40 owner 2424 -> 2425, bffc84a3 owner
+   // 3703 -> 3704. Reading the command of the same key fired 260 of 448 shots one tick early.
+   const cmd=cmds.get(tick-1);if(cmd){controls=cmd.controls;if(cmd.analog)analog=cmd.analog;lock=cmd.lock;}
+   // Unit update, before the weapons': the switch's barrel stops and the busy word loads (recorderUnitActions).
+   if(unit){
+    for(const x of unit.stops.get(tick)||[]){const o=weapons.get(x.slot);if(o?.barrels&&o.def&&!o.reason)for(let k=0;k<x.count;k++)o.def.barrels.forEach((b,bi)=>stop(o,bi,false));}
+    for(const x of unit.loads.get(tick)||[]){const o=weapons.get(x.slot);if(o)o.busy17E=Math.max(o.busy17E,x.value);}
+   }
+   // The hand the engine holds: the film row's, except through a switch the recorder simulates itself.
+   const primary=unit&&row?unit.handAt(tick):row?.primary;
+   // A reload press with no magazine record (cancelled before its transfer, so the film has no refill row):
+   // the reload still starts on the tick after the press and loads the busy word with its clip (nine such
+   // starts of the recorder in film 6eef7f40, e.g. 4839, 6951, 13060). What ends it early is the action that
+   // cancelled it; the word itself keeps counting, as 0x18036A610 only ever raises it.
+   // A recorded reload does the same on its first tick: the word takes the whole clip (103 after that tick's
+   // update for the battle rifle, free again 103 ticks later) and every barrel returns to idle, which also
+   // replaces the burst's own stop when both fall on one tick (24161: the recovery fraction stayed 0.4).
+   if(unit&&row){
+    const o=weapons.get(primary),mag=o?.def?.magazines?.[0];
+    if(o&&mag&&!o.reason&&o.def.weaponType!==1&&!valid(row.secondary)){
+     const record=recordOf(o,primary,0,tick),starts=record&&record.tick===tick&&record.state===1;
+     let animation=starts?resolveReloadAnimation(weaponState,o.tagIndex,{representation,dual:false,label:record.label??(o.loaded===0?'reload_empty':'reload_full')}).animation:null;
+     if(!starts&&reloadStarts.has(tick)){
+      const recorded=record&&tick>=record.tick&&tick<=record.finishTick;
+      if(!recorded&&o.loaded<mag.roundsLoadedMaximum&&(o.reserve>0||ageless)&&throwBusy?.busy[tick-begin]!==1&&(!unit.busyFor(primary,tick)||unit.readyAt(primary,tick)))
+       animation=resolveReloadAnimation(weaponState,o.tagIndex,{representation,dual:false,label:o.loaded===0?'reload_empty':'reload_full'}).animation;
+     }
+     const word=animation?animationTicks(animation,1,tps):0;
+     if(word>0){o.busy17E=Math.max(o.busy17E,word);o.def.barrels.forEach((b,bi)=>idle(o,bi));out.reloadStarts.push({tick,slot:primary,weaponTagIndex:o.tagIndex,busyTicks:word,recorded:!!starts});
+      // Without a record the recorder's own transfer still happens on its tick unless the reload is cancelled
+      // first (4839: started, rounds 15 -> 36 on 4906 = start + 67 with the prediction hold, put away on 4907;
+      // the film never credits it, so the hold's end returns the replicated 15; a press at 4952 was refused at 36).
+      if(!starts){const k=magazineTimers(animation,1,tps).transfer;o.pendingTransfer=k>0?{start:tick,tick:tick+k-1}:null;}}
+     const pending=o.pendingTransfer;
+     if(pending&&tick>pending.start){
+      if(throwBusy?.busy[tick-begin]===1||unit.busyFor(primary,tick)&&!unit.readyAt(primary,tick))o.pendingTransfer=null;
+      else if(tick===pending.tick){let inventory=o.reserve;for(const [s2,o2]of weapons)if(s2!==primary&&o2.tagIndex===o.tagIndex)inventory+=o2.reserve;
+       const old=(mag.flags&1)?0:o.loaded,next=Math.min(mag.roundsLoadedMaximum,old+Math.min(mag.roundsReloaded,inventory));
+       o.loaded=next;o.reserve=Math.max(0,o.reserve-(next-old));if(holdTicks)o.hold=holdTicks;o.transferAt=tick;o.pendingTransfer=null;}
+     }
+    }
+   }
    // 3. objects_update: each weapon object (held and holstered) runs 0x18035F828.
    for(const [slot,o]of weapons){
-    const hand=row&&slot===row.primary?0:row&&slot===row.secondary&&row.secondary>=0?1:-1;
+    const hand=row&&slot===primary?0:row&&slot===row.secondary&&row.secondary>=0?1:-1;
     // Unit update 0x1803628DC (before the weapon update): +0x174 = analog of hand h.
     if(hand>=0)o.analogCur=analog[hand]??0;
     const hd=heatDefs.get(o.tagIndex);if(hd&&!o.heatFailure)o.heatFailure=updateWeaponHeat(o.heat,hd,spt);
@@ -394,6 +590,8 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
     if(o.hold>0&&o.transferAt!==tick){o.hold--;if(o.hold===0){o.loaded=o.shadowLoaded;o.reserve=o.shadowReserve;o.age=o.shadowAge;}}
     if(!remote)chamberStep(o,slot,hand,tick);
     if(hand>=0&&o.def&&!o.reason)weaponUpdate(track,o,slot,hand,tick);
+    else if(!remote&&o.def&&!o.reason&&o.barrels)holsteredBarrels(o);
+    if(trace&&!remote)trace(tick,slot,hand,o);
     const s=series(slot),i=tick-begin;s.loaded[i]=o.loaded;s.reserve[i]=o.reserve;s.held[i]=o.hold>0?1:0;s.age[i]=o.age;s.reload[i]=magazineBusy(o,s,slot,hand,tick);
     // Weapon tags without trigger blocks have no trigger state (primaryCharged returns 0 for them).
     s.tag[i]=o.tagIndex;if(!remote&&hd&&!o.heatFailure&&!o.reason)s.heat[i]=o.heat.heat;
@@ -408,7 +606,7 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
     const transferPending=ms&&ms.value&&ms.weaponTagIndex===o.tagIndex&&ms.value.transferTimer>0;
     // 0x180364A34: +0x172 bit 5 (unit action on the weapon channel, 0x18038D450) is modelled for the
     // recorder's grenade throws only (recorderThrowBusy); +0x17E only for the draw after a drop (dropDraw).
-    const busy=busyTimer>0||o.heat.overheated||throwBusy?.busy[tick-begin]===1||o.busy17E>0,magBlock=busyTimer>0||transferPending;
+    const busy=busyTimer>0||o.heat.overheated||throwBusy?.busy[tick-begin]===1||unit?.busyFor(slot,tick)===true||o.busy17E>0,magBlock=busyTimer>0||transferPending;
     const def=o.def;
     const request=bi=>{if(bi>=0&&o.barrels[bi])o.barrels[bi].flags|=1;};// 0x18036679C
     const emit=(kind,ti,extra)=>out.events.push({clock:tick,kind,weaponSlot:slot,weaponTagIndex:o.tagIndex,trigger:ti,...extra});
@@ -507,8 +705,10 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
       else{ts.flags&=~0x18;release(o,t.primaryBarrel);release(o,t.secondaryBarrel);}
      }
     });
-    // Barrel loop (recorder only: remote shots are the recorded weapon_fire events).
-    if(!remote)def.barrels.forEach((b,bi)=>{
+    // Barrel loop (recorder; for the other players only a spew-charge trigger's primary barrel, whose charging
+    // rounds are in no film event: their other shots are the recorded weapon_fire events).
+    def.barrels.forEach((b,bi)=>{
+     if(remote&&!spewChargePrimary(def,bi)&&!continuous(o.tagIndex,bi))return;
      const s=o.barrels[bi];let firing=false;
      if(s.timer>0)s.timer--;
      if(s.state===0){s.flags&=~0x80;if(busy)s.flags&=~1;else if((s.flags&1)&&s.timer===0)s.state=1;}
@@ -528,11 +728,31 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
     });
    }
   }
-  if(remote){result.remoteTracks.set(track.id,out);return;}
+  if(remote){result.remoteTracks.set(track.id,out);result.shots.push(...out.shots);return;}
   // Lag: each fired shot -> next replicated loaded decrement of that slot (diagnostic).
   for(const shot of out.shots){if(shot.empty)continue;
    let prev=null;for(const row of rows){const w=row.weapons?.[shot.weaponSlot];if(!w||w.tagIndex!==shot.weaponTagIndex){prev=null;continue;}
     if(row.key[0]>shot.clock&&prev!=null&&w.loaded<prev){shot.replicatedDecrementLag=row.key[0]-shot.clock;break;}prev=w.loaded;}
+  }
+  // The inventory rows with the hand the engine holds: through a simulated switch the old weapon stays in
+  // hand until the draw tick (the film's row shows the new one about 8 ticks early), and a switch taken back
+  // before the draw never changes the hand. For everything that presents the recorder's weapon.
+  if(unit&&out.switches.some(s=>s.draw!=null)){
+   const adjusted=rows.map(r=>{const h=r.key[0]>=begin&&r.key[0]<end?unit.handAt(r.key[0]):r.primary;return h===r.primary?r:{...r,primary:h,filmPrimary:r.primary};});
+   for(const s of out.switches){if(s.kind!=='switch'||!(s.draw>s.tick)||s.draw>=end)continue;
+    let i=-1;for(let j=0;j<adjusted.length&&adjusted[j].key[0]<=s.draw;j++)i=j;
+    if(i>=0&&adjusted[i].key[0]<s.draw&&adjusted[i].primary!==s.to)adjusted.splice(i+1,0,{...adjusted[i],key:[s.draw,-1],primary:s.to,filmPrimary:rows[rowIndexAt(rows,s.draw)]?.primary,synthetic:'recorder switch draw tick'});}
+   // A pickup into the held slot: the row on F already lists the new object, but it is drawn on F + 1
+   // (film bffc84a3: row 1140 lists the Needler, native first-person slot weapon changes on 1141). Keep the
+   // previous object (and its ammo) in that slot until the draw tick, then the film's row.
+   for(const s of out.switches){if(s.kind!=='pickup'||!(s.draw>s.tick)||s.draw>=end)continue;
+    const i=adjusted.findIndex(r=>r.key[0]===s.tick&&r.primary===s.slot);if(i<1)continue;
+    const row=adjusted[i],prev=adjusted[i-1],held=prev.weapons?.[s.slot];if(!held||held.tagIndex===row.weapons?.[s.slot]?.tagIndex)continue;
+    if(i+1<adjusted.length&&adjusted[i+1].key[0]<=s.draw)continue;// a later row already decides the draw tick
+    const slotState=prev.nativeSlotState?.[s.slot];
+    adjusted[i]={...row,weapons:{...row.weapons,[s.slot]:held},...(slotState&&row.nativeSlotState?{nativeSlotState:{...row.nativeSlotState,[s.slot]:slotState}}:{}),filmWeaponTagIndex:row.weapons?.[s.slot]?.tagIndex,synthetic:'recorder pickup before draw tick'};
+    adjusted.splice(i+1,0,{...row,key:[s.draw,-1],synthetic:'recorder pickup draw tick'});}
+   out.inventory=adjusted;
   }
   result.tracks.set(track.id,out);result.shots.push(...out.shots);
   function depleted(o){// 0x18036B19C: age (0x18036B14C, 0 under infinite ammo) >= 1
@@ -609,6 +829,7 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
   }
   function fire(track,o,slot,bi,tick){// 0x180366858
    const b=o.def.barrels[bi],s=o.barrels[bi];
+   if(remote&&spewChargePrimary(o.def,bi)){s.multi=0;s.shots++;s.since=0;s.flags|=0x80;out.chargeRounds.push({clock:tick,weaponSlot:slot,weaponTagIndex:o.tagIndex,barrel:bi});return;}
    let n=s.multi>=1?Math.floor(s.multi):0,r=b.roundsPerShot*(n+1),fired=true;const shotsBefore=s.shots;
    // "cannot fire at maximum age" unless the barrel "can fire at maximum age" (0x180366BAD / 0x180366CF6).
    const ageBlocked=(o.def.flags&DEF_CANNOT_FIRE_AT_MAX_AGE)&&!(b.flags&BARREL_CAN_FIRE_AT_MAX_AGE)&&depleted(o);
@@ -619,7 +840,7 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
     else if(o.loaded<b.minimumRoundsLoaded)fired=false;
     else if(r>0){if(!bottomless)o.loaded=Math.max(0,o.loaded-r);if(holdTicks)o.hold=holdTicks;}// bottomless skips the use, keeps the hold (0x180366C6E..C8B)
    }else if(ageBlocked)fired=false;
-   if(fired){s.multi=f32(s.multi-n);s.shots+=n+1;const hd=heatDefs.get(o.tagIndex);if(hd&&!o.heatFailure&&!bottomless)o.heatFailure=fireWeaponHeat(o.heat,hd,bi);
+   if(fired){s.multi=f32(s.multi-n);s.shots+=n+1;s.marker=(s.marker+1)&255;const hd=heatDefs.get(o.tagIndex);if(hd&&!o.heatFailure&&!bottomless)o.heatFailure=fireWeaponHeat(o.heat,hd,bi);
     // 0x1803672C7..7348: multiplayer age per round (+0xE8), scaled by shots per fire on the first
     // shot of a burst for "use 1 firing effect per burst", then 0x180364C44 (no hold below 1).
     if(!(o.def.flags&DEF_AGES_WITH_EACH_KILL)&&b.agePerRound>0){
@@ -628,9 +849,9 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
     }}
    else s.flags|=0x40;
    s.since=0;s.flags|=0x80;
-   const shot={clock:tick,order:1e9,update:cmds.get(tick)?.update??null,sourceBit:null,datum:track.datum,lifetime:track.lifetime,trackId:track.id,slot:track.slot,
-    weaponSlot:slot,weaponTagIndex:o.tagIndex,barrel:bi,rounds:fired?n+1:0,empty:!fired,loadedAfter:o.loaded,origin:null,direction:null,spatialStatus:'unresolved',approximate:false,
-    source:'recorder-fire-simulation',recorderFire:true};
+   const shot={clock:tick,order:1e9,update:cmds.get(tick-1)?.update??null,sourceBit:null,datum:track.datum,lifetime:track.lifetime,trackId:track.id,slot:track.slot,
+    weaponSlot:slot,weaponTagIndex:o.tagIndex,barrel:bi,markerCounter:s.marker,rounds:fired?n+1:0,empty:!fired,loadedAfter:o.loaded,origin:null,direction:null,spatialStatus:'unresolved',approximate:false,
+    source:remote?'remote-continuous-prediction':'recorder-fire-simulation',recorderFire:true,remote};
    out.shots.push(shot);
   }
   function stop(o,bi,soft){// 0x180367F00 / 0x180367E20
@@ -646,6 +867,18 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
    const b=o.def.barrels[bi],s=o.barrels[bi];
    const a=Math.floor(f32(f32(f32(1-b.softRecoveryFraction)*b.fireRecoveryTime)*30)),c=Math.floor(f32(b.fireRecoveryTime*30));
    s.state=4;s.timer=(c-a)*Math.trunc(f32(tps/30));if(s.timer===0)idle(o,bi);
+  }
+  // A weapon out of the hands still runs its update: the barrel timers and recovery states move on (a rocket
+  // launcher put away at 1174 and unequipped at 1183 was drawn at 1198 with 32 of its 48 recovery ticks left).
+  function holsteredBarrels(o){
+   o.def.barrels.forEach((b,bi)=>{const s=o.barrels[bi];
+    if(s.timer>0)s.timer--;
+    if(s.state===0)s.flags&=~0x81;
+    else if(s.state===1)stop(o,bi,false);
+    else if(s.state===2||s.state===3){if(s.timer===0)recover(o,bi);}
+    else if(s.state===4){if(s.timer===0)idle(o,bi);}
+    if(s.rate>0){s.rate=f32(s.rate-f32(spt*b.decel));if(s.rate<0)s.rate=0;}
+   });
   }
   function idle(o,bi){// 0x180367D28
    const b=o.def.barrels[bi],s=o.barrels[bi];s.shots=0;s.state=0;s.timer=q;if(!(b.flags&0x800))s.flags&=~1;

@@ -4,6 +4,7 @@ import {effectEventSchedule} from './native-impact-effects.js';
 import {sourceRadiance} from './scene-radiance.js';
 import {updateEffectGeometry} from './dynamic-effect-geometry.js';
 import {markEffectResourcesChanged} from './particle-resource-identity.js';
+import {registerEffectOwner,EFFECT_KIND,EFFECT_FADE,EFFECT_CONTRACT,EFFECT_VERTEX_FLOATS} from './native-effect-meshes.js';
 
 // Decals of recorded impact effects and scenario-placed decals (impact-dispatch.json decalSystems
 // and scenarioDecals, extractor MapEffects.ExportDecalSystems/ExportScenarioDecals). Native rules:
@@ -33,11 +34,14 @@ import {markEffectResourcesChanged} from './particle-resource-identity.js';
 //    with a ray along F; its surface walk is untraced);
 //  * fade: the age fade is native (decalFade); the per-system factor 0x1405EC6B0 that multiplies
 //    it is untraced and stood in for by a linear fade over the system distance fade range;
-//  * surface clipping: c_decal_system geometry is untraced; the decal box (width radius x aspect
-//    along left, height radius along up, depth = the larger) is clipped against map collision
-//    triangles within the cull angle, measured against the hit triangle's side because the
-//    collision winding is not trusted. Texture u runs along left and the texture top towards
-//    -up; Cyberdyne's signs (q*X = world up) then read upright and unmirrored;
+//  * surfaces: the native walk (0x1405E7D10 / 0x1405E8180 / 0x1405E8E80 / 0x1405EC8A0, ported in
+//    unfoldDecalTriangles) runs over the collision BSP's convex surfaces and their edges; here it
+//    runs over the map collision triangles, coplanar triangles standing for one surface, so the
+//    order surfaces are reached in can differ. Not applied: the neighbour surface flag mask 0x3B,
+//    system flag 0x20 (neighbour of the same collision material), seams between BSPs, and the
+//    128-surface cap counts these stand-in surfaces. The facing side comes from the hit triangle
+//    because the collision winding is not trusted. Texture u runs along left and the texture top
+//    towards -up; Cyberdyne's signs (q*X = world up) then read upright and unmirrored;
 //  * pre-lighting multiply / double multiply decals multiply the lit result (native multiplies the
 //    albedo buffer, leaving specular and the buffer encoding out of this);
 //  * pre-lighting alpha blend / premultiplied decals replace albedo before the lighting pass, so
@@ -52,14 +56,14 @@ import {markEffectResourcesChanged} from './particle-resource-identity.js';
 // change-colour, emblem and vector albedo, unlisted blend modes, object (type 6) impacts and the
 // untraced gravity location.
 const f=Math.fround,BLEND=['opaque','additive','multiply','alpha_blend','double_multiply','maximum','multiply_add','add_src_times_dstalpha','add_src_times_srcalpha','inv_alpha_blend','pre_multiplied_alpha'];
-const APPROXIMATIONS=Object.freeze(['decal-lcg-seed-from-record-key','scenario-decal-seed-from-placement','scenario-cluster-activation-not-modelled','scenario-decals-not-aged','scenario-decal-surface-by-ray','scenario-atlas-small-mips','system-fade-factor-untraced','distance-fade-linear-untraced','surface-clipping-untraced','pre-lighting-multiply-after-lighting','pre-lighting-albedo-lit-by-surface-probe','overlap-limits-not-applied','bump-and-specular-ignored']);
+const APPROXIMATIONS=Object.freeze(['decal-lcg-seed-from-record-key','scenario-decal-seed-from-placement','scenario-cluster-activation-not-modelled','scenario-decals-not-aged','scenario-decal-surface-by-ray','scenario-atlas-small-mips','system-fade-factor-untraced','distance-fade-linear-untraced','decal-surfaces-from-collision-triangles','decal-surface-flags-and-material-not-applied','pre-lighting-multiply-after-lighting','pre-lighting-albedo-lit-by-surface-probe','overlap-limits-not-applied','bump-and-specular-ignored']);
 function seedOf(key){let x=2166136261;for(const c of key){x^=c.charCodeAt(0);x=Math.imul(x,16777619);}return x>>>0;}
-export function decalLcg(seed){let s=seed>>>0;const step=()=>(s=(Math.imul(s,0x19660D)+0x3C6EF35F)>>>0);
+function decalLcg(seed){let s=seed>>>0;const step=()=>(s=(Math.imul(s,0x19660D)+0x3C6EF35F)>>>0);
  return {real:()=>f(f(step()>>>16)*f(1.5259021893143654e-5)),index:count=>Math.floor(((step()>>>16)*count)/65536),bit:()=>(step()&0x80000000)!==0};}
 const lerp=(r,[a,b])=>f(f(f(b-a)*r)+a);
 // Native draw order of one decal system creation (see header): system rotation and mirrors,
 // then every definition in order, including definitions the viewer cannot draw.
-export function decalSystemCreation(system,seed){
+function decalSystemCreation(system,seed){
  const rng=decalLcg(seed),flags=system.flags;
  const rotation=(flags&1)?f(rng.real()*f(6.2831854820251465)):0;
  const mirrorU=(flags&2)?rng.bit():false,mirrorV=(flags&4)?rng.bit():false;
@@ -79,10 +83,10 @@ export function decalSystemCreation(system,seed){
 export function decalFade(age,lifespan,decay){if(age<0||age>lifespan)return 0;return decay>0?Math.min(1,Math.max(0,(lifespan-age)/decay)):1;}
 const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
 // Rows q*X, q*Y, q*Z of a quaternion [i, j, k, w] (tag_test 0x14041DE60).
-export function quaternionRows([x,y,z,w]){const n=x*x+y*y+z*z+w*w,s=n>0?2/n:0;
+function quaternionRows([x,y,z,w]){const n=x*x+y*y+z*z+w*w,s=n>0?2/n:0;
  return [[1-s*(y*y+z*z),s*(x*y+w*z),s*(x*z-w*y)],[s*(x*y-w*z),1-s*(x*x+z*z),s*(y*z+w*x)],[s*(x*z+w*y),s*(y*z-w*x),1-s*(x*x+y*y)]];}
 // Scenario placement -> [F, left, up] as decal system create builds it from F = -(q*Z), up hint -(q*X).
-export function scenarioDecalFrame(rotation){
+function scenarioDecalFrame(rotation){
  const [X,,Z]=quaternionRows(rotation),n=Z.map(v=>-v),hint=X.map(v=>-v),l=cross(hint,n),length=Math.hypot(...l);
  if(!(length>0))return null;const left=l.map(v=>v/length);return [n,left,cross(n,left)];
 }
@@ -93,30 +97,97 @@ export function scenarioDecalFrame(rotation){
 const SCENARIO_SURFACE_REACH=1,SCENARIO_NEAR_DEPTH=.06;
 const scratch=new T.Triangle(),scratchPoint=new T.Vector3(),scratchClosest=new T.Vector3();
 function pointTriangleDistance(p,a,b,c){scratch.a.fromArray(a);scratch.b.fromArray(b);scratch.c.fromArray(c);scratchPoint.fromArray(p);return scratch.closestPointToPoint(scratchPoint,scratchClosest).distanceTo(scratchPoint);}
-// Clip map triangles against the decal box. axes = [u, v, n] (unit), half = [hu, hv, hn]; near,
-// when given, replaces hn on the -n side (the projector side). The hit triangle (closest to hit)
-// sets which winding faces the decal normal.
-export function clipDecalTriangles(triangles,center,axes,half,cosCull,hit=center,near=half[2]){
- const [u,v,n]=axes,positions=[],uvs=[];
- let side=0,nearest=Infinity;
- for(const [a,b,c] of triangles){const tn=cross(sub(b,a),sub(c,a)),l=Math.hypot(...tn);if(!(l>0))continue;const d=pointTriangleDistance(hit,a,b,c);if(d<nearest){nearest=d;side=Math.sign(dot(tn,n));}}
- const local=p=>{const d=sub(p,center);return [dot(d,u),dot(d,v),dot(d,n)];};
+// One surface's projection from its parent's (halo3_tag_test.exe 0x1405E8E80). P = {F, L, U, O}: the projection axis, the
+// texture axes and the origin; S = {N, Q, E}: the surface normal (facing the projector), a pivot on the surface and a unit axis
+// through it. d = -(F . N): below cos(cull angle) the surface gets no decal (null). Below cos(clamp angle) the projection is
+// clamped to that angle: F' = -cos(clamp) N + (F . E) E + sign(F . (N x E)) sqrt(1 - |...|^2) (N x E), and the whole frame,
+// origin included, turns about the axis E through Q by the rotation that takes F to F' (0x14041FF20 builds it from the sine
+// and cosine, 0x14041F5E0 applies it). Otherwise the parent's projection is kept as it is.
+export function clampDecalProjection(P,S,cosCull,cosClamp){
+ const d=-dot(P.F,S.N);
+ if(cosCull>d)return null;
+ if(!(cosClamp>d))return {F:P.F,L:P.L,U:P.U,O:P.O,clamped:false};
+ const fe=dot(P.F,S.E),A=[0,1,2].map(i=>-cosClamp*S.N[i]+fe*S.E[i]),W=cross(S.N,S.E),sigma=dot(P.F,W)>=0?1:-1;
+ const r=Math.sqrt(1-Math.min(1,Math.max(0,dot(A,A)))),F2=[0,1,2].map(i=>A[i]+sigma*r*W[i]);
+ const C=cross(S.E,P.F),D=cross(S.E,F2),cc=dot(C,C);
+ if(!(cc>0))return {F:P.F,L:P.L,U:P.U,O:P.O,clamped:false};
+ const cos=dot(D,C)/cc,sinMagnitude=Math.sqrt(1-Math.min(1,Math.max(0,cos*cos)));
+ const turn=(x,sin)=>{const kx=cross(S.E,x),kd=dot(S.E,x)*(1-cos);return [x[0]*cos+kx[0]*sin+S.E[0]*kd,x[1]*cos+kx[1]*sin+S.E[1]*kd,x[2]*cos+kx[2]*sin+S.E[2]*kd];};
+ // Native passes sine = -sign x magnitude; the sign that takes F to F' is the one kept (the matrix convention of 0x14041FF20
+ // is not read out separately, the result it must produce is).
+ let sin=-sigma*sinMagnitude;const miss=s=>{const t=turn(P.F,s);return Math.hypot(t[0]-F2[0],t[1]-F2[1],t[2]-F2[2]);};
+ if(miss(-sin)<miss(sin))sin=-sin;
+ const O=turn(sub(P.O,S.Q),sin);
+ return {F:turn(P.F,sin),L:turn(P.L,sin),U:turn(P.U,sin),O:[O[0]+S.Q[0],O[1]+S.Q[1],O[2]+S.Q[2]],clamped:true};
+}
+// Whether a surface edge reaches into the decal square (0x1405E8180, 0x1405E89A2..0x1405E8ACB): a, b = the edge's ends in the
+// parent's texture space centred on 0 (the square is |u|, |v| < 0.5). The point of the edge taken is where u = -v when the
+// edge's du dv >= 0, else where u = v, held to the edge; the edge counts when max(|u|, |v|) there is below 0.5.
+export function decalEdgeReach(a,b){
+ const du=b[0]-a[0],dv=b[1]-a[1];let t=0;
+ if(dv*dv+du*du>0)t=dv*du>=0?-(a[1]+a[0])/(dv+du):-(a[1]-a[0])/(dv-du);
+ t=1>Math.max(t,0)?(t>0?t:0):1;
+ return Math.max(Math.abs((1-t)*a[0]+b[0]*t),Math.abs((1-t)*a[1]+b[1]*t));
+}
+// Decal geometry over the map's collision triangles, as c_decal_system builds it over collision surfaces (0x1405E7D10 ->
+// 0x1405E8180): the surface the decal hit takes the creation frame (clamped about F x N through the hit point), then the walk
+// crosses every surface edge that reaches into the decal square to the surface on its other side, which takes its parent's
+// projection clamped about that edge (pivot = the edge's first vertex), or nothing past the cull angle. Each surface is
+// textured by its own projection: u = (p - O) . L / (2 hu) + 0.5, v = (p - O) . U / (2 hv) + 0.5, and clipped to the square.
+// axes = [u, v, F] (unit), half = [hu, hv]. The hit triangle (closest to hit) sets which winding faces the projector, because
+// the collision winding is not trusted. A surface here is a set of coplanar triangles (native: one convex collision surface),
+// reached once; coplanarOnly = system flag 0x10 (a neighbour must have the parent's normal within 0.0001 per component).
+const DECAL_SURFACE_LIMIT=128,DECAL_EDGE_QUANTUM=1e4,DECAL_PLANE_QUANTUM=1e3;
+export function unfoldDecalTriangles(triangles,center,axes,half,cosCull,cosClamp,hit=center,{coplanarOnly=false}={}){
+ const [u,v,F]=axes,positions=[],uvs=[],tris=[];
+ let hitIndex=-1,nearest=Infinity;
+ for(const [a,b,c] of triangles){const tn=cross(sub(b,a),sub(c,a)),l=Math.hypot(...tn);if(!(l>0))continue;
+  const d=pointTriangleDistance(hit,a,b,c);tris.push({p:[a,b,c],n:[tn[0]/l,tn[1]/l,tn[2]/l]});if(d<nearest){nearest=d;hitIndex=tris.length-1;}}
+ const result={positions,uvs,hitDistance:nearest,surfaces:0,clamped:0};
+ if(hitIndex<0)return result;
+ const side=Math.sign(dot(tris[hitIndex].n,F))||1,q=x=>Math.round(x*DECAL_EDGE_QUANTUM),vertexKey=p=>q(p[0])+','+q(p[1])+','+q(p[2]);
+ const edges=new Map(),planes=new Map();
+ tris.forEach((t,i)=>{
+  t.N=[-side*t.n[0],-side*t.n[1],-side*t.n[2]];t.keys=t.p.map(vertexKey);
+  const planeKey=t.N.map(x=>Math.round(x*DECAL_PLANE_QUANTUM)).join(',')+'|'+Math.round(dot(t.N,t.p[0])*DECAL_PLANE_QUANTUM);
+  let plane=planes.get(planeKey);if(!plane)planes.set(planeKey,plane={triangles:[],projection:null});plane.triangles.push(i);t.plane=plane;
+  for(let e=0;e<3;e++){const a=t.keys[e],b=t.keys[(e+1)%3],id=a<b?a+'|'+b:b+'|'+a;let list=edges.get(id);if(!list)edges.set(id,list=[]);list.push(i);}});
+ const first=tris[hitIndex];let axis=cross(F,first.N),length=Math.hypot(...axis);
+ if(!(length>1e-6)){axis=cross(v,first.N);length=Math.hypot(...axis);}
+ if(!(length>0))return result;
+ first.plane.projection=clampDecalProjection({F,L:u,U:v,O:center},{N:first.N,Q:hit,E:[axis[0]/length,axis[1]/length,axis[2]/length]},cosCull,cosClamp);
+ if(!first.plane.projection)return result;
+ const queue=[first.plane];
+ for(let at=0;at<queue.length;at++){
+  const plane=queue[at],P=plane.projection;if(P.clamped)result.clamped++;
+  const local=p=>{const d=sub(p,P.O);return [dot(d,P.L)/(2*half[0]),dot(d,P.U)/(2*half[1])];};
+  for(const index of plane.triangles){const t=tris[index];
+   for(let e=0;e<3;e++){
+    const A=t.p[e],B=t.p[(e+1)%3];if(!(.5>decalEdgeReach(local(A),local(B))))continue;
+    const a=t.keys[e],b=t.keys[(e+1)%3];
+    for(const other of edges.get(a<b?a+'|'+b:b+'|'+a)){
+     const o=tris[other];if(o.plane===plane||o.plane.projection||queue.length>=DECAL_SURFACE_LIMIT)continue;
+     if(coplanarOnly&&[0,1,2].some(k=>!(1e-4>Math.abs(o.N[k]-t.N[k]))))continue;
+     const E=sub(B,A),el=Math.hypot(...E);if(!(el>0))continue;
+     const next=clampDecalProjection(P,{N:o.N,Q:A,E:[E[0]/el,E[1]/el,E[2]/el]},cosCull,cosClamp);if(!next)continue;
+     o.plane.projection=next;queue.push(o.plane);}}}
+ }
+ result.surfaces=queue.length;
  const clip=(poly,axis,sign,limit)=>{const out=[];for(let i=0;i<poly.length;i++){const a=poly[i],b=poly[(i+1)%poly.length],da=sign*a[axis]-limit,db=sign*b[axis]-limit;
   if(da<=0)out.push(a);if((da<=0)!==(db<=0)){const t=da/(da-db);out.push([a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t]);}}return out;};
- for(const [a,b,c] of triangles){
-  const tn=cross(sub(b,a),sub(c,a)),l=Math.hypot(...tn);if(!(l>0))continue;
-  const facing=dot(tn,n)/l;if((side?side*facing:Math.abs(facing))<cosCull)continue;
-  let poly=[local(a),local(b),local(c)];
-  for(let axis=0;axis<3&&poly.length>=3;axis++){poly=clip(poly,axis,1,half[axis]);if(poly.length>=3)poly=clip(poly,axis,-1,axis===2?near:half[axis]);}
-  if(poly.length<3)continue;
-  for(let i=1;i+1<poly.length;i++)for(const p of [poly[0],poly[i],poly[i+1]]){
-   positions.push(center[0]+u[0]*p[0]+v[0]*p[1]+n[0]*p[2],center[1]+u[1]*p[0]+v[1]*p[1]+n[1]*p[2],center[2]+u[2]*p[0]+v[2]*p[1]+n[2]*p[2]);
-   uvs.push(p[0]/half[0]*.5+.5,p[1]/half[1]*.5+.5);}
- }
- return {positions,uvs,hitDistance:nearest};
+ for(const plane of queue){const P=plane.projection;
+  for(const index of plane.triangles){
+   let poly=tris[index].p.map(p=>{const d=sub(p,P.O);return [dot(d,P.L),dot(d,P.U),dot(d,P.F)];});
+   for(let axis=0;axis<2&&poly.length>=3;axis++){poly=clip(poly,axis,1,half[axis]);if(poly.length>=3)poly=clip(poly,axis,-1,half[axis]);}
+   if(poly.length<3)continue;
+   for(let i=1;i+1<poly.length;i++)for(const p of [poly[0],poly[i],poly[i+1]]){
+    positions.push(P.O[0]+P.L[0]*p[0]+P.U[0]*p[1]+P.F[0]*p[2],P.O[1]+P.L[1]*p[0]+P.U[1]*p[1]+P.F[1]*p[2],P.O[2]+P.L[2]*p[0]+P.U[2]*p[1]+P.F[2]*p[2]);
+    uvs.push(p[0]/half[0]*.5+.5,p[1]/half[1]*.5+.5);}
+  }}
+ return result;
 }
 // decal_fx blend mode -> blend factors, fade_out rule and exposure contract; null = unsupported.
-export function decalBlendProfile(mode,pass){
+function decalBlendProfile(mode,pass){
  const name=BLEND[mode];
  // Native multiplies the albedo buffer before lighting: applied to the lit result (approximate).
  if(name==='multiply'&&pass!==2)return {name,contract:'multiplicative',src:T.DstColorFactor,dst:T.ZeroFactor,fade:'toward-one'};
@@ -156,6 +227,9 @@ function decalMaterial(system,definition,profile,textures){
     (profile.lit?'diffuseColor.rgb*=vDecalLight;\n':'')+FADE_GLSL[profile.fade]);};
  material.customProgramCacheKey=()=>'native-decal-v2:'+albedo+':'+profile.fade+':'+(tinting?1:0)+':'+(profile.lit?1:0);
  material.userData.nativeDecal={system:system.tagIndex,definition:definition.name,blend:profile.name};
+ // The host's reading (native-effect-meshes.js): decal_fx albedo / tint / lit / fade_out, the profile's contract and factors,
+ // alpha kept (ZERO / ONE), polygon offset -1 / -4, drawn before the transparents (renderOrder -1).
+ material.userData.nativeEffect={kind:EFFECT_KIND.decal,albedo,base:textures.base,palette:textures.palette??null,alpha:textures.alpha??null,blackPoint:false,tinting:!!tinting,lit:!!profile.lit,fadeMode:EFFECT_FADE[profile.fade]??0,contract:EFFECT_CONTRACT[profile.contract]??0,premultiplied:false,side:2,twoPass:false,polygonOffset:true,src:profile.src,dst:profile.dst,srcAlpha:T.ZeroFactor,dstAlpha:T.OneFactor,tint:uniforms.decalTint.value.toArray(),intensity:uniforms.decalIntensity.value,modulation:uniforms.decalModulation.value,distanceFade:[...system.distanceFadeRange].slice(0,2),renderOrder:-1};
  return sourceRadiance(material,profile.contract);
 }
 const ATTRIBUTES=[['position',3],['uv',2],['decalFade',1],['decalCenter',3],['decalLight',3]];
@@ -202,7 +276,7 @@ function decalAtlasMaterial(key,profile,texture){
 }
 // Atlas pages for the scenario's decal definitions -> {pages:[{key,texture,profile}], tiles: Map
 // definition batch key -> {batch, tile:[u0,v0,du,dv], fadeRange}}.
-export function buildDecalAtlases(renderer,dispatch,loaded,unsupported){
+function buildDecalAtlases(renderer,dispatch,loaded,unsupported){
  const used=new Set((dispatch.scenarioDecals?.placements??[]).map(p=>p.system)),groups=new Map(),pages=[],tiles=new Map();
  if(!renderer?.copyTextureToTexture||!used.size)return {pages,tiles};
  for(const system of dispatch.decalSystems){if(!used.has(system.tagIndex))continue;
@@ -250,7 +324,22 @@ export function buildDecalAtlases(renderer,dispatch,loaded,unsupported){
 // surfaceLight(position, normal) -> [r, g, b] diffuse light at that surface point, 'miss' when
 // the static query finds no lit surface there, or null while the map lighting query is loading.
 export class NativeDecals{
- constructor(scene,trianglesNear,surfaceLight=null,renderer=null){this.group=new T.Group();this.group.name='NativeDecals';scene.add(this.group);this.trianglesNear=trianglesNear;this.surfaceLight=surfaceLight;this.renderer=renderer;this.decals=new Map();this.batches=new Map();this.atlasBatches=new Map();this.atlasTiles=new Map();this.textures=[];this.state={status:'unavailable',visible:0};this.unsupported=new Map();this.partsByDefinition=new Map();}
+ constructor(scene,trianglesNear,surfaceLight=null,renderer=null){this.group=new T.Group();this.group.name='NativeDecals';scene.add(this.group);this.trianglesNear=trianglesNear;this.surfaceLight=surfaceLight;this.renderer=renderer;this.decals=new Map();this.batches=new Map();this.atlasBatches=new Map();this.atlasTiles=new Map();this.textures=[];this.state={status:'unavailable',visible:0};this.unsupported=new Map();this.partsByDefinition=new Map();registerEffectOwner(this);}
+ // Native view (native-effect-meshes.js): the visible decal meshes. Atlas pages (in-memory textures the host cannot load) are
+ // regrouped per definition and drawn with the definition's own material: clamp-to-edge sampling of the tile's own texture at
+ // uv in [0, 1] is the atlas shader's clamped tile read.
+ nativeEffectMeshes(out){
+  if(!this.group.visible||!this.ready)return;
+  for(const b of this.batches.values()){if(b.mesh.visible)out.push({geometry:b.mesh.geometry,material:b.mesh.material,root:b.mesh});if(b.fixed.visible)out.push({geometry:b.fixed.geometry,material:b.fixed.material,root:b.fixed});}
+  const s=this.scenario;if(!s||!this.atlasBatches.size)return;
+  if(this.hostAtlas?.revision!==s.revision){const groups=new Map();
+   for(const [key] of this.atlasBatches)for(const [d] of s.byBatch.get(key)??[]){let g=groups.get(d.batch);if(!g)groups.set(d.batch,g={atlas:key,decals:[]});g.decals.push(d);}
+   const entries=[];for(const [batch,g] of groups){const material=this.batches.get(batch)?.mesh.material;if(!material)continue;let n=0;for(const d of g.decals)n+=d.positions.length/3;
+    const v=new Float32Array(n*EFFECT_VERTEX_FLOATS);let i=0;for(const d of g.decals){const m=d.positions.length/3;for(let k=0;k<m;k++,i++){const o=i*EFFECT_VERTEX_FLOATS;v[o]=d.positions[k*3];v[o+1]=d.positions[k*3+1];v[o+2]=d.positions[k*3+2];v[o+3]=v[o+4]=v[o+5]=v[o+6]=1;v[o+7]=d.uvs[k*2];v[o+8]=d.uvs[k*2+1];v[o+11]=1;v[o+12]=d.center[0];v[o+13]=d.center[1];v[o+14]=d.center[2];v[o+15]=d.light[0];v[o+16]=d.light[1];v[o+17]=d.light[2];}}
+    entries.push({key:'decal-atlas:'+batch,atlas:g.atlas,material,vertices:v,vertexCount:n,revision:s.revision});}
+   this.hostAtlas={revision:s.revision,entries};}
+  for(const e of this.hostAtlas.entries){const fixed=this.atlasBatches.get(e.atlas)?.fixed;if(fixed?.visible)out.push({key:e.key,material:e.material,vertices:e.vertices,vertexCount:e.vertexCount,revision:e.revision,root:fixed});}
+ }
  // Shared per (system, decal definition): a new material is a new world shader readiness key,
  // so every one is created and held for effect preparation as soon as the textures load.
  async loadResources(dispatch,baseUrl){
@@ -417,7 +506,8 @@ export class NativeDecals{
    const lit=decalBlendProfile(d.options[1],d.options[2]).lit;if(lit&&!light){this.skip(lightSkip);return;}
    const dd=draw.definitions[index],half=[dd.widthRadius,dd.radius,Math.max(dd.widthRadius,dd.radius)];
    const triangles=this.trianglesNear(center,Math.hypot(...half));
-   const {positions,uvs}=clipDecalTriangles(triangles,center,[u,v,nrm],half,Math.cos(d.cullAngle*Math.PI/180),surface,near??half[2]);
+   // The definition's cull and clamp angles are degrees; native turns each into a cosine (0x1405E8051..0x1405E809D).
+   const {positions,uvs}=unfoldDecalTriangles(triangles,center,[u,v,nrm],half,Math.cos(d.cullAngle*Math.PI/180),Math.cos((d.clampAngle??180)*Math.PI/180),surface,{coplanarOnly:!!(system.flags&0x10)});
    if(!positions.length){this.skip('decal-no-surface');return;}
    const sp=dd.sprite,tu=d.uTiles??1,tv=d.vTiles??1;
    for(let i=0;i<uvs.length;i+=2){let x=uvs[i],y=uvs[i+1];if(draw.mirrorU)x=1-x;if(draw.mirrorV)y=1-y;uvs[i]=(sp.left+x*sp.width)*tu;uvs[i+1]=(sp.top+y*sp.height)*tv;}
@@ -429,7 +519,7 @@ export class NativeDecals{
   for(const b of this.batches.values()){b.mesh.removeFromParent();b.mesh.geometry.dispose();b.fixed.removeFromParent();b.fixed.geometry.dispose();b.mesh.material.dispose();}this.batches.clear();this.fixedRevision=undefined;
   for(const b of this.atlasBatches.values()){b.fixed.removeFromParent();b.fixed.geometry.dispose();b.fixed.material.dispose();}this.atlasBatches.clear();this.atlasTiles=new Map();this.atlasError=null;
   if(this.warmup){for(const m of this.warmup.children)m.geometry.dispose();this.warmup.removeFromParent();this.warmup=null;markEffectResourcesChanged();}
-  for(const t of this.textures)t.dispose();this.textures=[];this.decals.clear();this.unsupported.clear();this.partsByDefinition.clear();this.litCount=0;this.scenario=null;this.dispatch=null;this.ready=false;
+  for(const t of this.textures)t.dispose();this.textures=[];this.decals.clear();this.unsupported.clear();this.partsByDefinition.clear();this.litCount=0;this.scenario=null;this.dispatch=null;this.ready=false;this.hostAtlas=null;
  }
  dispose(){this.clear();this.group.removeFromParent();this.state={status:'disposed',visible:0};}
 }

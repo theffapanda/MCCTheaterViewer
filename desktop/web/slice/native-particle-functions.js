@@ -38,11 +38,16 @@
  // x^4, 0.5*(1-cos(pi*x)), 1, 0 (verified against the dll bytes; note the CPU cosine row is not the
  // HLSL function_fx.hlsl_include:54-57 cos(2pi*(x+1)), which only the GPU path uses).
  const F=Math.fround,TRANSITION_STEP=F(1/255),TRANSITION_BIAS=F(.1);let transitionTable=null;
+ // The table bytes (built once); the host-owned object lighting ships them to the host (slice/native-view-objects.js BLOBS).
+ function transitionTableBytes(){
+  if(!transitionTable){const fns=[x=>x,Math.sqrt,x=>Math.sqrt(Math.sqrt(x)),x=>x*x,x=>x*x*x*x,x=>.5*(1-Math.cos(Math.PI*x)),()=>1,()=>0];
+   transitionTable=new Uint8Array(8192);for(let r=0;r<8;r++)for(let i=0;i<1024;i++)transitionTable[r*1024+i]=Math.floor(fns[r](F(i/1023))*255);}
+  return transitionTable;
+ }
  function transition(type,input){
   let x=0>input?0:Math.min(1,input);if(type===0)return x;
   if(!(type>=1&&type<=7))throw Error('native transition '+type);
-  if(!transitionTable){const fns=[x=>x,Math.sqrt,x=>Math.sqrt(Math.sqrt(x)),x=>x*x,x=>x*x*x*x,x=>.5*(1-Math.cos(Math.PI*x)),()=>1,()=>0];
-   transitionTable=new Uint8Array(8192);for(let r=0;r<8;r++)for(let i=0;i<1024;i++)transitionTable[r*1024+i]=Math.floor(fns[r](F(i/1023))*255);}
+  transitionTableBytes();
   const s=F(x*1023),t=s%1,w=F(s-TRANSITION_BIAS),i=Math.trunc(F(w+(w<0?-.5:.5))),row=type*1024;
   let y=F(transitionTable[row+i]*TRANSITION_STEP);
   if(i!==1023)y=F(F(F(transitionTable[row+i+1]*TRANSITION_STEP)*t)+F(F(1-t)*y));
@@ -59,7 +64,7 @@
  function loadPeriodicTable(url){
   periodicTableLoad??=fetch(url).then(r=>{if(!r.ok)throw Error('Native periodic table '+r.status);return r.json();}).then(j=>{
    if(j?.schema!=='halo3-native-periodic-table/v1'||j.dllSha256!=='b209d8454b12dc77e54ccd2c9924ec8d44b8619d21cf98e36ffaf601e67efb63')throw Error('Native periodic table identity mismatch');
-   setPeriodicTable(Uint8Array.from(atob(j.table),c=>c.charCodeAt(0)));return periodicTable;
+   setPeriodicTable((r=>{const b=new Uint8Array(r.length);for(let i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b;})(atob(j.table)));return periodicTable;
   });
   return periodicTableLoad;
  }
@@ -80,7 +85,7 @@
  const definitionBytes=data=>{
   if(data instanceof Uint8Array)return data;
   let bytes=definitionByteCache.get(data);if(bytes)return bytes;
-  bytes=Uint8Array.from(atob(data),c=>c.charCodeAt(0));
+  bytes=(r=>{const b=new Uint8Array(r.length);for(let i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b;})(atob(data));
   if(definitionByteCache.size>=4096)definitionByteCache.delete(definitionByteCache.keys().next().value);
   definitionByteCache.set(data,bytes);return bytes;
  };
@@ -189,5 +194,5 @@
   if(color)return definitionColor(b,y);
   let value=definitionScalar(b,y);const modifier=enums.OutputModifier??0,by=inputs[enums.OutputModifierInput??0]??0;if(modifier===1)value+=by;else if(modifier===2)value*=by;else if(modifier)throw Error('native tag modifier '+modifier);return value;
  }
- const api={normalizeGpu,evaluateFunction,evaluateProperty,mapRange,evaluateTagProperty,clamp,transition,periodic,setPeriodicTable,loadPeriodicTable,definitionCurve,definitionScalar,definitionColor,renderMethodTimeInput,renderMethodAnimation,routeRenderMethodAnimation};root.HaloNativeFunctions=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
+ const api={normalizeGpu,evaluateFunction,evaluateProperty,mapRange,evaluateTagProperty,clamp,transition,periodic,setPeriodicTable,loadPeriodicTable,transitionTableBytes,periodicTableBytes:()=>periodicTable,definitionCurve,definitionScalar,definitionColor,renderMethodTimeInput,renderMethodAnimation,routeRenderMethodAnimation};root.HaloNativeFunctions=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(globalThis);

@@ -64,9 +64,6 @@ export function nativeWeaponAnimationTicks({animation,query,tickRate}){
  const ticks=f(f(frames/30)*tickRate);
  return Math.max(1,s16(Math.trunc(f(ticks+.5))));
 }
-export function nativeWeaponReloadReady({byte218,byte224,state17c}){
- integers([byte218,byte224,state17c]);return byte218===0&&byte224===0&&state17c<=2;
-}
 // 36606C consumes a resolved native reserve query; reserve charge is an effect
 // for363040, which may target shared storage and is not assumed magazine-local.
 export function nativeMagazineTransfer({loaded,reserve,capacity,roundsPerTransfer,magazineFlags,infiniteAmmo,objectFlags15c,weaponTimer,completionOffsetTicks}){

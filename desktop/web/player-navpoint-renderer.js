@@ -1,6 +1,7 @@
 // Shared submission of native player-navpoint bitmap/glyph quads. No CSS text path.
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.HaloPlayerNavpointRenderer=api;})(globalThis,function(){
  'use strict';
+ const NAVPOINT_LAYER={order:42,mode:'screen'};// native-page-hud.js layer of the navpoints (native-only 3D view)
  const finite=a=>Array.isArray(a)&&a.every(Number.isFinite);
  const native=typeof module==='object'&&module.exports?require('./halo3-player-navpoints.js'):globalThis.HaloPlayerNavpoints;
  const dllSha256='b209d8454b12dc77e54ccd2c9924ec8d44b8619d21cf98e36ffaf601e67efb63';
@@ -149,7 +150,16 @@
   // Missing intermediate target/visibility inputs cannot be recovered from the current
   // posed frame. Hold the last observed inputs until the current tick, never backdate the
   // new target. Native per-tick float arithmetic is retained; this input hold is approximate.
-  for(let t=s.tick===null?tick:s.tick+1;t<=tick;t++)advanceRuntimeTick(n,t===tick?input:s.input,t,secondsPerTick);
+  // A later packet for the tick already stepped (paused or re-presented frames: the first packet after a
+  // seek can precede the resolved name target) replaces that tick's inputs: restore the state from before
+  // the tick and step it again, so a provisional packet does not decide the paused frame.
+  if(s.tick===tick&&s.beforeTick){const snap=structuredClone(s.beforeTick);for(const k of Object.keys(n))delete n[k];Object.assign(n,snap);advanceRuntimeTick(n,input,tick,secondsPerTick);}
+  else for(let t=s.tick===null?tick:s.tick+1;t<=tick;t++){if(t===tick)s.beforeTick=structuredClone(n);advanceRuntimeTick(n,t===tick?input:s.input,t,secondsPerTick);}
+  // A reset (seek, view change, first frame) has no earlier ticks to fade from. The name of a target present on the
+  // reset tick is drawn settled: the state the engine reaches after 1/8 s on that target (fade in 8/s), instead of
+  // one step of fade-in, which left a paused frame after a seek with a 13% name (12-02, Assembly 1830/1856 vs engine).
+  if(reset)s.settleTick=tick;
+  if(s.settleTick===tick&&n.nameIndex!==-1&&n.entries[n.nameIndex]?.active&&n.entries[n.nameIndex].datum===input.targetPlayerId)n.nameFade=1;
   s.tick=tick;s.input=input;s.heldInputTicks+=heldTicks;
   const labels=[];
   for(let i=0;i<n.entries.length;i++){
@@ -187,6 +197,9 @@
  // it is unset does the 3-degree cone (frame.targetPlayerId from the slice) apply.
  const aimIndexes=new WeakMap();
  function resolveNameTarget(replay,frame,roster,key){
+  // A dead viewed player has no unit, so no aim-assist target: the last recorded block of the ended life must not keep
+  // naming the killer through the death camera (engine recording, Assembly asq_descent 1946-2115: no enemy name).
+  if(frame?.viewerDead===true)return {playerId:null,source:'viewer-dead'};
   const cone=frame?.targetPlayerId??null,frames=replay?.playerInputFrames;
   if(!Array.isArray(frames)||!frames.length||!frame)return {playerId:cone,source:'cone',reason:'no-recorded-actions'};
   let index=aimIndexes.get(frames);if(!index){index=native.aimAssistIndex(frames);aimIndexes.set(frames,index);}
@@ -257,8 +270,12 @@
    })());
    return this.images.get(id);
   }
-  clear(){this.ctx.setTransform(1,0,0,1,0,0);this.ctx.clearRect(0,0,this.canvas.width,this.canvas.height);}
-  resetRuntime(reason='seek'){this.runtimeState=createRuntimeState(reason);this.current=null;this.clear();}
+  clear(){this.ctx.setTransform(1,0,0,1,0,0);this.ctx.clearRect(0,0,this.canvas.width,this.canvas.height);const sink=this.sink();if(sink)sink.begin('navpoints',NAVPOINT_LAYER);}
+  // Native-only 3D view (native-page-hud.js): the navpoints are recorded as a 'screen' layer the host draws (the quads with
+  // their linear colours on the runs; icons modulate the texel), the canvas under the host's window stays as it is. The
+  // layer follows the canvas's hidden state (app.js syncNavpointVisibility).
+  sink(){const hud=globalThis.HaloNativePageHud;if(!hud?.active?.())return null;hud.layer('navpoints',NAVPOINT_LAYER).visible=!this.canvas.hidden;return hud;}
+  resetRuntime(reason='seek'){this.runtimeState=createRuntimeState(reason);this.current=null;this.clear();if(this.tiles)for(const t of this.tiles.values()){t.state=createRuntimeState(reason);t.frame=null;}}
   draw(compiled){
    this.current=null;
    this.clear();this.diagnostics={ready:compiled.ready,missing:compiled.missing,submitted:0};
@@ -270,6 +287,13 @@
     const images=new Map(rows),width=this.canvas.clientWidth,height=this.canvas.clientHeight,dpr=devicePixelRatio||1;
     this.canvas.width=Math.round(width*dpr);this.canvas.height=Math.round(height*dpr);
     if(this.canvas.width!==compiled.viewport[0]||this.canvas.height!==compiled.viewport[1]){this.diagnostics={ready:false,missing:['native-navpoint-viewport-mismatch'],submitted:0};return;}
+    const sink=this.sink();
+    if(sink){
+     // The compiled quads in the packet's viewport units: a 'screen' layer of that size; texel x colour as the tinted copies.
+     const r=sink.begin('navpoints',NAVPOINT_LAYER);sink.layer('navpoints').screenSize=[compiled.viewport[0],compiled.viewport[1]];
+     for(const q of compiled.quads){const image=images.get(q.texture);r.save();if(q.clip){r.beginPath();r.rect(...q.clip);r.clip();}r.globalAlpha=q.rgba[3];r.drawImage(sink.tintProxy(image,[q.rgba[0]*255,q.rgba[1]*255,q.rgba[2]*255,255],{linear:true,modulate:true}),...q.source,...q.destination);r.restore();}
+     this.diagnostics={ready:true,missing:[],submitted:compiled.quads.length,sink:true};return;
+    }
     const c=this.ctx;c.setTransform(width*dpr/compiled.viewport[0],0,0,height*dpr/compiled.viewport[1],0,0);
     for(const q of compiled.quads){
      const image=images.get(q.texture),key=compiled.textures[q.texture].sha256+':'+q.rgba.slice(0,3).join(',');let tinted=this.tints.get(key);
@@ -281,6 +305,43 @@
     }
     this.diagnostics={ready:true,missing:[],submitted:compiled.quads.length};
    }).catch(error=>{if(this.current===compiled){this.clear();this.diagnostics={ready:false,missing:[error.message],submitted:0};}});
+  }
+  // The labels' glyph and icon quads in a w x h screen (each quad keeps its label): the presented view's canvas or a tile's cell.
+  layout(labels,w,h){
+   const D=globalThis.HaloPlayerNavpointFont,P=globalThis.HaloPlayerNavpointProjection,icons=globalThis.HaloPlayerNavpointIcons;
+   const projection=P.create(w,h,globalThis.HaloHudProjection),quads=[],iconQuads=[];let missingGlyphs=0,missingIcons=0,distanceLayout=0;
+   for(const label of labels){
+    // 1802F3B74: sprite quad (-0.5w..0.5w, 0..h), origin bottom centre, scale = distance
+    // scale x 0.5 (1802F3F3F); the text then moves up by the drawn height (1802F3F5D, 4406).
+    let offsetY=0;const sprite=label.iconSprite>=0?icons?.sprites?.[label.iconSprite]:null;
+    const spriteGeometry=g=>({quads:[{g,x:-g.w*.5,y:0,w:g.w,h:g.h}],bounds:[-g.w*.5,0,g.w*.5,g.h]});
+    if(label.iconSprite>=0&&!(sprite&&this.iconReady))missingIcons++;
+    else if(sprite){
+     const s=label.scale*.5;
+     // Icon colour: status 1..4 -> skin colours 24..27, else relation (iconColor, 1802F3FA6..3FDA).
+     iconQuads.push(...projection.quads(spriteGeometry(sprite),label.screen[0]*w,label.screen[1]*h,s,null,0,label.edgeFacing).map(q=>({...q,color:label.iconColor??label.color,alpha:label.alpha,label})));
+     offsetY=-sprite.h*s;
+    }
+    if(label.text){
+     const geometry=textGeometry(label.text,D);missingGlyphs+=geometry.missing;
+     quads.push(...projection.quads(geometry,label.screen[0]*w,label.screen[1]*h,label.scale,label.clipX0,offsetY).map(q=>({...q,color:label.color,alpha:label.alpha,label})));
+     // 1802F440F..4453: the secondary sprite moves up by the text bounds height x entry scale.
+     offsetY-=(geometry.bounds[3]-geometry.bounds[1])*label.scale;
+    }else if(label.distanceText){
+     // 1802F40C6..42B5: "%.1fm" readout, font slot 6, text scale x 0.75 (1802F41D1..41E1), laid out
+     // by 2F0E04 in a box (+0x964 + w) x reveal wide. That box/anchor is not reproduced: the text
+     // takes the entry text position and is drawn only when fully revealed.
+     if(label.distanceReveal===1){const geometry=textGeometry(label.distanceText,D);missingGlyphs+=geometry.missing;
+      quads.push(...projection.quads(geometry,label.screen[0]*w,label.screen[1]*h,label.scale*.75,null,offsetY).map(q=>({...q,color:label.color,alpha:label.alpha,label})));}
+     distanceLayout++;
+    }
+    // 1802F4501..4533: secondary sprite E+0x8 from sequence 0, scale x 0.5, above icon and text,
+    // relation colour (0x1B while status is 4, 1802F457F).
+    const secondary=label.secondarySprite>=0?icons?.sequence0?.[label.secondarySprite]:null;
+    if(label.secondarySprite>=0&&!(secondary&&this.iconReady))missingIcons++;
+    else if(secondary)iconQuads.push(...projection.quads(spriteGeometry(secondary),label.screen[0]*w,label.screen[1]*h,label.scale*.5,null,offsetY).map(q=>({...q,color:label.color,alpha:label.alpha,label})));
+   }
+   return {quads,iconQuads,missingGlyphs,missingIcons,distanceLayout};
   }
   drawRuntime(replay,frame,roster,key){
    this.current=null;this.clear();
@@ -298,46 +359,68 @@
    const labels=stepped.labels,w=this.canvas.clientWidth,h=this.canvas.clientHeight,dpr=Math.min(devicePixelRatio||1,2);
    this.canvas.width=Math.round(w*dpr);this.canvas.height=Math.round(h*dpr);const c=this.ctx;c.setTransform(dpr,0,0,dpr,0,0);
    if(!(w>0&&h>0)){this.diagnostics={ready:false,missing:['runtime-navpoint-viewport'],submitted:0};return;}
-   const projection=P.create(w,h,globalThis.HaloHudProjection),quads=[],iconQuads=[],icons=globalThis.HaloPlayerNavpointIcons;let missingGlyphs=0,missingIcons=0,distanceLayout=0;
+   const icons=globalThis.HaloPlayerNavpointIcons;
    if(icons&&!this.iconImage){this.iconImage=new Image();this.iconImage.onload=()=>{warm('iconSurface',this.iconImage,{textureRgb:true});this.iconReady=true;this.invalidate();};this.iconImage.src=icons.image;}
-   for(const label of labels){
-    // 1802F3B74: sprite quad (-0.5w..0.5w, 0..h), origin bottom centre, scale = distance
-    // scale x 0.5 (1802F3F3F); the text then moves up by the drawn height (1802F3F5D, 4406).
-    let offsetY=0;const sprite=label.iconSprite>=0?icons?.sprites?.[label.iconSprite]:null;
-    const spriteGeometry=g=>({quads:[{g,x:-g.w*.5,y:0,w:g.w,h:g.h}],bounds:[-g.w*.5,0,g.w*.5,g.h]});
-    if(label.iconSprite>=0&&!(sprite&&this.iconReady))missingIcons++;
-    else if(sprite){
-     const s=label.scale*.5;
-     // Icon colour: status 1..4 -> skin colours 24..27, else relation (iconColor, 1802F3FA6..3FDA).
-     iconQuads.push(...projection.quads(spriteGeometry(sprite),label.screen[0]*w,label.screen[1]*h,s,null,0,label.edgeFacing).map(q=>({...q,color:label.iconColor??label.color,alpha:label.alpha})));
-     offsetY=-sprite.h*s;
-    }
-    if(label.text){
-     const geometry=textGeometry(label.text,D);missingGlyphs+=geometry.missing;
-     quads.push(...projection.quads(geometry,label.screen[0]*w,label.screen[1]*h,label.scale,label.clipX0,offsetY).map(q=>({...q,color:label.color,alpha:label.alpha})));
-     // 1802F440F..4453: the secondary sprite moves up by the text bounds height x entry scale.
-     offsetY-=(geometry.bounds[3]-geometry.bounds[1])*label.scale;
-    }else if(label.distanceText){
-     // 1802F40C6..42B5: "%.1fm" readout, font slot 6, text scale x 0.75 (1802F41D1..41E1), laid out
-     // by 2F0E04 in a box (+0x964 + w) x reveal wide. That box/anchor is not reproduced: the text
-     // takes the entry text position and is drawn only when fully revealed.
-     if(label.distanceReveal===1){const geometry=textGeometry(label.distanceText,D);missingGlyphs+=geometry.missing;
-      quads.push(...projection.quads(geometry,label.screen[0]*w,label.screen[1]*h,label.scale*.75,null,offsetY).map(q=>({...q,color:label.color,alpha:label.alpha})));}
-     distanceLayout++;
-    }
-    // 1802F4501..4533: secondary sprite E+0x8 from sequence 0, scale x 0.5, above icon and text,
-    // relation colour (0x1B while status is 4, 1802F457F).
-    const secondary=label.secondarySprite>=0?icons?.sequence0?.[label.secondarySprite]:null;
-    if(label.secondarySprite>=0&&!(secondary&&this.iconReady))missingIcons++;
-    else if(secondary)iconQuads.push(...projection.quads(spriteGeometry(secondary),label.screen[0]*w,label.screen[1]*h,label.scale*.5,null,offsetY).map(q=>({...q,color:label.color,alpha:label.alpha})));
-   }
+   const {quads,iconQuads,missingGlyphs,missingIcons,distanceLayout}=this.layout(labels,w,h);
+   const sink=this.sink();
    try{
+    if(sink){
+     // The glyph surfaces' quads as raw commands: points in stage pixels (a 'screen' layer of the stage size), the atlas
+     // rect after the reveal cut, the label colour (linear bytes) on the run; icons modulate the texel (textureRgb).
+     const r=sink.begin('navpoints',NAVPOINT_LAYER);sink.layer('navpoints').screenSize=[w,h];
+     const push=(list,image,modulate)=>{for(const q of list){const g=q.g,cut=q.cut||0;sink.constructor.pushQuad(r,{source:image,points:q.points.map(p=>[p.x,p.y]),sx:g.x+g.w*cut,sy:g.y,sw:g.w*(1-cut),sh:g.h,color:[q.color>>16&255,q.color>>8&255,q.color&255,255],linear:true,modulate,alpha:Number.isFinite(q.alpha)?q.alpha:1});}};
+     push(iconQuads,this.iconImage,true);push(quads,this.fontImage,false);
+    }else{
     if(iconQuads.length){this.iconSurface??=new P.GlyphSurface(this.iconImage,{textureRgb:true});c.drawImage(this.iconSurface.draw(iconQuads,w,h,dpr),0,0,w,h);}
     if(quads.length){this.glyphSurface??=new P.GlyphSurface(this.fontImage);c.drawImage(this.glyphSurface.draw(quads,w,h,dpr),0,0,w,h);}
+    }
     this.diagnostics={ready:true,missing:[],submitted:labels.length,glyphQuads:quads.length,missingGlyphs,source:'animated-frame',font:D.font,fontSlot:6,pointSize:D.pointSize,dpi:D.dpi,emPixels:D.emPixels,projection:'per-glyph-vertices',textOrigin:'glyph-bounds-center-bottom',distanceUnits:'world',labels:labels.map(({playerId,text,targeted,scale,range,alpha,nameFade})=>({playerId,text,targeted,scale,range,alpha,nameFade})),nameTarget:resolved,fadeState:{reset:stepped.reset,unresolved:[...stepped.unresolved,...(distanceLayout?['distance-text-layout-2f0e04']:[])],...stepped.temporal},iconQuads:iconQuads.length,missingIcons,nativeImageParity:false,
      distanceReadout:labels.filter(l=>l.distanceText).map(l=>({datum:l.datum??l.playerId,text:l.distanceText,reveal:l.distanceReveal}))};
    }catch(error){this.diagnostics={ready:false,missing:[error.message],submitted:0};}
   }
+  // A multi-view tile player's labels (app.js updateTileNavpoints; native tiles, 12-03: the grid showed no teammate call signs): that
+  // player's teammates' call signs and objective navpoints from the tile's label packet (preview.js nativeTileViewList, built with the
+  // tile's own camera), stepped by a runtime of the player's own (fades, name target), recorded as a page HUD layer of the player
+  // (native-page-hud.js layer groups) that the host draws in the player's cell. A label at its projected point is anchored to its
+  // world point, so the host keeps it on the head with the tile's camera between packets; the layer is begun again only when the
+  // picture changes beyond what the anchors carry (text, fade, icon, colour, a point moved 10 cm), as the page groups go in turn.
+  drawTile(playerId,replay,frame,roster,key,size){
+   const sink=globalThis.HaloNativePageHud;if(!sink?.active?.())return null;
+   const id=String(playerId),name='navpoints:'+id,layer={...NAVPOINT_LAYER,player:id};
+   const D=globalThis.HaloPlayerNavpointFont,P=globalThis.HaloPlayerNavpointProjection,skin=globalThis.HaloPlayerNavpointData?.maps?.[replay.map.sha256.toLowerCase()]?.skins.find(s=>s.type===0);
+   const w=Array.isArray(size)?size[0]:0,h=Array.isArray(size)?size[1]:0;
+   if(!frame||!D||!P||!skin||!(w>0&&h>0)||String(frame.selectedPlayerId)!==id){this.clearTile(id);return null;}
+   if(!this.fontImage){this.fontImage=new Image();this.fontImage.onload=()=>{this.fontReady=true;this.invalidate();};this.fontImage.src=D.atlas;}
+   const icons=globalThis.HaloPlayerNavpointIcons;
+   if(icons&&!this.iconImage){this.iconImage=new Image();this.iconImage.onload=()=>{this.iconReady=true;this.invalidate();};this.iconImage.src=icons.image;}
+   if(!this.fontReady)return null;
+   this.tiles??=new Map();let t=this.tiles.get(id);if(!t)this.tiles.set(id,t={state:createRuntimeState(),frame:null,picture:null,diagnostics:null});
+   if(t.frame===frame&&t.w===w&&t.h===h&&t.iconReady===!!this.iconReady)return t.diagnostics;
+   t.frame=frame;t.w=w;t.h=h;t.iconReady=!!this.iconReady;
+   const resolved=resolveNameTarget(replay,frame,roster,key);
+   const stepped=stepRuntimeNavpoints(t.state,{...frame,targetPlayerId:resolved.playerId,filmHash:replay.film?.sha256,mapHash:replay.map.sha256},roster,key,skin,text=>textWidth(text,D));
+   const labels=stepped.labels;
+   // Anchored: drawn at the projection of its own point (not the edge fold's clamped position) with that point known.
+   // A player's label also carries a follow key (its slot + 1): the host moves it to that player's head point of each presentation
+   // (renderer-present anchorPoints, preview.js nativeTileAnchorPoints), so it stays on a running player between layer packets
+   // (12-10 "names over players' heads don't move smoothly": the point was re-sent only per 0.1 wu moved, and only on the layer's turn).
+   const followOf=new Map((frame.entries||[]).filter(e=>Number.isInteger(e.slot)&&e.slot>=0).map(e=>[e.playerId,e.slot+1]));
+   const anchorOf=l=>!(l.edge&&l.screen===l.edge.screen)&&finite(l.world)&&l.world.length===3&&finite(l.screen)?[l.world[0],l.world[1],l.world[2],l.screen[0]*w,l.screen[1]*h,l.playerId!=null?followOf.get(l.playerId)??0:0]:null;
+   // A followed point needs no new layer for small moves (the host carries it); a coarse 1 wu step still refreshes its fallback point.
+   const q=x=>Number.isFinite(x)?Math.round(x*10):null,picture=JSON.stringify([w,h,t.iconReady,labels.map(l=>{const a=anchorOf(l);
+    return [l.playerId??l.datum,l.text,l.distanceReveal===1?l.distanceText:null,l.iconSprite,l.secondarySprite,l.color,l.iconColor,Math.round((l.alpha??1)*20),l.clipX0==null?null:Math.round(l.clipX0),q(l.scale),a?a.slice(0,3).map(x=>a[5]?Math.round(x):q(x)):l.screen.map(v=>Math.round(v*400))];})]);
+   t.diagnostics={player:id,labels:labels.map(({playerId,text,targeted,alpha,nameFade})=>({playerId,text,targeted,alpha,nameFade})),nameTarget:resolved,reset:stepped.reset};
+   if(picture===t.picture)return t.diagnostics;
+   t.picture=picture;
+   const {quads,iconQuads}=this.layout(labels,w,h),r=sink.begin(name,layer);sink.layer(name).screenSize=[w,h];
+   const push=(list,image,modulate)=>{for(const g0 of list){const g=g0.g,cut=g0.cut||0;sink.constructor.pushQuad(r,{source:image,points:g0.points.map(p=>[p.x,p.y]),sx:g.x+g.w*cut,sy:g.y,sw:g.w*(1-cut),sh:g.h,color:[g0.color>>16&255,g0.color>>8&255,g0.color&255,255],linear:true,modulate,alpha:Number.isFinite(g0.alpha)?g0.alpha:1});
+    const anchor=g0.label?anchorOf(g0.label):null;if(anchor&&r.commands.length)r.commands[r.commands.length-1].anchor=anchor;}};
+   if(this.iconReady)push(iconQuads,this.iconImage,true);push(quads,this.fontImage,false);
+   t.diagnostics.quads=r.commands.length;return t.diagnostics;
+  }
+  // A player gone from the grid (or with no packet): the layer emptied once (the host drops that picture), the runtime forgotten.
+  clearTile(playerId){const id=String(playerId),t=this.tiles?.get(id);if(!t)return;this.tiles.delete(id);const sink=globalThis.HaloNativePageHud;if(t.picture&&sink?.active?.())sink.begin('navpoints:'+id,{...NAVPOINT_LAYER,player:id});}
+  tileDiagnostics(){return this.tiles?[...this.tiles.values()].map(t=>t.diagnostics):[];}
   update(replay,clock,order,selectedPlayerId,view,roster,viewKey,frame=null){
    this.current=null;
    const context=JSON.stringify([replay.film?.sha256,replay.map?.sha256,selectedPlayerId,view]);

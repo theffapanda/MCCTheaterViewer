@@ -42,6 +42,26 @@
   // slice/recorder-fire-simulation.js result (or null): the recorder's barrel-loop fires and the
   // weapons whose shots it resolves.
   const recorderFire=options.nativeRecorderActions===true?options.recorderFire??null:null;
+  // Another player's continuous-prediction barrel (plasma rifle, spiker, SMG, sentinel beam, ...): the client fires it
+  // itself through the same weapon update and fire call as the recorder's (recorder-fire-simulation.js remoteTracks,
+  // shot.remote), so the film has no weapon_fire event for it. Those shots drive the same fire actions as the recorder's
+  // below, and a replicated magazine or battery drop of a weapon they fire is the echo of those shots, not a shot.
+  const remoteShots=trackId=>recorderFire?.remoteTracks?.get?.(trackId)?.shots||[];
+  const remoteFired=new Set((recorderFire?.shots||[]).filter(s=>s.remote&&!s.empty).map(s=>s.trackId+':'+s.weaponTagIndex));
+  // Remote shots the film shows did not fire (track:weaponSlot:barrel:tick, the replay-audio.js remote-fire key, which drops
+  // their sound): shots dropped below inside a running reload, throw or melee whose magazine weapon spent no replicated round
+  // within REMOTE_ROUND_LAG ticks. A remote magazine weapon's replicated loaded count drops with each simulated shot, 3 ticks
+  // before to 3 after it (Assembly 4127F544: 303/303 kept spiker/SMG shots; Guardian FDB647AF: 1129/1144 kept AR/needler/
+  // spiker/SMG shots). Inside such actions 31 of 34 shots had no drop; the 3 with one sit on the action's first or last tick
+  // and keep their sound. A battery weapon's rows carry no per-shot count: no evidence, the sound stays.
+  const REMOTE_ROUND_LAG=3,suppressedRemoteShots=new Set();
+  const suppressRemoteShot=(a,rows)=>{
+   if(a.kind!=='fire'||!a.remoteShot||metadata.profiles[a.profileId]?.ammoMode!=='magazine')return;
+   const w=r=>r?.weapons?.[a.slot],t=a.start[0];
+   for(let i=1;i<rows.length;i++){const r=rows[i],p=rows[i-1];if(r.key[0]<t-REMOTE_ROUND_LAG)continue;if(r.key[0]>t+REMOTE_ROUND_LAG)break;
+    if(tags[w(r)?.tagIndex]===a.profileId&&w(p)?.tagIndex===w(r).tagIndex&&w(r).loaded<w(p).loaded)return;}
+   suppressedRemoteShots.add(a.trackId+':'+a.slot+':'+(a.payload?.barrel||0)+':'+t);
+  };
   for(const frame of replay.playerInputFrames||[]){
    for(const input of frame.actions||[]){
     const prior=previousInputs.get(input.player),pressed=Math.floor(input.controls/32)%2===1;
@@ -66,6 +86,13 @@
     const throwBit=v=>Math.floor(v/0x20000000)%2===1;
     if(consecutive&&localSlots.has(input.player)&&throwBit(input.controls)&&!throwBit(prior.input.controls))
      throwRequests.push({key:[...frame.key],update:frame.update,sourceBit:input.sourceBit,controlBit:29,nativeActionId:0x38,playerSlot:input.player,trackId:track.id,requestedGrenade:input.grenade});
+    // Use equipment: E7EFC 0x1800E8395..E83B7 calls 0x180357814(unit) while command control bit 4 is set (bit 4
+    // is in E7C68's held mask 0xF0800074, so only a rising edge requests). That activates the unit's equipment
+    // (+0x288) through 0x18038434C, which for a spawner type requests unit action 0x39 with the equipment
+    // definition (0x1803845D3); its start 0x1803B2740 plays the throw animation (0x180382D88 type 0x1F) and, on
+    // the authority machine, sends unit_throw_initiate (throw type 1) instead of receiving it.
+    if(consecutive&&localSlots.has(input.player)&&(input.controls&16)&&!(prior.input.controls&16))
+     throwRequests.push({key:[...frame.key],update:frame.update,sourceBit:input.sourceBit,controlBit:4,nativeActionId:0x39,playerSlot:input.player,trackId:track.id,equipment:true});
     // Command desired slots: E8DD8 -> 0x180350ED4 writes unit +0x264..+0x267 (weapon set word,
     // desired hand slots) when the command weapon set equals the unit's (0x180350F39..4A).
     if(track&&prior&&prior.track===track&&Number.isInteger(input.weapon1)&&input.weapon1!==prior.input.weapon1)
@@ -79,7 +106,7 @@
     // interval and live track. Slot reuse, rejoin and respawn cannot supply a baseline.
     if(!pressed||!prior||!owner||prior.owner?.identifier!==owner.identifier||prior.owner.epoch!==owner.epoch||prior.track!==track||prior.frame.update+1!==frame.update||Math.floor(prior.input.controls/32)%2===1)continue;
     if(!track)continue;
-    const inventory=at(track.inventory||[],frame.key),profileId=tags[weapon(inventory)?.tagIndex]||null;
+    const inventory=at(recorderFire?.inventoryFor?.(track.id)??track.inventory??[],frame.key),profileId=tags[weapon(inventory)?.tagIndex]||null;
     meleeRequests.push({kind:'melee-request',key:[...frame.key],update:frame.update,sourceBit:input.sourceBit,controlBit:5,nativeActionId:0x3c,playerId:owner.identifier,playerSlot:input.player,trackId:track.id,lifetime:track.lifetime,profileId,slot:inventory?.primary??null,source:'recorded-player-control',animationResolved:false,unresolved:['native action acceptance/start','weapon graph availability and TLS+0x550 variant RNG']});
    }
   }
@@ -90,10 +117,35 @@
    const list=meleeHits.get(hit.attacker)||[];list.push(hit);meleeHits.set(hit.attacker,list);
   }
   const clipMeta=(id,clip)=>metadata.profiles[id]?.clips[clip];
+  // Last tick of a throw's unit action (action 0x38, see the throw requests below): the unit's throw animation plays at
+  // half a frame per tick and the action ends after its last frame. Without the unit clip, the first-person end.
+  const unitThrowLast=a=>{const p=metadata.profiles[a.profileId],label=a.kind==='equipment'?'throw_equipment':'throw_grenade',body=p?.actionBodyClips?.[a.clip]||p?.thirdPersonAnimations?.[label],m=body?p?.bodyClips?.[body]:null,frames=m?Math.round(m.duration*30):0;return frames>1?a.start[0]+2*(frames-1):null;};
+  const throwActive=(a,key)=>{const last=unitThrowLast(a);return last==null?cmp(key,a.end)<0:key[0]<=last;};
   // Per-weapon variants come from validated native metadata; never assume two.
   const configuredClips=(id,kind)=>{const value=metadata.profiles[id]?.actionClips?.[kind];return(Array.isArray(value)?value:value?[value]:[]).filter(n=>clipMeta(id,n));};
   const meleeClips=id=>configuredClips(id,'melee').length?configuredClips(id,'melee'):metadata.profiles[id]?.meleeClips||Object.keys(metadata.profiles[id]?.clips||{}).filter(n=>/^first_person melee_strike_\d+\.JMM$/.test(n)).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
-  const fireClip=(id,seed)=>{const configured=configuredClips(id,'fire'),names=configured.length?configured:Object.keys(metadata.profiles[id]?.clips||{}).filter(n=>/^first_person fire(?:_1)?(?: var\d+)?\.JMM$/.test(n)).sort();return names[Math.abs(seed)%names.length];};
+  // Fire variants. halo3.dll draws one at random by the graph's cumulative weights (sniper rifle var1 0.6, var2
+  // 0.8, var3 1: 60/20/20), and the draw is not the simulation's. The film does carry the simulation's random seed
+  // per tick (playerInputFrames[].simulationRandom; every pair of consecutive ticks of 6eef7f40 links through the
+  // engine's generator, 88 draws on a quiet tick), but four of the recording player's 30 sniper shots fall where
+  // every tick from two before to two after has exactly those 88 draws, and no fixed draw of the shot's tick or its
+  // neighbours reproduces the 30 variants (best 24). The first-person draw is local to the viewing machine.
+  // So the variant cannot be known per shot; the likeliest one is shown when there is a single likeliest
+  // (film 6eef7f40, recording player's 26 sniper shots by their camera_control swing: 19 var1, 4 var2, 3 var3,
+  // where the old shot-tick modulus matched 9). Equal odds keep the modulus.
+  const variantPools=new Map();
+  const likeliestVariants=(id,names)=>{
+   const cacheKey=id+'|'+names.join('|');if(variantPools.has(cacheKey))return variantPools.get(cacheKey);
+   const ws=options.weaponState,usable=ws?.schema==='mcc-weapon-state-assets/v1'&&ws.sourceMapHash===replay.map.sha256;
+   const tag=usable?Object.keys(tags).find(k=>tags[k]===id&&ws.weapons?.[k]):null,animations=tag!=null?ws.graphs?.[ws.weapons[tag].firstPerson?.[0]?.animations?.tagIndex]?.animations:null;
+   let pool=names;
+   if(Array.isArray(animations)&&names.length>1){
+    const odds=names.map(n=>{const a=animations.find(x=>x.name===n.replace(/\.JM.$/,'').replaceAll(' ',':'));if(!a||!(a.weight>0))return null;const before=animations.find(x=>x.nextAnimation===a.index);return a.weight-(before?.weight>0?before.weight:0);});
+    if(odds.every(v=>v!=null)){const top=Math.max(...odds),best=names.filter((n,i)=>top-odds[i]<1e-6);if(best.length<names.length)pool=best;}
+   }
+   variantPools.set(cacheKey,pool);return pool;
+  };
+  const fireClip=(id,seed)=>{const configured=configuredClips(id,'fire'),names=configured.length?configured:Object.keys(metadata.profiles[id]?.clips||{}).filter(n=>/^first_person fire(?:_1)?(?: var\d+)?\.JMM$/.test(n)).sort(),pool=likeliestVariants(id,names);return pool[Math.abs(seed)%pool.length];};
   const actionClip=(id,kind,seed=0)=>{
    const configured=configuredClips(id,kind),names=configured.length?configured:[kind==='equipment'?'first_person throw_equipment.JMM':'first_person throw_grenade.JMM'].filter(n=>clipMeta(id,n));
    return names[Math.abs(seed)%names.length];
@@ -110,22 +162,26 @@
   // airborne), type 1 -> a melee_strike_N. The melee update 0x1803B51EC ends a dash when the
   // contact estimate 0x18037C2E8 is <= ticks(0.067) = 4 or negative, or after ticks(2.0) = 120, and
   // restarts it as melee_lunge; damage lands min(5, primary keyframe ticks) into the clip
-  // (0x1803B524E). Gated on the installed first-person graph having the dash clip: the Gravity Hammer
-  // and golf club share the native path but keep their existing routes.
-  const MELEE_ONLY=1<<18,UNAIMED_LUNGE=1<<22,DASH_TICKS=120,LUNGE_COOLDOWN_TICKS=66;
+  // (0x1803B524E). The Gravity Hammer and golf club take the same path (flags 0x444040: bits 18 and
+  // 22; film asq_descent_B22D9270: 107 type 3, 18 type 2, 21 type 1 initiates, no weapon_fire). Their
+  // first-person graphs have no melee_dash: the first-person state change (0x1802C2474 -> 0x18023120C)
+  // returns without touching the channel when the graph lacks the animation, so the view keeps what it
+  // showed until the dash restarts as melee_lunge.
+  const MELEE_ONLY=1<<18,UNAIMED_LUNGE=1<<22,DASH_TICKS=120,LUNGE_COOLDOWN_TICKS=66,RECORDER_LUNGE_LEAD=2;
   const DASH='first_person melee_dash.JMM',LUNGE='first_person melee_lunge.JMM',UNAIMED='first_person melee_lunge_unaimed.JMM';
   const lungeWeapons=new Map();
   if(options.weaponState?.schema==='mcc-weapon-state-assets/v1'&&options.weaponState.sourceMapHash===replay.map.sha256)
    for(const [tagIndex,definition]of Object.entries(options.weaponState.weapons||{})){
     const id=tags[tagIndex],flags=definition.fire?.flags;
-    if(!id||!Number.isInteger(flags)||!(flags&MELEE_ONLY)||lungeWeapons.has(id)||![DASH,LUNGE,UNAIMED].every(n=>clipMeta(id,n)))continue;
+    if(!id||!Number.isInteger(flags)||!(flags&MELEE_ONLY)||lungeWeapons.has(id)||![LUNGE,UNAIMED].every(n=>clipMeta(id,n)))continue;
     lungeWeapons.set(id,{unaimed:!!(flags&UNAIMED_LUNGE),lungeDamage:definition.melee?.LungeMeleeDamage?.tagIndex??null});
    }
   const attackTicks=(id,clip)=>{const k=clipMeta(id,clip)?.markers.find(m=>m.type==='primary_keyframe');return k?Math.min(Math.round(k.seconds*rate),5):null;};
   const claimedLungeHits=new Set();
   const byDatum=new Map();for(const e of replay.events){const datum=e.participants?.[0]?.datum;if(!byDatum.has(datum))byDatum.set(datum,[]);byDatum.get(datum).push(e);}
   for(const track of replay.tracks){
-   const rows=track.inventory||[],events=(byDatum.get(track.datum)||[]).filter(e=>cmp(key(e),track.start)>=0&&(!track.end||cmp(key(e),track.end)<0)),candidates=[],switches=[];
+   // The recorder's rows on the engine's hand timeline (recorder-fire-simulation.js inventoryFor).
+   const rows=recorderFire?.inventoryFor?.(track.id)??track.inventory??[],events=(byDatum.get(track.datum)||[]).filter(e=>cmp(key(e),track.start)>=0&&(!track.end||cmp(key(e),track.end)<0)),candidates=[],switches=[];
    // Native91694: field00 is cancellation; field01/02 select equipped hands.
    // These inputs do not certify task acceptance. Preserve legacy events that
    // predate raw payload retention, but never reinterpret a native cancel.
@@ -143,14 +199,14 @@
    // so the grounded clips stand in and say so.
    const lungeHits=(meleeHits.get(track.playerId)||[]).filter(h=>h.ownerSlot===track.slot&&cmp(h.key,track.start)>=0&&(!track.end||cmp(h.key,track.end)<0));
    const addLunge=(id,type,start,source,extra={})=>{
-    const weapon=lungeWeapons.get(id),unresolved=[...(extra.unresolved||[]),'airborne variant (0x18038322C) not recorded: grounded clip'];
+    const lead=extra.recorderLead||0,weapon=lungeWeapons.get(id),unresolved=[...(extra.unresolved||[]),'airborne variant (0x18038322C) not recorded: grounded clip'];
     if(!weapon)return null;
     if(type===3){
-     const attack=attackTicks(id,UNAIMED),hit=lungeHits.find(h=>!claimedLungeHits.has(h)&&h.damageTagIndex===weapon.lungeDamage&&h.key[0]-start[0]===attack);
+     const attack=attackTicks(id,UNAIMED)+lead,hit=lungeHits.find(h=>!claimedLungeHits.has(h)&&h.damageTagIndex===weapon.lungeDamage&&h.key[0]-start[0]===attack);
      if(hit)claimedLungeHits.add(hit);
      return add('melee',UNAIMED,id,start,source,{...extra,meleeType:3,attackTicks:attack,...(hit?{contactKey:[...hit.key]}:{}),unresolved});
     }
-    const attack=attackTicks(id,LUNGE),delay=attack+1,hit=lungeHits.find(h=>!claimedLungeHits.has(h)&&h.damageTagIndex===weapon.lungeDamage&&h.key[0]-delay>=start[0]&&h.key[0]-delay-start[0]<DASH_TICKS);
+    const attack=attackTicks(id,LUNGE),delay=attack+1+lead,hit=lungeHits.find(h=>!claimedLungeHits.has(h)&&h.damageTagIndex===weapon.lungeDamage&&h.key[0]-delay>=start[0]&&h.key[0]-delay-start[0]<DASH_TICKS);
     let lunge=[start[0]+DASH_TICKS-1,-1],lungeStartSource='native-dash-cap-2s';
     if(hit){claimedLungeHits.add(hit);lunge=[hit.key[0]-delay,-1];lungeStartSource='recorded-lunge-damage';}
     else{
@@ -222,7 +278,14 @@
      // weapon. The unit action update (0x18034EF55..F013) requests switch action 0x36/0x37 in the
      // tick desired != current (+0x262/+0x263); +0x262 is written only by equip 0x1803AFBE8.
      const local=localSlots.has(track.slot);
-     if(!explicit&&!local&&forcedRemoteSwitch&&track.slot>=0){
+     // A new object in the held slot (a pickup into the hand) drops the old weapon: no put-away, the new
+     // weapon's ready starts on its draw tick (recorder-fire-simulation.js recorderUnitActions: drawn on F + 1;
+     // film bffc84a3 1140 -> 1141; native keeps the assault rifle in its idle pose until then).
+     if(!explicit&&prior.primary===row.primary&&old.tagIndex!==next.tagIndex){
+      const pickup=recorderFire?.tracks?.get?.(track.id)?.switches?.find(s=>s.kind==='pickup'&&s.slot===row.primary&&s.weaponTagIndex===next.tagIndex&&s.draw===replicated[0]);
+      add('ready','first_person ready.JMM',to,replicated,pickup?'recorder-fire-simulation pickup':'inventory-pickup',{swap:replicated,slot:row.primary,sourceBit:row.sourceBit,pickup:true});
+      switches.push({start:replicated,swap:replicated,from,to,pickup:true});
+     }else if(!explicit&&!local&&forcedRemoteSwitch&&track.slot>=0){
       // Forced remote switch: no lowering; current = desired and the ready label/animation
       // (0x1803AF764 / 0x180382D88 in 0x1803AFBE8) start in the replicated tick.
       add('ready','first_person ready.JMM',to,replicated,'native-forced-switch',{swap:replicated,slot:row.primary,sourceBit:row.sourceBit,switchRule:'0x18034EFF7 force -> 0x1803AF992 -> 0x1803AFBE8'});
@@ -242,9 +305,17 @@
         swap=[command.key[0]+Math.round(bodyMeta.duration*rate),-1];
         if(following&&cmp(following.key,swap)<0)swap=[...following.key];
         if(cmp(swap,replicated)<0)swap=[...replicated];
-        lower=[...command.key];
+        // halo3.dll starts the put-away on the tick after the command (758 -> 759 in film 6eef7f40, every
+        // command switch of the recording player); the hand changes round(duration * 60) ticks after the command.
+        lower=[command.key[0]+1,-1];
         timing={commandKey:[...command.key],replicatedKey:[...replicated],bodyClip,bodyDuration:bodyMeta.duration,
          unresolved:'unit animation channel end tick (0x180399FFC) approximated by round(duration * 60)'};
+        // The fire simulation times the same switch as halo3.dll's weapon objects show it (put-away the tick
+        // after the command, hand change 2 * frames - 1 ticks later; recorder-fire-simulation.js
+        // recorderUnitActions): use its ticks, so the arms and the shots share one clock.
+        const simulated=recorderFire?.tracks?.get?.(track.id)?.switches?.find(s=>s.kind==='switch'&&s.tick===replicated[0]&&s.commandTick===command.key[0]);
+        if(simulated){lower=[simulated.start,-1];swap=[simulated.draw,-1];if(following&&cmp(following.key,swap)<0)swap=[...following.key];if(cmp(swap,replicated)<0)swap=[...replicated];
+         timing={commandKey:[...command.key],replicatedKey:[...replicated],bodyClip,putAwayTick:simulated.start,drawTick:simulated.draw,source:'recorder-fire-simulation switches'};}
        }
       }
       if(!lower){
@@ -255,7 +326,10 @@
       }
       if(cmp(lower,previousSwitch)<0)lower=[...previousSwitch];
       const source=explicit?'event':timing?'recorder-command/native-put-away':'inventory-transition';
-      const a=add('put_away','first_person put_away.JMM',from,lower,source,{swap,slot:prior.primary,sourceBit:explicit?.sourceBit??row.sourceBit,estimatedStart:!explicit&&!timing,...(timing?{nativeSwitch:timing}:{})});if(a){a.end=swap;a.poseDuration=Math.max(0,(swap[0]-lower[0])/rate);}
+      const a=add('put_away','first_person put_away.JMM',from,lower,source,{swap,slot:prior.primary,sourceBit:explicit?.sourceBit??row.sourceBit,estimatedStart:!explicit&&!timing,...(timing?{nativeSwitch:timing}:{})});// A put-away with a native start (film event or recorded command) plays at its authored rate and holds its last
+      // frame until the hand changes (Standoff bffc84a3 owner, command 1034: the BR root moves 1036-1043 and holds
+      // 1044-1045, hand change 1046). Only estimated starts are fitted to their window.
+      if(a){a.end=swap;if(a.estimatedStart)a.poseDuration=Math.max(0,(swap[0]-lower[0])/rate);}
       add('ready','first_person ready.JMM',to,swap,timing?'recorder-command/native-put-away':'inventory-transition',{swap,slot:row.primary,sourceBit:row.sourceBit,...(timing?{nativeSwitch:timing}:{})});switches.push({start:lower,swap,from,to});
      }
     }
@@ -283,16 +357,26 @@
    }
    // Recorder fire: slice/recorder-fire-simulation.js re-runs the weapon update (0x18035F828) from
    // the recorded commands; each fired 0x180366858 call is a shot (the film has no weapon_fire
-   // event for the recording machine's players). Bursts continue like recorded events above.
-   for(const shot of recorderFire?.shotsFor?.(track.id)||[]){
+   // event for the recording machine's players). Bursts continue like recorded events above. Other players'
+   // continuous-prediction shots (remoteShots) take the same path; their actions carry remoteShot.
+   for(const shot of [...(recorderFire?.shotsFor?.(track.id)||[]),...remoteShots(track.id)]){
     if(shot.empty)continue;
     const k=[shot.clock,shot.order],held=at(rows,k),slot=shot.weaponSlot,id=tags[shot.weaponTagIndex];
     if(!id||held?.primary!==slot&&held?.secondary!==slot)continue;
     const barrel=shot.barrel||0,definition=metadata.firingBursts?.[replay.map.sha256]?.[shot.weaponTagIndex]?.[barrel],burstKey=slot+':'+shot.weaponTagIndex+':'+barrel,prior=firingBursts.get(burstKey);
     const continuation=definition&&prior&&prior.count<definition.shots&&shot.clock-prior.clock<=Math.ceil(rate/definition.roundsPerSecond)+1;
     firingBursts.set(burstKey,{clock:shot.clock,count:continuation?prior.count+1:1});
-    if(!continuation)add('fire',barrel===1&&configuredClips(id,'chargedFire').length?configuredClips(id,'chargedFire')[0]:fireClip(id,shot.clock),id,k,'recorder-fire-simulation',{slot,sourceBit:null,reconstructed:true,payload:{barrel,rounds:shot.rounds},provenance:recorderFire.provenance});
+    if(!continuation)add('fire',barrel===1&&configuredClips(id,'chargedFire').length?configuredClips(id,'chargedFire')[0]:fireClip(id,shot.clock),id,k,'recorder-fire-simulation',{slot,sourceBit:null,reconstructed:true,payload:{barrel,rounds:shot.rounds},provenance:recorderFire.provenance,...(shot.remote?{remoteShot:true,shotSource:shot.source}:{})});
    }
+   // A switch that follows a held button: the press itself ends the running fire clip (film 6eef7f40, press
+   // applied on 7496: the brute shot's fire camera froze at -0.41 deg and eased to 0 over the 16-tick idle
+   // blend, eleven ticks before the put-away began).
+   for(const s of recorderFire?.tracks?.get?.(track.id)?.switches||[])if(s.heldFrom!=null)for(const a of candidates)if(a.kind==='fire'&&a.start[0]<s.heldFrom&&s.heldFrom<a.end[0])a.end=[s.heldFrom,-1];
+   // A switch taken back before the hand changed: halo3.dll still puts the weapon away and draws the same one
+   // again (film 6eef7f40: sniper put away on 10830, command back on 10840, its ready on 10841).
+   for(const s of recorderFire?.tracks?.get?.(track.id)?.switches||[])if(s.kind==='switch-back'){const id=tags[s.droppedTagIndex];if(!id)continue;
+    const a=add('put_away','first_person put_away.JMM',id,[s.start,-1],'recorder-command/native-put-away',{swap:[s.draw,-1],slot:s.from,reconstructed:true,nativeSwitch:{putAwayTick:s.start,drawTick:s.draw,source:'recorder-fire-simulation switch-back'}});if(a){a.end=[s.draw,-1];}
+    add('ready','first_person ready.JMM',id,[s.draw,-1],'recorder-command/native-put-away',{swap:[s.draw,-1],slot:s.from,reconstructed:true});}
    // Recorder throws: the authority machine sends unit_throw_initiate (0x1803B200B, event 0x10)
    // instead of receiving it, so the film has no initiate for the recorder. Action 0x38 starts
    // in the request tick when (0x1803B1A4C, unforced): current grenade type +0x292 != -1, its
@@ -301,12 +385,48 @@
    // +0x292 follows the command's requested type (+0x293, 0x180350F58) only while that type
    // is available (grenade selection 0x18034F0A4..F1A4); otherwise the previous type stays.
    {let current=-1;
+    // Recorder equipment throws (action 0x39, requests above). Start 0x1803B2740, unforced: no grenade throw
+    // active (0x180379CFC(unit, 0x38), 0x1803B2836) and no equipment throw active (0x1803B296B); the grenade
+    // start refuses while 0x39 runs (0x1803B1CAE), so both kinds share one ordered pass. The film does not carry
+    // the equipment type, its timer and charges (0x180384078, 0x18038414C) or the weapon and seat gates, but it
+    // does carry the outcome: an accepted spawner use keeps the equipment in the hand until the throw releases
+    // it (0x18038434C leaves [rbp+58h] clear, so nothing is consumed at the request), then the unit's replicated
+    // equipment changes. A request counts when the equipment held at the request leaves the unit after the
+    // request tick and no later than the throw animation's last frame; an instant type is consumed in the
+    // request tick and a refused request consumes nothing, so neither starts a throw. Measured request ->
+    // replicated loss, 9 recorder throws (Construct 93aa65da, Cyberdyne 6eef7f40, Snowbound 4b177c47): 26 ticks
+    // uninterrupted (unit clip keyframe 12 = 24 ticks, plus replication); 12..18 when the player's weapon switch
+    // 12..15 ticks in interrupts the throw (the commands show both switch presses; the equipment still deploys
+    // and the put-away follows from the switch simulation). A throw cut short by death before the release
+    // leaves no such row and is not presented.
+    const equipmentUnit=(replay.equipment?.units||[]).find(u=>u.datum===track.datum&&(!track.end||cmp(u.start,track.end)<0)&&(!u.end||cmp(track.start,u.end)<0));
+    const equipmentUse=request=>{
+     const states=equipmentUnit?.states||[],index=states.findLastIndex(s=>cmp(s.key,request.key)<=0),held=states[index];
+     if(!held?.heldDatum)return null;
+     const lost=states.slice(index+1).find(s=>s.heldDatum!==held.heldDatum);
+     return lost&&lost.key[0]>request.key[0]?{held,lost}:null;
+    };
     for(const request of throwRequests.filter(r=>r.trackId===track.id)){
+     if(request.equipment){
+      const use=equipmentUse(request),inv=at(rows,request.key),id=tags[weapon(inv)?.tagIndex];
+      if(!use||!id||candidates.some(a=>(a.kind==='grenade'||a.kind==='equipment')&&cmp(a.start,request.key)<=0&&throwActive(a,request.key)))continue;
+      const a=add('equipment',actionClip(id,'equipment',request.key[1]),id,request.key,'recorded-player-control',{slot:inv.primary,sourceBit:request.sourceBit,controlBit:4,nativeActionId:0x39,replicatedLossKey:[...use.lost.key],
+       payload:{throwType:1,equipmentDefinition:{group:'eqip',tagIndex:use.held.tagIndex}},unresolved:['equipment type, timer and charges (0x18038434C) are read from the replicated outcome, not the definition','weapon definition +0x18C bit 3 / +0x190 bit 1 (0x1803B27F1), unit +0x173 bit 0 and seat gates not in films']});
+      // The outcome must fall inside this throw: later than its last frame, the loss belongs to something else.
+      if(a&&!throwActive(a,[use.lost.key[0],-1]))candidates.splice(candidates.indexOf(a),1);
+      continue;
+     }
      const inv=at(rows,request.key),counts=inv?.grenades,id=tags[weapon(inv)?.tagIndex];
      if(!Array.isArray(counts))continue;
      if(Number.isInteger(request.requestedGrenade)&&request.requestedGrenade>=0&&counts[request.requestedGrenade]>0)current=request.requestedGrenade;
      if(current<0||!(counts[current]>0)||!id)continue;
-     if(candidates.some(a=>(a.kind==='grenade'||a.kind==='equipment')&&cmp(a.start,request.key)<=0&&cmp(request.key,a.end)<0))continue;
+     // "No throw already active": 0x180379CFC looks for action 0x38 in the unit's four action slots (unit +
+     // i16(+0x15E), 0x1C each, type at +4). The throw's update 0x1803B2058 keeps the slot in its last phase only
+     // while 0x18038CCB0 reports unit animation state 0x22 or 0x72, so the action lasts as long as the unit's
+     // throw animation: from its start through the tick its last frame shows (half a frame per tick, start +
+     // 2 * (frames - 1)), not the longer first-person clip. Standoff bffc84a3 owner: throw 128 (38 frames, last
+     // frame 202), next grenade edge 203 starts on 203 (engine overlay channel frame 0 at 203, projectile 223).
+     if(candidates.some(a=>(a.kind==='grenade'||a.kind==='equipment')&&cmp(a.start,request.key)<=0&&throwActive(a,request.key)))continue;
      add('grenade',actionClip(id,'grenade',request.key[1]),id,request.key,'recorded-player-control',{slot:inv.primary,sourceBit:request.sourceBit,controlBit:29,nativeActionId:0x38,
       payload:{throwType:0,grenadeType:current},unresolved:['weapon definition +0x18C bits 0x180 (0x1800E8914) and bit 3 (0x1803B1BBE) not exported','unit +0x173 bit 0, seat and 0x1801B04D4 gates not in films']});
     }}
@@ -319,6 +439,10 @@
    // until its allow_interruption marker) and the 1.1 s lunge cooldown. The ready animation is not a
    // unit action: recorded lunge damage follows edges made during it (asq_constru_38FB9233 13449,
    // 15248). The ready-for-use flag (+0x171 bit 0) is not recorded.
+   // Measured against MCC's own first-person hand node on the recorder's Gravity Hammer (Citadel 2E98E608 owner, state
+   // stream FPML, 12-07): counted from the control edge R, lunge damage lands at R + 7 with the unaimed clip running from R
+   // and no restart (9679 -> 9686), and after a dash the lunge clip restarts 8 ticks before the damage (6625 -> 6617,
+   // 8631 -> 8623). Both are the event-keyed counts plus RECORDER_LUNGE_LEAD: the edge precedes what a remote initiate reports.
    if(localSlots.has(track.slot)){
     let cooldownUntil=-Infinity;
     const requests=lungeRequests.filter(r=>r.trackId===track.id);
@@ -328,14 +452,14 @@
      if(covering.some(a=>['grenade','equipment','put_away'].includes(a.kind)))continue;
      if(covering.some(a=>a.kind==='melee'&&(request.key[0]-a.start[0])/rate<(a.markers.find(m=>m.type==='allow_interruption')?.seconds??a.duration)))continue;
      if(request.key[0]<cooldownUntil)continue;
-     const delay=attackTicks(id,LUNGE)+1,unaimedAttack=attackTicks(id,UNAIMED),next=requests[n+1];
+     const delay=attackTicks(id,LUNGE)+1+RECORDER_LUNGE_LEAD,unaimedAttack=attackTicks(id,UNAIMED)+RECORDER_LUNGE_LEAD,next=requests[n+1];
      const hit=lungeHits.find(h=>!claimedLungeHits.has(h)&&h.damageTagIndex===lunge.lungeDamage&&h.key[0]-request.key[0]>=Math.min(delay,unaimedAttack)&&h.key[0]-delay-request.key[0]<DASH_TICKS);
-     const later=hit&&next&&cmp(next.key,[hit.key[0]-delay,-1])<=0&&next.key[0]-request.key[0]>=(clipMeta(id,UNAIMED)?.duration??0)*rate;
+     const later=hit&&next&&next.key[0]<=hit.key[0]-Math.min(delay,unaimedAttack)&&next.key[0]-request.key[0]>=(clipMeta(id,UNAIMED)?.duration??0)*rate;
      const empty=Number.isFinite(w.age)&&w.age>=1,type=empty?1:hit&&!later?(hit.key[0]-request.key[0]===unaimedAttack?3:2):lunge.unaimed?3:1;
      // Type 1 (an empty weapon: E7EFC 0x1800E84ED turns bit 6 into the bit-5 melee) joins the strikes.
      if(type===1){meleeRequests.push({kind:'melee-request',key:[...request.key],update:request.update,sourceBit:request.sourceBit,controlBit:6,nativeActionId:0x3c,playerSlot:request.playerSlot,trackId:track.id,lifetime:track.lifetime,profileId:id,slot:inv.primary,source:'recorded-player-control',animationResolved:false,
       convertedFrom:empty?'control bit 6 on an empty weapon (0x1803636CC)':'control bit 6 without the unaimed lunge flag',unresolved:['native action acceptance/start']});continue;}
-     const action=addLunge(id,type,request.key,'recorded-player-control',{slot:inv.primary,sourceBit:request.sourceBit,controlBit:6,reconstructed:true,startSource:'recorded-player-control edge (E7C68 -> E7EFC 0x1800E8524 -> 0x180379C44)',
+     const action=addLunge(id,type,request.key,'recorded-player-control',{slot:inv.primary,sourceBit:request.sourceBit,controlBit:6,reconstructed:true,recorderLead:RECORDER_LUNGE_LEAD,startSource:'recorded-player-control edge (E7C68 -> E7EFC 0x1800E8524 -> 0x180379C44)',
       ...(hit&&!later?{}:{unresolved:['lock target (unit +0x21C/+0x224) not recorded: an edge without contact is presented as the unaimed lunge']})});
      if(action&&type===2)cooldownUntil=request.key[0]+LUNGE_COOLDOWN_TICKS;
     }
@@ -370,7 +494,7 @@
     // explicit, and do not invent a strike during the primary swing lock.
     for(const request of meleeRequests.filter(r=>r.trackId===track.id&&r.profileId==='gravity-hammer')){
      if(candidates.some(a=>a.kind==='melee'&&a.profileId===request.profileId&&Math.abs(a.start[0]-request.key[0])<=rate/4))continue;
-     const locked=candidates.some(a=>a.kind==='fire'&&/melee_lunge/.test(a.clip)&&a.profileId===request.profileId&&cmp(a.start,request.key)<=0&&request.key[0]-a.start[0]<(a.markers.find(m=>m.type==='allow_interruption')?.seconds??a.duration)*rate);
+     const locked=candidates.some(a=>(a.kind==='fire'||a.kind==='melee'&&a.meleeType>=2)&&/melee_lunge/.test(a.clip)&&a.profileId===request.profileId&&cmp(a.start,request.key)<=0&&request.key[0]-a.start[0]<(a.markers.find(m=>m.type==='allow_interruption')?.seconds??a.duration)*rate);
      if(locked)continue;
      const variants=meleeClips(request.profileId);if(!variants.length)continue;
      const variant=Math.abs(request.sourceBit??request.key[1])%variants.length;
@@ -384,8 +508,17 @@
    // flags 0x1D) are interrupted.
    if(localSlots.has(track.slot))for(const request of meleeRequests.filter(r=>r.trackId===track.id&&!r.consumed&&r.profileId&&r.profileId!=='gravity-hammer')){
     const covering=candidates.filter(a=>cmp(a.start,request.key)<=0&&cmp(request.key,a.end)<0);
-    if(covering.some(a=>['grenade','equipment','put_away','ready'].includes(a.kind)))continue;
-    if(covering.some(a=>a.kind==='melee'&&(request.key[0]-a.start[0])/rate<(a.markers.find(m=>m.type==='allow_interruption')?.seconds??a.duration)))continue;
+    // A drawn weapon's ready does not refuse it: halo3.dll started a rocket launcher melee 29 ticks into its
+    // ready (film 6eef7f40, press 28551: the weapon's busy word took the strike's 60 ticks on 28552 and the
+    // camera swung 1.49 deg).
+    if(covering.some(a=>['grenade','equipment','put_away'].includes(a.kind)))continue;
+    // The player's melee cooldown outlasts the strike: halo3.dll holds weapon +0x172 bit 6 (player +0x47/+0x48)
+    // from 6 ticks into a melee until the first-person clip's full length has passed (battle rifle 30 frames:
+    // ticks 6..59, sniper 35: 6..69, rocket launcher 42: 6..83), whatever weapon is then in hand, and refuses a
+    // press inside it (12575, 13 ticks into a sniper melee; 16744, 54 ticks after a battle rifle melee and 21
+    // ticks into the next weapon's ready).
+    const lastMelee=candidates.filter(a=>a.kind==='melee'&&cmp(a.start,request.key)<=0).at(-1);
+    if(lastMelee&&(request.key[0]-lastMelee.start[0])/rate<(clipMeta(lastMelee.profileId,lastMelee.clip)?.duration??lastMelee.duration))continue;
     const variants=meleeClips(request.profileId);if(!variants.length)continue;
     add('melee',variants[Math.abs(request.key[0])%variants.length],request.profileId,request.key,'recorded-player-control',{slot:request.slot,sourceBit:request.sourceBit,reconstructed:true,
      startSource:'recorded-player-control edge (E7C68 -> E7EFC 0x1800E83C3 -> 0x180379C44)',variantSource:'deterministic-control-edge',
@@ -416,12 +549,13 @@
       if(a){a.releaseKey=[...row.key];a.releaseAge=(row.key[0]-a.start[0])/rate;}
      }
     }
-     if(prior&&identity(prior)===identity(row)&&id&&metadata.profiles[id]?.actionClips?.fire&&Number.isFinite(w?.batteryPercent)&&Number.isFinite(old?.batteryPercent)&&w.batteryPercent<old.batteryPercent){
+     const remoteEcho=!!w&&remoteFired.has(track.id+':'+w.tagIndex);
+     if(prior&&identity(prior)===identity(row)&&id&&!remoteEcho&&metadata.profiles[id]?.actionClips?.fire&&Number.isFinite(w?.batteryPercent)&&Number.isFinite(old?.batteryPercent)&&w.batteryPercent<old.batteryPercent){
       // Charge weapons with a melee-lunge primary consume battery on impact.
       // When the fire event is absent, align the authored impact keyframe with
       // the recorded charge drop instead of leaving the swing at idle.
       const clip=fireClip(id,row.key[1]),m=clipMeta(id,clip),marker=m?.markers.find(m=>m.type==='primary_keyframe');
-      if(m&&marker&&!candidates.some(a=>a.kind==='fire'&&a.profileId===id&&Math.abs(a.start[0]-row.key[0])<=m.duration*rate)){
+      if(m&&marker&&!candidates.some(a=>(a.kind==='fire'||a.kind==='melee'&&a.meleeType>=2)&&a.profileId===id&&Math.abs(a.start[0]-row.key[0])<=m.duration*rate)){
        const boundary=switches.filter(s=>cmp(s.swap,row.key)<=0).at(-1)?.swap||track.start;
        const start=[Math.max(boundary[0],row.key[0]-marker.seconds*rate),-1];
        add('fire',clip,id,start,'battery-decrement',{slot:row.primary,sourceBit:row.sourceBit,estimatedStart:true,reconstructed:true,chargeUsed:old.batteryPercent-w.batteryPercent});
@@ -430,7 +564,7 @@
      // Sentinel Beam and Beam Rifle can consume battery without a surviving
      // weapon_fire event. The decrease proves use, while the exact onset and
      // animation variant remain estimated from this inventory interval.
-     if(prior&&identity(prior)===identity(row)&&['sentinel-gun','beam-rifle'].includes(id)&&Number.isFinite(w?.batteryPercent)&&Number.isFinite(old?.batteryPercent)&&w.batteryPercent<old.batteryPercent){
+     if(prior&&identity(prior)===identity(row)&&!remoteEcho&&['sentinel-gun','beam-rifle'].includes(id)&&Number.isFinite(w?.batteryPercent)&&Number.isFinite(old?.batteryPercent)&&w.batteryPercent<old.batteryPercent){
       const clip=fireClip(id,row.key[1]),m=clipMeta(id,clip);
       const recorded=events.some(e=>e.name==='weapon_fire'&&(e.payload?.weaponDefinition?.tagIndex??w.tagIndex)===w.tagIndex&&cmp(key(e),prior.key)>=0&&cmp(key(e),row.key)<=0);
       const recent=candidates.some(a=>a.kind==='fire'&&a.profileId===id&&row.key[0]-a.start[0]<m?.duration*rate);
@@ -440,8 +574,9 @@
       }
      }
      if(prior&&identity(prior)===identity(row)&&id&&metadata.profiles[id]?.ammoMode!=='battery'&&Number.isFinite(w?.loaded)&&Number.isFinite(old?.loaded)){
-     // Recorder weapons resolved by the fire simulation: a decrement is the server echo, not a shot.
-     if(w.loaded<old.loaded&&!recorderFire?.resolves?.(track.id,w.tagIndex)&&!candidates.some(a=>a.kind==='fire'&&a.profileId===id&&Math.abs(a.start[0]-row.key[0])<=2))
+     // Recorder weapons resolved by the fire simulation, and another player's weapon whose continuous-prediction
+     // shots it fired: a decrement is the echo of those shots, not a shot.
+     if(w.loaded<old.loaded&&!recorderFire?.resolves?.(track.id,w.tagIndex)&&!remoteEcho&&!candidates.some(a=>a.kind==='fire'&&a.profileId===id&&Math.abs(a.start[0]-row.key[0])<=2))
       add('fire',fireClip(id,row.key[1]),id,row.key,'inventory-decrement',{slot:row.primary,rounds:old.loaded-w.loaded,sourceBit:row.sourceBit});
      const reloadClip=old.loaded===0?'first_person reload_empty.JMM':'first_person reload_full.JMM',reloadMeta=clipMeta(id,reloadClip);
      const request=reloadRequests.filter(r=>r.trackId===track.id&&r.slot===row.primary&&r.profileId===id&&cmp(r.key,row.key)<0&&row.key[0]-r.key[0]<=reloadMeta?.duration*rate&&!rows.some(i=>cmp(i.key,r.key)>=0&&cmp(i.key,row.key)<=0&&identity(i)!==identity(row))).at(-1);
@@ -549,7 +684,10 @@
      // burst. A confirmed release locks its windup against those requests.
      // The recorder fire simulation replays a held trigger without the unit's throw: its shots inside a
      // confirmed windup spent no replicated rounds (Snowbound 15714 and 28710), so they do not cancel it.
-     if(prev.kind==='grenade'&&prev.projectileDatum&&prev.profileId===a.profileId&&(['reload','empty'].includes(a.kind)||a.kind==='fire'&&a.source==='recorder-fire-simulation')&&cmp(a.start,prev.releaseKey)<0){prev.suppressedRequests=(prev.suppressedRequests||0)+1;continue;}
+     if(prev.kind==='grenade'&&prev.projectileDatum&&prev.profileId===a.profileId&&(['reload','empty'].includes(a.kind)||a.kind==='fire'&&a.source==='recorder-fire-simulation')&&cmp(a.start,prev.releaseKey)<0){prev.suppressedRequests=(prev.suppressedRequests||0)+1;suppressRemoteShot(a,rows);continue;}
+     // For another player the simulation runs the barrels only: no melee, throw, switch or reload state (recorder-fire-
+     // simulation.js, remote), so its shots inside such an action are not evidence the weapon fired and do not cut it.
+     if(a.kind==='fire'&&a.remoteShot&&prev.kind!=='fire'){prev.suppressedRequests=(prev.suppressedRequests||0)+1;suppressRemoteShot(a,rows);continue;}
      // A repeated initiate before a confirmed world release must not restart
      // the hand windup. A distinct recorded projectile remains a distinct throw.
      if(prev.kind==='grenade'&&a.kind==='grenade'&&prev.profileId===a.profileId&&prev.payload?.grenadeType===a.payload?.grenadeType&&prev.releaseKey&&cmp(a.start,prev.releaseKey)<0&&(!a.projectileDatum||a.projectileDatum===prev.projectileDatum)){
@@ -569,7 +707,7 @@
      prev.cancelledBy=a.id;prev.end=[...a.start];
     }
     if(prev&&cmp(a.start,prev.end)<=0){
-     const age=Math.max(0,(a.start[0]-prev.start[0])/rate);
+     const engineStart=x=>x.start[0]+(['event','recorded-player-control','recorded-melee-damage'].includes(x.source)||x.requestSource==='recorded-player-reload-edge'?1:0),age=Math.max(0,(engineStart(a)-engineStart(prev))/rate);/* engine clock: a film-keyed action starts one tick after its key (preview.js firstPersonEngineAction) */
      a.blendFrom={clip:prev.clip,kind:prev.kind,profileId:prev.profileId,age,duration:prev.duration,poseDuration:prev.poseDuration,releaseAge:prev.releaseAge,markers:prev.markers,bodyClip:prev.bodyClip,bodyMetadata:prev.bodyMetadata,blendFrom:age<.06?prev.blendFrom:null,chained:true};
      a.previousId=prev.id;prev.nextId=a.id;
     }
@@ -629,7 +767,7 @@
   }
   function setAcceptedState(state){acceptedState=state&&typeof state.magazineAt==='function'?state:null;anchorRecorderReloads();}
   if(options.acceptedState)setAcceptedState(options.acceptedState);
-  return {all,tracks,sample,rate,meleeRequests,setAcceptedState};
+  return {all,tracks,sample,rate,meleeRequests,setAcceptedState,suppressedRemoteShots};
  }
  return {create,meleeDamageRoutes,at,compare:cmp};
 });

@@ -10,7 +10,7 @@
   const levels=[];let offset=0;
   for(let i=0;i<=metadata.mipmaps;i++){let width=Math.max(1,metadata.width>>i),height=Math.max(1,metadata.height>>i);if(format!==11){width=(width+3)&~3;height=(height+3)&~3;}const size=width*height*(format===11?4:format===14?.5:1);levels.push({width,height,offset,size});offset+=size;}
   if(offset!==bytes.length-148)throw new Error('Original material mip payload size mismatch');
-  if(![1,3].includes(metadata.curveValue))throw new Error('Native material curve not yet bound');
+  if(!Number.isInteger(metadata.curveValue))throw new Error('Native material curve byte required');
   return {...metadata,levels,data:bytes.subarray(148)};
  }
  function bc1(data,o,x,y){
@@ -26,16 +26,32 @@
   if(texture.formatValue===11){const o=level.offset+(y*level.width+x)*4;color=[data[o+3],data[o+2],data[o+1],data[o]];}
   else{const o=level.offset+(Math.floor(y/4)*(level.width/4)+Math.floor(x/4))*(texture.formatValue===14?8:16);color=texture.formatValue===14?bc1(data,o,x&3,y&3):lightmaps.decodeBc3(data,o,x&3,y&3);}
   color=color.map(v=>div(v,255));
+  // halo3.dll 18024767B..180247852: switch on the bitmap curve byte (+0x15). 1 = the four-segment
+  // xRGB decode below; 2 = c * |c| (1802476DA); 5 = powf(c, 2.2) (180247697, 18084710C);
+  // every other value (0, 3, 4) leaves the channels as sampled.
+  if(texture.curveValue===2)for(let i=1;i<4;i++)color[i]=mul(Math.abs(color[i]),color[i]);
+  else if(texture.curveValue===5)for(let i=1;i<4;i++)color[i]=f(Math.pow(color[i],f(2.200000047683716)));
   if(texture.curveValue===1)for(let i=1;i<4;i++){const c=color[i];color[i]=Math.max(div(sub(c,0),4.000039100646973),div(sub(c,.12499412149190903),2.0000314712524414),div(sub(c,.25000351667404175),1.0000157356262207),div(sub(c,.49999216198921204),.5000078082084656));}
   return color;
  }
- function create({materials,textureManifest,readBinary}){
+ // 2a392c: an identity transform index (0xFF) skips the overlays entirely; otherwise each overlay
+ // replaces a component of the authored transform (2892fc value through 2a3a6e's switch, object -1).
+ // Named inputs need a render-method callback and frame index needs the texture route: neither is
+ // authored on a queryable texture in the shipped maps, so they stay explicit failures.
+ function transformOf(property,t,animation){
+  if((t.TextureTransformConstantIndex&255)===255)return [1,1,0,0];
+  const base=property.RealConstants[t.TextureTransformConstantIndex].Values,overlay=t.TextureTransformOverlayIndices.Integer,count=overlay>>>10;if(!count)return base;
+  if(!animation)throw new Error('Animated native texture query requires runtime overlay values');
+  const first=overlay&1023,transform=Array.from(base).slice(0,4);
+  for(let i=first;i<first+count;i++){const fn=property.Functions[i];if(!fn||fn.InputName.value!==0||fn.RangeName.value!==0||![2,3,4,5,6].includes(fn.Type.value))throw new Error('Unsupported native texture query overlay');animation.apply(transform,fn);}
+  return transform;
+ }
+ function create({materials,textureManifest,readBinary,animation=null}){
   const loaded=new Map(),records=new Map();for(const t of textureManifest.textures){if(!records.has(t.tagId))records.set(t.tagId,[]);records.get(t.tagId)[t.submap]=t;}
   function query(property,index,uv,mip){
    const qi=property.QueryableProperties[index];if(qi===-1)return null;
    const t=property.TextureConstants[qi];if(!t)throw new Error('Authored material query texture missing');if(!t.Bitmap||t.Bitmap.id===-1)return null;
-   if(t.TextureTransformOverlayIndices.Integer>>>10)throw new Error('Animated native texture query requires runtime overlay values');
-   const transform=(t.TextureTransformConstantIndex&255)===255?[1,1,0,0]:property.RealConstants[t.TextureTransformConstantIndex].Values;
+   const transform=transformOf(property,t,animation);
    const transformed=[add(mul(uv[0],transform[0]),transform[2]),add(mul(uv[1],transform[1]),transform[3])],images=records.get(t.Bitmap.id);
    if(!images?.length)throw new Error('Original query texture resource missing');const record=images[Math.max(0,Math.min(images.length-1,t.BitmapIndex))];if(!record)throw new Error('Original query texture submap missing');
    if(!loaded.has(record.file))loaded.set(record.file,readDds(readBinary(record.file),record));return sample(loaded.get(record.file),transformed,mip,false);

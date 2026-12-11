@@ -12,7 +12,7 @@
 //  tag_test 140E00C80: wind_texture = wind "gust noise bitmap" (DXN -> BC5_SNORM, halo3.dll 180801D30),
 //    sampler 0 address wrap (1408A3770(0,0,0,0)) and linear filter (1408A3860(0,2)).
 // The per-vertex math is decorators.hlsl default_vs; simple dynamic lights stay at the native-safe
-// empty list (halo3-simple-lights.js: CPU light fill untraced), so DYNAMIC_LIGHTS adds zero.
+// empty list (CPU light fill untraced), so DYNAMIC_LIGHTS adds zero.
 (function(root){
  'use strict';
  const f=Math.fround;
@@ -50,7 +50,11 @@ bool h3DecoratorVertex(inout vec3 world,inout vec3 normal,inout vec3 light){
  vec4 ip=texelFetch(decoratorInstanceData,h3DecoratorTexel(instance*2),0),q=texelFetch(decoratorInstanceData,h3DecoratorTexel(instance*2+1),0);
  decoratorFade=clamp(length(ip.xyz-decoratorCamera)*decoratorLod.x+decoratorLod.y,0.,1.);
  if(decoratorFade<=${ALPHA_TEST.toFixed(7)})return false;
- vec3 v=vd.xyz;float motion=ip.w,heightScale=1.;vec2 wind=vec2(0.);
+ // halo3.dll 18027FD78 -> 18028E990 (its only caller): render_decorators uploads the render
+ // model's position compression bounds (PositionCompression 0x220000) with scale AND offset
+ // multiplied by 2.0 (1808470EC), "max scale of 2.0 is built into vertex compression"
+ // (decorators.hlsl). The extracted model-space positions use the unscaled bounds.
+ vec3 v=vd.xyz*2.;float motion=ip.w,heightScale=1.;vec2 wind=vec2(0.);
  if(decoratorFlags.x>.5){wind=textureLod(decoratorWind,ip.xy*decoratorWindData.z+decoratorWindData.xy,0.).xy*decoratorWindData2.z+decoratorWindData2.xy;
   motion*=clamp(v.z,0.,1.);wind*=motion;float h2=dot(q,q)*v.z+.01;heightScale=sqrt(h2/(h2+dot(wind,wind)));}
  if(decoratorFlags.y>.5){float phase=v.z*decoratorWaveFlow.w+decoratorWindData2.w*decoratorWaveFlow.z+dot(ip.xy,decoratorWaveFlow.xy);v.x+=motion*clamp(abs(v.z),0.,1.)*sin(phase);}
@@ -64,7 +68,7 @@ bool h3DecoratorVertex(inout vec3 world,inout vec3 normal,inout vec3 light){
 float h3DecoratorContrast(){return decoratorShaded?clamp(decoratorShade,0.,1.)*decoratorContrast.y+decoratorContrast.x:1.;}
 `;
 
- function bytes(base64){return Uint8Array.from(atob(base64),c=>c.charCodeAt(0));}
+ function bytes(base64){return (r=>{const b=new Uint8Array(r.length);for(let i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b;})(atob(base64));}
 
  class Halo3Decorators{
   // get(name, binary) is the scene resource reader. Returns null for a scene without decorators.

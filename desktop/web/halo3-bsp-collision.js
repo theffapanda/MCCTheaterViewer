@@ -103,9 +103,12 @@ function instanceCandidate(bsp,instance,ray,{queryFlags,lightmapRecords=null}){
  if(instance.flags&2||(queryFlags&1024)&&(instance.flags&4)||bsp.surfaces.length===0)return null;
  if((queryFlags&64)&&lightmapRecords!==null&&(instance.index<0||instance.index>=lightmapRecords.length||lightmapRecords[instance.index]===-1))return null;
  if(!sphereCandidate(ray.origin,ray.direction,instance.center,instance.radius))return null;
- if((queryFlags&16)&&instance.hasRenderBsp)throw Error('Native alternate instance render BSP must be explicitly resolved');
- const result=castInstance(bsp,instance.transform,ray);if(!result.hit)return null;
- const t=instance.transform.map(f),p=bsp.planes[result.plane],normal=[1,2,3].map(i=>add(add(mul(p[1],t[i+3]),mul(p[0],t[i])),mul(p[2],t[i+6])));
+ // 1fd054-1fd077 (16a46c with r9b=1): query flag 0x10 casts element 0 of the definition's render BSP
+ // block (+0x74/+0x78) when that block is not empty, in place of the inline collision BSP (+0x14).
+ // The surface-count rejection above (1fc398) stays on the inline BSP.
+ const target=(queryFlags&16)&&instance.renderBsp?instance.renderBsp:bsp;
+ const result=castInstance(target,instance.transform,ray);if(!result.hit)return null;
+ const t=instance.transform.map(f),p=target.planes[result.plane],normal=[1,2,3].map(i=>add(add(mul(p[1],t[i+3]),mul(p[0],t[i])),mul(p[2],t[i+6])));
  const distance=add(add(add(mul(t[11],normal[1]),mul(t[10],normal[0])),mul(t[12],normal[2])),mul(p[3],t[0]));
  return {...result,instance:instance.index,worldPlane:[...normal,distance].map(v=>result.flipped?-v:v)};
 }

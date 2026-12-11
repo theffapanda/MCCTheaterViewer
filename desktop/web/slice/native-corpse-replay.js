@@ -1,18 +1,20 @@
 import * as T from './three.module.js';
 import {createBakeRig} from './ragdoll-bake-core.js';
 import {replicatedCorrectionPlan,haloMatrixFromColumns,deathEntryBlendWeight,blendDeathEntry} from './corpse-ragdoll-gate.js';
-export const NATIVE_CORPSE_VERSION='authored-native-corpse-v9';
+import {SPECIAL_DEATH_IMPULSE,SPECIAL_DEATH_DEFINITION_LIMIT,specialDeathBody,specialDeathDraws,specialDeathImpulse,deathDamageAcceleration} from './special-death-impulse.js';
+export const NATIVE_CORPSE_VERSION='authored-native-corpse-v11';
 // Helper capability for the queue-time replicated object update (57A24/57EA0).
-export const NATIVE_CORPSE_REPLICATED_CORRECTION='h3-object-update-57a24-v2';
+const NATIVE_CORPSE_REPLICATED_CORRECTION='h3-object-update-57a24-v3';
 // Helper capability for the powered relaxation ragdoll (B25580/B259C0/B251C0/B25B30).
 export const NATIVE_CORPSE_RAGDOLL_RELAXATION='h3-ragdoll-relaxation-v1';
-export const NATIVE_CORPSE_CONTACT_RESPONSE='h3-surface-material-v1';
+export const NATIVE_CORPSE_MASS_SCALED_SPIN='h3-mass-scaled-spin-15fb18-v1';
+const NATIVE_CORPSE_CONTACT_RESPONSE='h3-surface-material-v1';
 function verifyContactResponse(opened){if(opened.identity?.result?.contactResponse!==NATIVE_CORPSE_CONTACT_RESPONSE)throw Error('Native corpse per-surface contact response unavailable');}
 // The Spartan corpse model is selected by tag name from each map's own PHMO
 // registry. Tag indices differ per map (Guardian 7777, Zanzibar 608, ...).
 export const CORPSE_PHYSICS_MODEL='objects\\characters\\masterchief\\masterchief';
 // mp_elite.model -> objects\characters\elite\elite.phmo (H3EK). Optional per map.
-export const CORPSE_PHYSICS_MODELS=Object.freeze({spartan:CORPSE_PHYSICS_MODEL,elite:'objects\\characters\\elite\\elite'});
+const CORPSE_PHYSICS_MODELS=Object.freeze({spartan:CORPSE_PHYSICS_MODEL,elite:'objects\\characters\\elite\\elite'});
 // Authored rigid-body flags (bit0 no collisions w/self, bit1 only collide w/env):
 // masterchief.phmo bodies are 3, elite.phmo bodies are 1 (H3EK physics_model XML).
 const CORPSE_BODY_FLAGS=Object.freeze({spartan:3,elite:1});
@@ -23,7 +25,7 @@ const nativeMotionTypes=Object.freeze({Sphere:2,StabilizedSphere:4,Box:3,Stabili
 // captured runtime selection or a synchronized MCC death checkpoint.
 // Authored PHMO motors are switched on at construction (H3EK 477CD0 -> A4090 /
 // 7B9D0; retail 1635FD / 1637FC) whenever the bake also runs their relaxation.
-export const CORPSE_POLICY=Object.freeze({quality:7,collisionFilter:65536,motorsEnabled:'with-relaxation',entryFlags:8,collisionPolicy:'authored-corpse-no-self'});
+const CORPSE_POLICY=Object.freeze({quality:7,collisionFilter:65536,motorsEnabled:'with-relaxation',entryFlags:8,collisionPolicy:'authored-corpse-no-self'});
 // Ragdoll activation linear velocity (H3EK b25ce0). Before rebuilding the
 // component it saves the root body's cached velocity (47b760: body record +34),
 // refreshed only at registration and pre-force (15d8f0). Before the ragdoll a
@@ -37,10 +39,6 @@ export const CORPSE_POLICY=Object.freeze({quality:7,collisionFilter:65536,motors
 // b25ce0 keeps the object operand only when its float32 squared speed is
 // strictly greater (b25eee comiss/cmova); a tie keeps the cache. The angular
 // pointer is null, so no spin is assigned here.
-const squaredSpeed=v=>{const [x,y,z]=v.map(Math.fround);return Math.fround(Math.fround(Math.fround(x*x)+Math.fround(y*y))+Math.fround(z*z));};
-export function selectActivationVelocity(objectVelocity,cachedVelocity){
- return squaredSpeed(objectVelocity)>squaredSpeed(cachedVelocity)?{velocity:[...objectVelocity],selected:'object'}:{velocity:[...cachedVelocity],selected:'cached-root-body'};
-}
 // Powered ragdoll relaxation inputs (docs/death-native-delta-2026-10-27.md).
 // B251C0 drives each motorised joint toward node B's relaxation_poses rotation
 // relative to its default, evaluated inside B259C0 (A3E5A0 with +460 bit 9
@@ -52,6 +50,17 @@ export function selectActivationVelocity(objectVelocity,cachedVelocity){
 // state request takes no blend of its own (695EB0 flags 4 -> 694420 fallback ->
 // 691910 at 691CBD); a death entry blend still running (aaa020) mixes in the
 // captured `living` pose at the phase of the selection. `bones` (rig order).
+// The tables from the compact inputs preview.js sends a bake worker (corpseRelaxationRequest): bone names, the gate
+// rig's local quaternions, the living pose's node names, quaternions, positions and scales (what blendDeathEntry reads), gate
+// ticks and the tick rate. Built on the render thread these tables were tens of MB of nested arrays per corpse,
+// built and structured-cloned there (the 1 GB / 30 s heap growth and the 50-400 ms collections of the 11-20 hitch
+// census); the worker builds them on its own heap from the same assets.
+export function relaxationFromInputs(set,inputs,T){
+ if(!set?.relax)return {omitted:'death bundle lacks relaxation_poses'};
+ const gate=new Map(inputs.bones.map((name,i)=>[name,new T.Quaternion().fromArray(inputs.gateLocals[i])]));
+ const living=inputs.living?{nodes:inputs.living.nodes.map(name=>({name})),poses:inputs.living.q.map((a,i)=>{const p=inputs.living.p[i];return {q:{x:a[0],y:a[1],z:a[2],w:a[3]},p:{x:p[0],y:p[1],z:p[2]},s:inputs.living.s[i]};})}:null;
+ return relaxationTables({evaluator:set.evaluator,defaults:set.defaults,relax:set.relax,bones:inputs.bones,gateLocal:name=>gate.get(name),living,gateTicks:inputs.gateTicks,rate:inputs.rate});
+}
 export function relaxationTables({evaluator,defaults,relax,bones,gateLocal,living=null,gateTicks,rate}){
  const names=defaults.nodes.map(n=>n.name),index=new Map(names.map((n,i)=>[n,i]));
  const root=index.get('pelvis'),markerNode=index.get(relax.bodyMarker.node),chainNodes=[];
@@ -72,10 +81,32 @@ export function relaxationTables({evaluator,defaults,relax,bones,gateLocal,livin
 }
 // Bakes are independent: each runs in its own fresh helper world, so running
 // several at once changes only when a result is ready, never its contents.
-// Two slots and one warm world keep the look-ahead ahead of the ragdoll gates
-// without stacking helper CPU load onto death-heavy moments.
-export const NATIVE_CORPSE_BAKE_CONCURRENCY=2;
-const WARM_WORLDS=1,STEPS_PER_EXECUTE=60;
+// The host bridge runs each session's exchange on its own pool thread
+// (NativePhysicsBridge.Exchange), so bakes in separate helpers overlap fully;
+// while replies were handled on the window thread they ran one after the other
+// and two slots were all that paid off. Helpers run at BelowNormal priority.
+// Opening a world (helper start plus
+// static map world, about 0.7 s) costs three times the 300-tick bake itself
+// (0.17-0.24 s in the helper, Construct), and every bake consumes one world.
+// With one warm world
+// the second bake of each pair, and every bake of a burst, waited on an open
+// (2 at once: 0.60/0.84 s; 4: up to 1.45 s). Three idle worlds cover a pair
+// plus the first bake of the next while refills open. An idle helper uses no
+// CPU and 110-180 MB. Every bake that takes a spare starts its refill at once,
+// so a burst has one open in flight per running bake without more idle spares.
+// 11-25: six slots with three warm worlds meant up to nine helper starts in flight while the rest-of-film look-ahead
+// ran (Guardian FDB647AF: 81 helper processes in 35 s, host at 6-8 cores, system 40-83 % beside two games, presents
+// 100-250 ms late). Three slots and two warm worlds halve that; bodies waiting to be shown still go first (release()).
+export const NATIVE_CORPSE_BAKE_CONCURRENCY=3;
+// Session budget. The bridge keeps at most sixteen helper sessions and kills
+// the oldest when one more opens (NativePhysicsBridge.MaxSessions). A lifetime
+// extension that gives its slot to a waiting prefix keeps its world open, so
+// unbounded yielding stacked parked extensions until the bridge killed them
+// mid-bake (corpses then stayed at their 300-tick pose). Six running bakes,
+// three warm worlds and at most three parked extensions are twelve; the rest
+// of the cap covers spares still closing after a map change.
+const WARM_WORLDS=2,STEPS_PER_EXECUTE=60,PARKED_EXTENSIONS=3;
+const sessionLost=error=>/no longer live/.test(error?.message??'');
 // Bake horizon (gap #37). MCC keeps simulating a ragdoll and applying the
 // film's corpse updates (57A24) for the corpse's whole life. The first 300
 // ticks are baked and published exactly as before, so a corpse that crosses its
@@ -90,8 +121,58 @@ const WARM_WORLDS=1,STEPS_PER_EXECUTE=60;
 // The extension keeps its bake slot until it finishes (measured on Construct:
 // about +0.2 s per corpse, at most 1.05 s); playback never waits on it.
 export const NATIVE_CORPSE_PUBLISHED_TICKS=300;
+// Helper capability: keyframed authored bodies (create-authored-body with motion 6 + the "keyframe" operation).
+export const NATIVE_CORPSE_KEYFRAMED_BODIES='h3-keyframed-authored-bodies-v1';
+// Machines and hinged objects in the corpse world. The world held the map's static collision only, so a body fell
+// through a gate, the Last Resort wheel or the lowered crane (measured on film 4E338FF4: a corpse lies still for 5000
+// ticks 0.08 wu above the lowered crane span). payload.machineBodies (machine-collision.js machineBodyTimeline) lists
+// the objects near the corpse with their node world matrices over the bake; each rigid body of the object's authored
+// physics model becomes a body at its node: keyframed (motion 6, quality 1), or fixed (7, 0) when the model authors it
+// fixed or without a usable inertia. Before each step a body whose pose changes is taken to its pose of that tick with
+// the velocities that carry it to the next (the "keyframe" operation), so a corpse on it is carried.
+// Not the game's: the collision filter (0: the body collides as the map does; the engine's object groups are not hosted),
+// and the poses are the viewer's (animation channel or hinge swing), not a simulated device.
+function machineBodyPlan(machines,objectPhysics,models,life,tickRate){
+ const bodies=[],skipped=[];let lastMove=0;
+ const spd=a=>{const d=a[0][0]*(a[1][1]*a[2][2]-a[1][2]*a[2][1])-a[0][1]*(a[1][0]*a[2][2]-a[1][2]*a[2][0])+a[0][2]*(a[1][0]*a[2][1]-a[1][1]*a[2][0]);
+  return a.flat().every(Number.isFinite)&&Math.abs(a[0][1]-a[1][0])<1e-5&&Math.abs(a[0][2]-a[2][0])<1e-5&&Math.abs(a[1][2]-a[2][1])<1e-5&&a[0][0]>0&&a[0][0]*a[1][1]-a[0][1]*a[1][0]>0&&d>0;};
+ const leaf=(model,type,index,depth=0)=>{const array={Sphere:'Spheres',Pill:'Pills',Box:'Boxes',Polyhedron:'Polyhedra',List:'Lists',Mopp:'Mopps'}[type],s=model[array]?.[index];if(!s||depth>8)return null;
+  if(type==='Mopp')return leaf(model,s.Child?.Shape?.Type?.name,s.Child?.Shape?.Index,depth+1);
+  if(type==='List'){let start=0;for(let i=0;i<index;i++)start+=model.Lists[i].ChildShapesSize;const c=model.ListShapes?.[start]?.Shape;return c?leaf(model,c.Type?.name,c.Index,depth+1):null;}
+  return s;};
+ for(const m of machines){
+  const tagIndex=objectPhysics.get(m.object),model=models.get(tagIndex)?.definition;if(!model){skipped.push({id:m.id,reason:'no exported physics model'});continue;}
+  model.RigidBodies.forEach((b,i)=>{
+   const name=model.Nodes?.[b.Node]?.Name,node=m.nodes.indexOf(name),shape=leaf(model,b.ShapeType?.name,b.ShapeIndex);
+   if(node<0||!shape){skipped.push({id:m.id,body:i,reason:node<0?'node not in the posed model':'shape unsupported'});return;}
+   const poses=m.frames.map(f=>{const e=f.worlds,o=node*16,x=new T.Vector3(e[o],e[o+1],e[o+2]),y=new T.Vector3(e[o+4],e[o+5],e[o+6]),z=new T.Vector3(e[o+8],e[o+9],e[o+10]);
+    if(![x,y,z].every(axis=>Math.abs(axis.length()-1)<.01)||!e.subarray(o,o+16).every(Number.isFinite))return null;
+    x.normalize();z.normalize();y.crossVectors(z,x).normalize();z.crossVectors(x,y);
+    return {sample:f.sample,position:[e[o+12],e[o+13],e[o+14]],forward:x.toArray(),up:z.toArray(),rotation:new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(x,y,z)).normalize()};});
+   // A node the pose hides (a destroyed region: the crane's shot pin) has no body.
+   if(poses.some(p=>!p)){skipped.push({id:m.id,body:i,reason:'node hidden (scaled) or not finite in the pose'});return;}
+   // Runs of one node pose: other nodes of the object may change while this one stands.
+   const runs=poses.filter((p,k)=>!k||p.position.some((v,a)=>v!==poses[k-1].position[a])||Math.abs(p.rotation.dot(poses[k-1].rotation))<1-1e-12);
+   const inertia=[vector(b.InertiaTensorX),vector(b.InertiaTensorY),vector(b.InertiaTensorZ)],keyframed=b.MotionType?.name!=='Fixed'&&b.Mass>0&&spd(inertia);
+   if(runs.length>1)lastMove=Math.max(lastMove,runs.at(-1).sample);
+   bodies.push({lifetime:life+':machine:'+m.id+':'+i,tagIndex,bodyIndex:i,runs,samples:runs.map(r=>r.sample),
+    state:{position:runs[0].position,rotation:runs[0].rotation.toArray(),velocity:[0,0,0],angularVelocity:[0,0,0]},
+    runtime:{motionType:keyframed?6:7,quality:keyframed?1:0,collisionFilter:0,friction:Number.isFinite(shape.Friction)?shape.Friction:0,restitution:Number.isFinite(shape.Restitution)?shape.Restitution:0}});
+  });
+ }
+ const runAt=(body,sample)=>{let lo=0,hi=body.samples.length-1;while(lo<hi){const mid=(lo+hi+1)>>1;if(body.samples[mid]<=sample)lo=mid;else hi=mid-1;}return body.runs[lo];};
+ // Operations before the step of tick t (sample t -> t+1).
+ const operationsAt=tick=>{const ops=[];
+  for(const body of bodies){if(body.runs.length<2)continue;
+   const a=runAt(body,tick),b=runAt(body,tick+1),before=runAt(body,Math.max(0,tick-1));if(a===b&&before===a)continue;
+   const dq=b.rotation.clone().multiply(a.rotation.clone().invert());if(dq.w<0)dq.set(-dq.x,-dq.y,-dq.z,-dq.w);
+   const s=Math.hypot(dq.x,dq.y,dq.z),angle=2*Math.atan2(s,dq.w),turn=s>1e-12?[dq.x/s*angle*tickRate,dq.y/s*angle*tickRate,dq.z/s*angle*tickRate]:[0,0,0];
+   ops.push({op:'keyframe',lifetime:body.lifetime,position:a.position,forward:a.forward,up:a.up,velocity:b.position.map((v,k)=>(v-a.position[k])*tickRate),angularVelocity:turn});
+  }return ops;};
+ return {bodies,skipped,lastMove,operationsAt,ids:new Set(bodies.map(b=>b.lifetime))};
+}
 export class NativeCorpseBakeCache{
- constructor(native,config){this.native=native;this.config=config;this.clients=[this];this.cache=new Map();this.active=0;this.waiting=[];this.demand=new Set();this.generation=0;this.sequence=0;this.status='uninitialized';this.spares=[];this.claimed=new WeakSet();this.worldStats={opened:0,spareUsed:0,spareLost:0};}
+ constructor(native,config){this.rawNative=native;this.native=async(name,args)=>{const r=await native(name,args);return r&&typeof r==='object'&&r.__rawJson!==undefined?JSON.parse(r.__rawJson):r;};this.config=config;this.clients=[this];this.cache=new Map();this.active=0;this.waiting=[];this.demand=new Set();this.generation=0;this.sequence=0;this.status='uninitialized';this.spares=[];this.claimed=new WeakSet();this.worldStats={opened:0,spareUsed:0,spareLost:0,sessionLost:0,parked:0};this.parked=0;this.models=new Map();}
  // First-use cost: each world open starts a helper process and builds the
  // static map world (about 1 s warm, plus the one-time NativeWorldAssets
  // export when cold). A world whose only operation was the read-only PHMO
@@ -116,21 +197,31 @@ export class NativeCorpseBakeCache{
   }
  }
  closeSpare(){const spares=this.spares;this.spares=[];for(const spare of spares)spare.then(o=>this.native('native-world-close',{session:o.session}),()=>{}).catch(()=>{});}
- // A seek changes demand, not immutable physics inputs. Current prefixes precede
- // stale look-ahead prefixes, and every prefix precedes a lifetime extension.
+ // A seek changes demand, not immutable physics inputs. `lives` are the bodies
+ // the current frame is waiting to show. Their prefixes come first; an
+ // extension that gave them its slot resumes next (its world stays open while
+ // it waits, and the body it completes may be on screen); look-ahead prefixes
+ // follow, and an extension that has not started comes last.
  prioritize(lives){this.demand=new Set(lives);}
- slot(life,extension=false){
+ slot(life,extension=false,resume=false){
   if(this.active<NATIVE_CORPSE_BAKE_CONCURRENCY){this.active++;return Promise.resolve();}
-  return new Promise(resolve=>this.waiting.push({resolve,life,extension}));
+  return new Promise(resolve=>this.waiting.push({resolve,life,extension,resume}));
  }
  release(){
-  const rank=job=>job.extension?2:this.demand.has(job.life)?0:1;
+  const rank=job=>job.extension?job.resume?0.5:2:this.demand.has(job.life)?0:1;
   let best=0;for(let i=1;i<this.waiting.length;i++)if(rank(this.waiting[i])<rank(this.waiting[best]))best=i;
   const next=this.waiting.splice(best,1)[0];if(next)next.resolve();else this.active--;
  }
- async yieldExtension(life){if(this.waiting.length){this.release();await this.slot(life,true);}}
+ // Only a body waiting to be shown is worth a parked world: a look-ahead
+ // prefix or another extension is not, and parking for those never drained
+ // while the rest of the film was baking.
+ async yieldExtension(life){
+  if(this.parked>=PARKED_EXTENSIONS||!this.waiting.some(job=>!job.extension&&this.demand.has(job.life)))return;
+  this.parked++;this.worldStats.parked++;
+  try{this.release();await this.slot(life,true,true);}finally{this.parked--;}
+ }
  async initialize(identity){
-  this.cancel();this.mapIdentity=identity;this.cache.clear();this.physicsModelTag=null;this.physicsModelTags={spartan:null,elite:null};
+  this.cancel();this.mapIdentity=identity;this.cache.clear();this.models.clear();this.physicsModelTag=null;this.physicsModelTags={spartan:null,elite:null};
   // Opening a world proves the installed map has native collision assets; the
   // caller falls back to the software solver when this throws.
   this.closeSpare();
@@ -142,6 +233,7 @@ export class NativeCorpseBakeCache{
    const rows=r.results[0].result.filter(row=>row.tagName===CORPSE_PHYSICS_MODEL);
    if(rows.length!==1)throw Error('Map has no unique authored Spartan corpse physics model');
    this.physicsModelTag=rows[0].tagIndex;this.physicsModelTags.spartan=rows[0].tagIndex;
+   this.objectPhysics=new Map();for(const row of r.results[0].result)for(const object of row.objects??[])this.objectPhysics.set(object,row.tagIndex);
    const elite=r.results[0].result.filter(row=>row.tagName===CORPSE_PHYSICS_MODELS.elite);this.physicsModelTags.elite=elite.length===1?elite[0].tagIndex:null;
    keep=true;
   }finally{if(keep)this.spares.push(Promise.resolve(opened));else await this.native('native-world-close',{session:opened.session});}
@@ -155,9 +247,22 @@ export class NativeCorpseBakeCache{
  prepare(life,context,payload){
   const key=JSON.stringify([NATIVE_CORPSE_VERSION,this.mapIdentity,life,context,CORPSE_POLICY,payload.species??'spartan',payload.horizonTicks??NATIVE_CORPSE_PUBLISHED_TICKS]);if(this.cache.has(key))return this.cache.get(key);
   const generation=this.generation;let publish;const promise=new Promise((resolve,reject)=>{publish={resolve,reject};});
-  const full=this.slot(life).then(()=>this.bake(life,context,payload,generation,first=>{first.extension=full;publish.resolve(first);}).finally(()=>this.release()));
+  // A helper session can die under a bake (bridge eviction, helper exit). The
+  // inputs are immutable and every bake starts in a fresh world, so one rerun
+  // gives the same result; without it the failure reached preparePhysics and
+  // switched the whole map to the software ragdoll.
+  const run=async()=>{for(let tries=0;;tries++){
+   try{return await this.bake(life,context,payload,generation,first=>{first.extension=full;publish.resolve(first);});}
+   catch(error){
+    // A machine body the helper refuses must not cost the corpse its native bake: once more without them.
+    if(generation===this.generation&&payload.machineBodies?.length&&!sessionLost(error)&&!/cancelled/.test(error?.message??'')){this.worldStats.machineBodiesDropped=(this.worldStats.machineBodiesDropped||0)+1;payload={...payload,machineBodies:null,machineBodiesOmitted:String(error?.message??error)};continue;}
+    if(tries||generation!==this.generation||!sessionLost(error))throw error;this.worldStats.sessionLost++;}
+  }};
+  const full=this.slot(life).then(()=>run().finally(()=>this.release()));
   full.then(result=>publish.resolve(result),error=>publish.reject(error));
-  this.cache.set(key,promise);promise.catch(()=>{if(this.cache.get(key)===promise)this.cache.delete(key);});return promise;
+  // A published prefix whose extension failed must not stay cached as final.
+  const forget=()=>{if(this.cache.get(key)===promise)this.cache.delete(key);};
+  this.cache.set(key,promise);promise.catch(forget);full.catch(forget);return promise;
  }
  async bake(life,context,p,generation,onPublished=null){
   const check=()=>{if(generation!==this.generation)throw Error('Native corpse preparation cancelled');};check();this.status='preparing';
@@ -169,15 +274,24 @@ export class NativeCorpseBakeCache{
   try{
    verifyContactResponse(opened);
    const species=p.species??'spartan',tagIndex=this.physicsModelTags?.[species];if(!Number.isInteger(tagIndex))throw Error('Native corpse physics model not resolved for '+species);
-   let described;
-   try{described=(await execute([{op:'authored-model',tagIndex}]))[0];}
-   catch(error){
-    // A warm world can be lost (helper exit, bridge reset) before use. Nothing
-    // has been simulated in it, so this is the only retry.
-    if(!spare||generation!==this.generation)throw error;this.worldStats.spareLost++;
-    opened=await this.openWorld();session=opened.session;spare=false;id=0;verifyContactResponse(opened);
-    described=(await execute([{op:'authored-model',tagIndex}]))[0];
-   }
+   // A warm world can be lost (helper exit, bridge reset) before use. Nothing
+   // has been kept from it, so its first exchange is retried once in a fresh one.
+   const firstExecute=async operations=>{
+    try{return await execute(operations);}
+    catch(error){
+     if(!spare||generation!==this.generation)throw error;this.worldStats.spareLost++;
+     opened=await this.openWorld();session=opened.session;spare=false;id=0;verifyContactResponse(opened);
+     return execute(operations);
+    }
+   };
+   // The PHMO description is the same for every bake of a map. Each world still
+   // runs the same operations in the same order (authored-model, create,
+   // relaxation, updates and steps); only the first bake of a species waits for
+   // the description before it can send the rest. Every later bake sends its
+   // whole 300-tick prefix in one exchange instead of eight, so a busy
+   // presentation thread no longer sits between the helper and its next batch.
+   let described=this.models.get(tagIndex)??null,describedHere=false;
+   if(!described){described=(await firstExecute([{op:'authored-model',tagIndex}]))[0];this.models.set(tagIndex,described);describedHere=true;spare=false;}
    const model=described.definition,rig=createBakeRig(p.rig);
    if(model.RigidBodies.length!==p.profile.bodies.length)throw Error('Native corpse source body mapping differs from profile');
    const bindings=model.RigidBodies.map((b,i)=>{
@@ -185,19 +299,94 @@ export class NativeCorpseBakeCache{
     if(!bone||profile.name!==name)throw Error('Authored corpse node mapping unavailable: '+name);
     if((b.Flags.value&3)!==CORPSE_BODY_FLAGS[species])throw Error('Corpse body flags differ from the authored '+species+' model');
     const array={Pill:'Pills',Polyhedron:'Polyhedra'}[b.ShapeType.name],shape=model[array]?.[b.ShapeIndex];if(!shape)throw Error('Unsupported corpse source shape');
-    return {name,bodyIndex:i,node:b.Node,centerOfMass:vector(b.CenterOfMass),mass:b.Mass,lifetime:life+':'+i,
+    return {name,bodyIndex:i,node:b.Node,centerOfMass:vector(b.CenterOfMass),mass:b.Mass,inertia:[vector(b.InertiaTensorX),vector(b.InertiaTensorY),vector(b.InertiaTensorZ)],lifetime:life+':'+i,
      state:{position:bone.getWorldPosition(new T.Vector3()).toArray(),rotation:bone.getWorldQuaternion(new T.Quaternion()).toArray(),velocity:null,angularVelocity:[0,0,0]},
      runtime:{motionType:nativeMotionTypes[b.MotionType.name],quality:CORPSE_POLICY.quality,collisionFilter:CORPSE_POLICY.collisionFilter,friction:shape.Friction,restitution:shape.Restitution}};
    });
+   // Joint snap at creation. ENGINE MEASUREMENT (2026-12-01, halo3.dll playback of Guardian FDB647AF, six
+   // immediate ragdolls): one tick after the ragdoll exists the head origin sits at (0.216, 0.003, -0.001)
+   // and the upper arms at (0.17, 0.00, -0.094 / +0.092) in the pelvis node's frame on every death,
+   // whatever the living pose held one tick earlier (head up to 0.12 away: the lean lives in spine and
+   // clavicle nodes that have no rigid body). The world's solver (tau 0.3) closes such a gap over several
+   // ticks, so the bodies are taken to start on their joints: walking out from the root body, each body
+   // is moved, orientation kept, until its joint pivot meets its neighbour's. Legs do not move (their
+   // joints already coincide). The engine routine that does this is not traced. `jointSnap:false`
+   // (HaloPrototype.corpseJointSnap=false) keeps the animated positions.
+   let jointSnap=null;
+   if(p.jointSnap!==false){
+    const byNode=new Map(bindings.map(b=>[b.node,b])),edges=[],xyz=e=>[e.X,e.Y,e.Z];
+    for(const edge of model.NodeEdges||[])for(const c of edge.Constraints||[]){
+     const list=c.Type?.name==='Ragdoll'?model.RagdollConstraints:c.Type?.name==='LimitedHinge'?model.LimitedHingeConstraints:null,d=list?.[c.Index];if(!d)continue;
+     const A=byNode.get(d.NodeA),B=byNode.get(d.NodeB),a=d.APosition&&xyz(d.APosition),b=d.BPosition&&xyz(d.BPosition);
+     if(A&&B&&a?.every(Number.isFinite)&&b?.every(Number.isFinite))edges.push({A,B,a,b});
+    }
+    const root=bindings.reduce((x,y)=>y.node<x.node?y:x),done=new Set([root]),moved={};let progress=true;
+    while(progress){progress=false;for(const e of edges){
+     const hasA=done.has(e.A),hasB=done.has(e.B);if(hasA===hasB)continue;
+     const parent=hasA?e.A:e.B,child=hasA?e.B:e.A,parentPivot=hasA?e.a:e.b,childPivot=hasA?e.b:e.a;
+     const world=new T.Vector3(...parentPivot).applyQuaternion(new T.Quaternion(...parent.state.rotation)).add(new T.Vector3(...parent.state.position));
+     const next=world.sub(new T.Vector3(...childPivot).applyQuaternion(new T.Quaternion(...child.state.rotation))).toArray();
+     if(!next.every(Number.isFinite))continue;
+     moved[child.name]=Math.hypot(...next.map((v,i)=>v-child.state.position[i]));child.state.position=next;done.add(child);progress=true;
+    }}
+    jointSnap={root:root.name,joints:edges.length,placed:done.size-1,moved,rule:'measured: bodies start on their joints (engine routine untraced)'};
+   }
    // Only the cached operand is available, so it is applied unselected; a
    // faster gate-tick character-physics velocity would replace it in H3.
    const cachedVelocity=[...(p.nativeVelocity||[0,0,0])],activation={velocity:cachedVelocity,selected:'cached-character-body-only',cachedVelocity,objectVelocity:null,
     cache:'replicated object velocity before the gate, as assigned to the character body; H3EK 471150 creates it with motion type (~(2*objectHeader[+2]) & 2) | 5 (14047120E..14047121F -> 473730): 5 (dynamic) when header +2 bit 0 is set, else 7 (fixed, cache stale); that bit is taken to be the active flag (hypothesis)',objectOperand:'unavailable: gate-tick character-physics output is not replicated'};
    // a4eaa0 -> 43c9d0 applies the selected velocity to every dynamic body.
    for(const binding of bindings)binding.state.velocity=[...activation.velocity];
+   // Special-death ragdoll impulse (special-death-impulse.js, retail 3D1D28 -> 3D20B8): added to each
+   // body on the tick the ragdoll is created. The caller sends `specialDeath` for melee and collision
+   // deaths (types 2, 4: 3D262C, exact but for a moving reference frame) and for type 1 only when asked.
+   let specialDeath=null;
+   if(p.specialDeath){
+    const s=p.specialDeath,windowTicks=Math.round(SPECIAL_DEATH_IMPULSE.windowSeconds*this.config.tickRate);
+    const bodies=bindings.map(b=>({node:b.node,mass:b.mass,position:new T.Vector3(...b.centerOfMass).applyQuaternion(new T.Quaternion(...b.state.rotation)).add(new T.Vector3(...b.state.position)).toArray()}));
+    const hitBody=specialDeathBody(bodies,s.hitNode);
+    const impulse=!(s.gateTicks<=windowTicks)?{status:'none',reason:'ragdoll-created-after-impulse-window',velocities:null}:
+     specialDeathImpulse({type:s.type,bodies,hitBody,direction:s.direction,velocity:activation.velocity,definitionLimit:SPECIAL_DEATH_DEFINITION_LIMIT[species],draws:specialDeathDraws(life)});
+    if(impulse.velocities)bindings.forEach((b,i)=>{b.state.velocity=b.state.velocity.map((v,k)=>v+impulse.velocities[i][k]);});
+    specialDeath={type:s.type,hitNode:s.hitNode,hitNodeName:model.Nodes[s.hitNode]?.Name??null,hitBody:hitBody<0?null:bindings[hitBody].name,status:impulse.status,reason:impulse.reason,factor:impulse.factor??null,magnitude:impulse.magnitude??null,lift:impulse.lift??null,
+     velocities:impulse.velocities?Object.fromEntries(bindings.map((b,i)=>[b.name,impulse.velocities[i]])):null,unresolved:impulse.unresolved??[]};
+   }
+   // Damage acceleration of the killing blow on a body that ragdolls at once (special-death-impulse.js).
+   let deathAcceleration=null;
+   if(p.deathAcceleration){
+    // Base: the unit's last living velocity (the engine pushes its own copy of the unit), else the activation velocity.
+    const living=p.deathAcceleration.livingVelocity,base=Array.isArray(living)&&living.length===3&&living.every(Number.isFinite)?living:activation.velocity;
+    const a=deathDamageAcceleration({...p.deathAcceleration,velocity:base});
+    if(a.change)for(const b of bindings)b.state.velocity=base.map((v,k)=>v+a.change[k]);
+    // Angular impulse of (body mass x spin) on every dynamic body (0x18015FB18): the body's angular
+    // velocity changes by inverse(world inertia) x impulse, the inertia being the authored tensor in
+    // the body's own frame, as the hosted body is built with.
+    // A helper with the capability applies it natively (the game's 0x18015FB18 on the hosted body);
+    // older helpers get the angular velocity computed here from the authored tensor.
+    let spun=0;const nativeSpin=opened.identity?.result?.massScaledSpin===NATIVE_CORPSE_MASS_SCALED_SPIN;
+    if(a.spin&&nativeSpin)for(const b of bindings){if(b.runtime.motionType===7)continue;b.state.massScaledSpin=[...a.spin];spun++;}
+    else if(a.spin)for(const b of bindings){
+     if(b.runtime.motionType===7)continue;
+     const q=new T.Quaternion(...b.state.rotation),local=new T.Vector3(...a.spin).multiplyScalar(b.mass).applyQuaternion(q.clone().invert());
+     const m=new T.Matrix3().set(b.inertia[0][0],b.inertia[1][0],b.inertia[2][0],b.inertia[0][1],b.inertia[1][1],b.inertia[2][1],b.inertia[0][2],b.inertia[1][2],b.inertia[2][2]);
+     if(!(Math.abs(m.determinant())>0))continue;
+     const turn=local.applyMatrix3(m.invert()).applyQuaternion(q).toArray();if(!turn.every(Number.isFinite))continue;
+     b.state.angularVelocity=b.state.angularVelocity.map((v,k)=>v+turn[k]);spun++;
+    }
+    deathAcceleration={status:a.status,reason:a.reason,change:a.change,magnitude:a.magnitude??null,total:a.total??null,base:a.change?[...base]:null,baseSource:base===living?'last-living-velocity':'activation-velocity',
+     velocity:a.change?base.map((v,k)=>v+a.change[k]):null,spin:a.spin??null,spunBodies:spun,spinApplied:a.spin?(nativeSpin?'hosted 0x18015FB18 (body mass x spin as angular impulse)':'angular velocity from the authored inertia tensor (older helper)'):null,unresolved:a.unresolved??[]};
+   }
    const relax=p.relaxation??null;
    if(relax&&opened.identity?.result?.ragdollRelaxation!==NATIVE_CORPSE_RAGDOLL_RELAXATION)throw Error('Native helper lacks ragdoll relaxation');
-   const created=(await execute([{op:'create-authored-model',tagIndex,motorsEnabled:!!relax,bodies:bindings}]))[0];
+   const head=[...(describedHere?[]:[{op:'authored-model',tagIndex}]),{op:'create-authored-model',tagIndex,motorsEnabled:!!relax,bodies:bindings}];
+   // Machines and hinged objects near the corpse (machineBodyPlan above), created right after the corpse.
+   let machines=null;
+   if(p.machineBodies?.length&&opened.identity?.result?.keyframedBodies===NATIVE_CORPSE_KEYFRAMED_BODIES&&this.objectPhysics?.size){
+    for(const tag of new Set(p.machineBodies.map(m=>this.objectPhysics.get(m.object)).filter(Number.isInteger)))if(!this.models.has(tag)){this.models.set(tag,(await firstExecute([{op:'authored-model',tagIndex:tag}]))[0]);spare=false;}
+    machines=machineBodyPlan(p.machineBodies,this.objectPhysics,this.models,life,this.config.tickRate);
+    for(const b of machines.bodies)head.push({op:'create-authored-body',tagIndex:b.tagIndex,bodyIndex:b.bodyIndex,lifetime:b.lifetime,state:b.state,runtime:b.runtime});
+    if(!machines.bodies.length)machines=null;
+   }
    const published=NATIVE_CORPSE_PUBLISHED_TICKS,horizon=Number.isInteger(p.horizonTicks)&&p.horizonTicks>published?p.horizonTicks:published;
    const capacity=horizon+1,bodyCount=bindings.length,states=new Float64Array(capacity*bodyCount*7),centers=new Float64Array(capacity*3);
    // B25CE0 -> B25580/B259C0 right after creation, before any step. Node rows go
@@ -207,10 +396,9 @@ export class NativeCorpseBakeCache{
    if(relax){
     const order=model.Nodes.map(n=>{const i=relax.nodes.indexOf(n.Name);if(i<0)throw Error('Relaxation skeleton lacks PHMO node '+n.Name);return i;});
     const remap=rows=>order.map(i=>rows[i]),root=bindings.reduce((a,b)=>relax.nodes.indexOf(b.name)<relax.nodes.indexOf(a.name)?b:a);
-    const started=(await execute([{op:'ragdoll-relaxation',lifetimes:bindings.map(b=>b.lifetime),rootLifetime:root.lifetime,nodeDefaults:remap(relax.nodeDefaults),
-     frames:relax.frames.map(remap),selection:relax.selection,creationSelection:relax.creationSelection,phased:relax.phased.map(r=>({phase:r.phase,frames:r.frames.map(remap),selection:r.selection}))}]))[0];
-    relaxation={frames:new Uint8Array(capacity),strength:new Float32Array(capacity),presentation:relax.presentation,reselections:0,airborneUnresolvedChecks:0,creation:started};
-    relaxation.frames[0]=started.frame;relaxation.strength[0]=started.strength;
+    head.push({op:'ragdoll-relaxation',lifetimes:bindings.map(b=>b.lifetime),rootLifetime:root.lifetime,nodeDefaults:remap(relax.nodeDefaults),
+     frames:relax.frames.map(remap),selection:relax.selection,creationSelection:relax.creationSelection,phased:relax.phased.map(r=>({phase:r.phase,frames:r.frames.map(remap),selection:r.selection}))});
+    relaxation={frames:new Uint8Array(capacity),strength:new Float32Array(capacity),presentation:relax.presentation,reselections:0,airborneUnresolvedChecks:0,creation:null};
    }
    const write=(rows,index)=>{const byId=new Map(rows.map(r=>[r.lifetime,r.body]));let offset=index*bodyCount*7;const center=new T.Vector3();let mass=0;
     for(const binding of bindings){const body=byId.get(binding.lifetime);if(!body||!body.transform?.every(Number.isFinite))throw Error('Native corpse returned invalid body transform');
@@ -218,7 +406,7 @@ export class NativeCorpseBakeCache{
      const position=new T.Vector3(...body.position).add(new T.Vector3(...binding.centerOfMass).applyQuaternion(rotation));
      position.toArray(states,offset);rotation.toArray(states,offset+3);offset+=7;center.addScaledVector(position,binding.mass);mass+=binding.mass;
     }center.divideScalar(mass).toArray(centers,index*3);
-   };write(created.bodies,0);
+   };
    const impulse=Math.fround(-Math.fround(p.profile.gravity)*Math.fround(1/this.config.tickRate));
    // Replicated corrections: each explicit corpse update of clock c is applied
    // natively right before the step producing clock c (queue application
@@ -227,7 +415,7 @@ export class NativeCorpseBakeCache{
    const rc=p.replicatedCorrections??null,lifetimes=bindings.map(b=>b.lifetime);let correctionPlan=null,rootDefault=null,rootLifetime=null;
    if(rc){
     if(opened.identity?.result?.replicatedCorrection!==NATIVE_CORPSE_REPLICATED_CORRECTION)throw Error('Native helper lacks replicated object correction');
-    correctionPlan=replicatedCorrectionPlan(rc.inputs,{startClock:rc.startClock,samples:capacity,authority:rc.authority});
+    correctionPlan=replicatedCorrectionPlan(rc.inputs,{startClock:rc.startClock,samples:capacity,authority:rc.authority,corpse:true,airborneDead:typeof rc.airborneDead==='boolean'?rc.airborneDead:null});
     const root=bindings.find(b=>b.name===rc.rootNode);if(!root||!Array.isArray(rc.rootDefault))throw Error('Replicated correction root body/default unavailable');
     rootLifetime=root.lifetime;rootDefault=rc.rootDefault.length===16?haloMatrixFromColumns(rc.rootDefault):rc.rootDefault;
    }
@@ -235,23 +423,40 @@ export class NativeCorpseBakeCache{
    // helper; the bake stays native and the stop is reported, never a fallback.
    const corrections=[];let correctionStopped=null,nativeContacts=0,asleep=false,activityReported=true;
    // After sample s every update of clock <= startClock+s has been applied.
-   const settled=s=>activityReported&&asleep&&(!correctionPlan||!!correctionStopped||correctionPlan.lastClock===null||correctionPlan.lastClock<=rc.startClock+s);
+   const settled=s=>activityReported&&asleep&&(!machines||machines.lastMove<=s)&&(!correctionPlan||!!correctionStopped||correctionPlan.lastClock===null||correctionPlan.lastClock<=rc.startClock+s);
    // Steps ticks [from, to); returns the sample count (stops at the first
    // settled sample when `stopAtRest`, independent of execute batching).
+   const stepOperations=(start,end)=>{
+    const operations=[],kinds=[];
+    for(let tick=start;tick<end;tick++){
+     for(const u of correctionPlan?.updatesAt(rc.startClock+tick+1)??[]){operations.push({op:'replicated-object-update',lifetimes,rootLifetime,rootDefault,selector:u.selector,update:u.update});kinds.push({clock:rc.startClock+tick+1,key:u.key});}
+     for(const op of machines?.operationsAt(tick)??[]){operations.push(op);kinds.push({machine:true});}
+     // Bake snapshots carry only stored values; older helpers ignore the option.
+     operations.push({op:'step',tick,snapshot:'bake',velocityChanges:[],gameForceGroups:[{entryFlags:CORPSE_POLICY.entryFlags,lifetimes,value:[0,0,impulse]}]});kinds.push(null);
+    }
+    return {operations,kinds};
+   };
    const run=async(from,to,stopAtRest)=>{
-    for(let start=from;start<to;start+=STEPS_PER_EXECUTE){
+    // The prefix goes out whole, with the world's opening operations in front.
+    // (The bridge takes at most 4096 operations per exchange; a film with that
+    // many explicit updates in 300 ticks keeps the 60-tick batches.)
+    const lead=stopAtRest?[]:head,span=stopAtRest||stepOperations(from,to).operations.length+lead.length>3000?STEPS_PER_EXECUTE:to-from;
+    for(let start=from;start<to;start+=span){
      if(stopAtRest){await this.yieldExtension(life);check();}
-     const operations=[],kinds=[];
-     for(let tick=start;tick<Math.min(start+STEPS_PER_EXECUTE,to);tick++){
-      for(const u of correctionPlan?.updatesAt(rc.startClock+tick+1)??[]){operations.push({op:'replicated-object-update',lifetimes,rootLifetime,rootDefault,selector:u.selector,update:u.update});kinds.push({clock:rc.startClock+tick+1,key:u.key});}
-      // Bake snapshots carry only stored values; older helpers ignore the option.
-      operations.push({op:'step',tick,snapshot:'bake',velocityChanges:[],gameForceGroups:[{entryFlags:CORPSE_POLICY.entryFlags,lifetimes,value:[0,0,impulse]}]});kinds.push(null);
+     const {operations,kinds}=stepOperations(start,Math.min(start+span,to));
+     let results=await (lead.length&&start===from?firstExecute([...lead,...operations]):execute(operations));
+     if(lead.length&&start===from){
+      const opening=results.slice(0,lead.length);results=results.slice(lead.length);
+      if(!describedHere&&opening[0]?.source?.sha256!==described.source.sha256)throw Error('Native corpse physics model changed between worlds');
+      write(opening[describedHere?0:1].bodies,0);
+      if(relaxation){const started=opening.at(-1);relaxation.creation=started;relaxation.frames[0]=started.frame;relaxation.strength[0]=started.strength;}
      }
-     const results=await execute(operations);
      for(let i=0;i<results.length;i++){const result=results[i];
+      if(kinds[i]?.machine)continue;
       if(kinds[i]){if(result.applied)corrections.push({clock:kinds[i].clock,key:kinds[i].key,mode:result.mode,error:Math.sqrt(result.errorSquared)});else if(result.refused&&!correctionStopped)correctionStopped={clock:kinds[i].clock,key:kinds[i].key,reason:result.refused};continue;}
-      write(result.bodies,result.tick+1);nativeContacts+=result.bodies.reduce((n,b)=>n+(b.contactCount??b.collision?.contacts.length??0),0);
-      if(result.bodies.some(b=>typeof b.active!=='boolean'))activityReported=false;asleep=result.bodies.every(b=>b.active===false);
+      const own=machines?result.bodies.filter(b=>!machines.ids.has(b.lifetime)):result.bodies;
+      write(result.bodies,result.tick+1);nativeContacts+=own.reduce((n,b)=>n+(b.contactCount??b.collision?.contacts.length??0),0);
+      if(own.some(b=>typeof b.active!=='boolean'))activityReported=false;asleep=own.every(b=>b.active===false);
       if(relaxation){const r=result.relaxation;if(!r)throw Error('Native step lacks relaxation state');relaxation.frames[result.tick+1]=r.frame;relaxation.strength[result.tick+1]=r.strength;relaxation.reselections=r.reselections;relaxation.airborneUnresolvedChecks=r.airborneUnresolvedChecks;}
       if(stopAtRest&&settled(result.tick+1))return result.tick+2;
      }
@@ -269,8 +474,10 @@ export class NativeCorpseBakeCache{
      ragdollRelaxation:relaxed?{capability:NATIVE_CORPSE_RAGDOLL_RELAXATION,motors:'authored PHMO motors active (477CD0)',reselections:relaxed.reselections,
       airborneSelection:relaxed.airborneUnresolvedChecks?'unresolved at '+relaxed.airborneUnresolvedChecks+' re-selection checks after 11+ ticks without contact (B23DA0 dead counter not hosted; grounded frames used)':'not reached (no re-selection after 11 ticks without contact)',
       source:relax.source}:'omitted: '+(p.relaxationOmitted??'caller supplied no relaxation inputs')+'; authored motors disabled',
-     initialMotion:p.initialMotion??null,activationVelocity:{...activation,rule:'b25ce0 strict float32 squared-speed selection (source-traced); object operand missing'},handoffVelocitySelectionVerified:false,
+     initialMotion:p.initialMotion??null,specialDeath,deathAcceleration,jointSnap,activationVelocity:{...activation,rule:'b25ce0 strict float32 squared-speed selection (source-traced); object operand missing'},handoffVelocitySelectionVerified:false,
      replicatedPhysicsCorrection:correctionPlan?{applied:[...corrections],stopped:correctionStopped,explicitUpdates:correctionPlan.count,skipped:correctionPlan.skipped,...correctionPlan.provenance}:typeof p.replicatedCorrectionOmitted==='string'?'omitted: '+p.replicatedCorrectionOmitted:'not-supplied: caller provided no film correction inputs (game options, reason writes, explicit updates)',
+     machineBodies:machines?{bodies:machines.bodies.length,keyframed:machines.bodies.filter(b=>b.runtime.motionType===6).length,moving:machines.bodies.filter(b=>b.runtime.motionType===6&&b.runs.length>1).length,objects:[...new Set(p.machineBodies.map(m=>m.id))],skipped:machines.skipped,lastMoveSample:machines.lastMove,
+      rule:'authored physics model bodies at the viewer\'s node poses; collision filter 0 (as the map); engine object groups not hosted'}:p.machineBodiesOmitted?'omitted: '+p.machineBodiesOmitted:p.machineBodies?.length?'omitted: helper or world assets without placed-object physics':'none near the corpse',
      dynamicObjectCollision:species==='elite'?'unresolved: elite.phmo bodies may collide with objects (flag bit 1 clear); the bake world holds only authored static environment':'not-applicable (only-environment bodies)',phmoSha256:described.source.sha256,nativeDllSha256:opened.identity.result.nativeDllSha256,policy:CORPSE_POLICY,initialState:'reconstructed gate bones; b25ce0-selected linear velocity; angular velocity zero (rebuild 47c780 spin state untraced)',gravitySource:p.profile.gravitySource??'caller-supplied reconstruction gravity',recordedRoot:'render-model root origin xyz with defaults; legacy mass-center drift xy otherwise',runtimeSelectionVerified:false,mccTrajectoryVerified:false,dynamicEnvironmentCollisionVerified:false}};
    };
    // First 300 ticks: unchanged from the legacy bake and published at once.

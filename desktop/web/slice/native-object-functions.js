@@ -12,8 +12,8 @@
 const f = Math.fround;
 const clamp01 = x => (x > 0 ? (x < 1 ? x : 1) : 0); // 180346370 / 180348DF3 (NaN -> 0)
 const lerp = (a, b, t) => f(a + f(f(b - a) * t));
-export const PERIODIC_ENTRIES_PER_PERIOD = f(36.57143020629883); // halo3.dll 180847348 (tag_test 14109285C)
-export const STRING_ID = Object.freeze({ none: 0, one: 0x24c, zero: 0x24d });
+const PERIODIC_ENTRIES_PER_PERIOD = f(36.57143020629883); // halo3.dll 180847348 (tag_test 14109285C)
+const STRING_ID = Object.freeze({ none: 0, one: 0x24c, zero: 0x24d });
 
 // 1801712A8 (== tag_test 1404CB000).
 export function periodic(table, type, x) {
@@ -33,9 +33,22 @@ export function periodic(table, type, x) {
   return f(f(f(1 - frac) * a) + f(frac * b));
 }
 
+// Decoded once per distinct definition (11-21): the material animations evaluate every draw, and the base64 decode
+// was most of evaluateObjectFunction's self time (run 18 profile).
+const decodedData = new Map();
 function bytes(base64) {
   if (typeof base64 !== 'string' || !base64) throw Error('Native function data required');
-  return Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+  let b = decodedData.get(base64);
+  if (!b) { b = (r=>{const b=new Uint8Array(r.length);for(let i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b;})(atob(base64)); decodedData.set(base64, b); }
+  return b;
+}
+// One export-name map per Functions block (the block is the exported definition array, shared by every call).
+const exportMaps = new WeakMap(), noFunctions = new Map();
+function exportsOf(functions) {
+  if (!functions || typeof functions !== 'object') return noFunctions;
+  let m = exportMaps.get(functions);
+  if (!m) { m = new Map(functions.map(fn => [fn.ExportName?.text, fn])); exportMaps.set(functions, m); }
+  return m;
 }
 
 // 18024FA50 periodic branch + 18025003B exclusion/clamp + 1802500E4 scalar output mapping.
@@ -55,7 +68,7 @@ export function evaluatePeriodicDefinition(data, x, range, table) {
 // imports: Map name -> raw native import value (the object handler clamps it; active = clamped > 0).
 // curve(data, x): the existing non-periodic tag-curve evaluator (returns the mapped output).
 export function evaluateObjectFunction(functions, exportName, { imports, gameSeconds, periodicTable, curve }) {
-  const byExport = new Map((functions || []).map(fn => [fn.ExportName?.text, fn]));
+  const byExport = exportsOf(functions);
   const stack = new Set();
   function lookup(id) { // 1803463B0
     const name = id?.text, value = id?.value;

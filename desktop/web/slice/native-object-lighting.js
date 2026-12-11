@@ -1,14 +1,59 @@
 import * as T from './three.module.js';
+import {lightingSubjectRoots,orderedLightingRoots} from './lighting-subject-registry.js';
 import { loadMaterialResources, slotTexture, slotTextureReady } from './native-material-resources.js';
 import './native-particle-functions.js';
 import {prepareNativeTexture} from './native-texture-dds.js';
 import {LightingInputCache} from './object-input-cache.js';
+// Scene-structure version (11-20): Object3D add/remove/clear/attach bump it, so update()'s per-root mesh lists
+// rebuild only when a subtree changed shape; visibility is still read live per node every tick. The per-tick
+// traverseVisible over every subject subtree was ~1.5 ms of the frame (11-20 profile).
+// Per-node subtree versions: a change bumps the node and every ancestor, so a subject root's cache only rebuilds
+// when something under IT changed (a global version rebuilt every root's list on every pooled effect sprite add
+// or remove: ~0.15 ms of walks a frame, 11-20 profile).
+const sceneStructure={version:1};
+const bumpSubtree=node=>{for(let n=node;n;n=n.parent)n.__subtreeVersion=(n.__subtreeVersion||0)+1;};
+for(const name of ['add','remove','clear','attach']){const original=T.Object3D.prototype[name];if(typeof original!=='function'||original.__haloStructureVersion)continue;
+ const wrapped=function(...args){sceneStructure.version++;bumpSubtree(this);if(name==='attach'||name==='add')for(const child of args)if(child&&child.isObject3D&&child.parent&&child.parent!==this)bumpSubtree(child.parent);return original.apply(this,args);};
+ wrapped.__haloStructureVersion=true;T.Object3D.prototype[name]=wrapped;}
+function sceneStructureVersion(){return sceneStructure.version;}
+// Per-tick lighting (11-22): besides the posed world of the tick (which the worldTick reuse decision covers), update()
+// reads the view (world camera matrices, layers, height, culling, the foreground pass camera) and this instance's own
+// state (updateKey below). A reuse draw whose keys equal the presented draw's skips the update: it would write the same
+// uniforms, caches and shadow inputs again. HaloPrototype.lightingPerTick=false updates every draw as before.
+export function lightingViewKey(worldCamera,foregroundPass,height,cullLighting){
+ const fg=foregroundPass?.enabled?foregroundPass.camera??null:null;
+ worldCamera.updateMatrixWorld();fg?.updateMatrixWorld();
+ let key=(cullLighting?'c':'u')+height+'|'+worldCamera.layers.mask+'|'+(worldCamera.isOrthographicCamera?'o':'p')+'|'+(foregroundPass?.enabled?foregroundPass.roots?.size??foregroundPass.roots?.length??-1:-1);
+ const w=worldCamera.matrixWorld.elements,p=worldCamera.projectionMatrix.elements;for(let i=0;i<16;i++)key+=','+w[i];for(let i=0;i<16;i++)key+=','+p[i];
+ if(fg){key+='|fg'+fg.layers.mask;const fw=fg.matrixWorld.elements,fp=fg.projectionMatrix.elements;for(let i=0;i<16;i++)key+=','+fw[i];for(let i=0;i<16;i++)key+=','+fp[i];}
+ return key;
+}
+// Pre-order list of the nodes under root (root included) that carry a material, each with the chain of nodes
+// between root and itself: shownUnder(entry) equals traverseVisible reaching it once root is known visible.
+function subtreeMaterialNodes(root,cache){
+ const version=root.__subtreeVersion||0;let c=cache.get(root);if(c&&c.version===version)return c.entries;
+ const entries=[];const walk=(node,chain)=>{if(node.material)entries.push({node,chain});const next=node===root?chain:chain.concat(node);for(const child of node.children)walk(child,next);};
+ walk(root,[]);cache.set(root,{version,entries});return entries;
+}
+function shownUnder(entry){if(!entry.node.visible)return false;const chain=entry.chain;for(let i=0;i<chain.length;i++)if(!chain[i].visible)return false;return true;}
 import {LightingCoverage} from './lighting-coverage.js';
 import {updateVisibleWorldMatrices} from './native-particle-depth.js';
 import {submittedMinimumLighting} from './lighting-minimum.js';
 import {installBeneathSceneRadiance} from './scene-radiance.js';
 import {evaluateObjectFunction} from './native-object-functions.js';
 import {animatedMaterialParameter} from './native-material-functions.js';
+import {setParticleLightingSource} from './native-particle-tint.js';
+// Lighting update memo (11-21): the animated material parameters and the object-function inputs they read depend on
+// the game tick, the owner's Functions block and the root's imports only, so one evaluation per tick serves every
+// root with the same inputs (shared armor materials under eight players, and a tick drawn more than once); the
+// shield channel is evaluated once per root; constant per-material facts are kept on the entry. All exact.
+// HaloPrototype.lightingUpdateMemo=false evaluates everything per material per draw as before.
+const functionCurve=(data,x)=>globalThis.HaloNativeFunctions.evaluateTagProperty({Function:{Data:data}},[x]);
+const shieldFunctions=new WeakMap(),noOwner={};
+// An animation whose functions all pass animatedMaterialParameter's type and data checks raises, in the plain path, only
+// input errors (in function order): the memo key builder can then report an input error itself.
+function keyableAnimation(anim){try{return anim.functions.every(fn=>Number.isInteger(fn.type)&&fn.type>=0&&fn.type<=8&&fn.type!==7&&typeof fn.data==='string'&&atob(fn.data).length>=32);}catch{return false;}}
+function shieldFunctionOf(functions){if(!functions||typeof functions!=='object')return null;let fn=shieldFunctions.get(functions);if(fn===undefined){fn=functions.find(f=>f.ExportName?.text==='shield_intensity')??null;shieldFunctions.set(functions,fn);}return fn;}
 
 // halo3.dll 1801712A8 periodic table (18089DE70), exported by desktop/tools/build-native-periodic-table.cjs.
 // Shared by surface emission and dynamic attachment functions; prepare before the first draw.
@@ -16,7 +61,7 @@ let periodicTable=null,periodicTableError=null,periodicTableLoad=null;
 export function nativePeriodicTable(){
  periodicTableLoad??=fetch('assets/native-periodic-functions.json').then(r=>{if(!r.ok)throw Error('Native periodic table '+r.status);return r.json();}).then(j=>{
   if(j?.schema!=='halo3-native-periodic-table/v1'||j.dllSha256!=='b209d8454b12dc77e54ccd2c9924ec8d44b8619d21cf98e36ffaf601e67efb63')throw Error('Native periodic table identity mismatch');
-  const bytes=Uint8Array.from(atob(j.table),c=>c.charCodeAt(0));if(bytes.length!==12*1024)throw Error('Native periodic table size');periodicTable=bytes;globalThis.HaloNativeFunctions.setPeriodicTable(bytes);
+  const bytes=(r=>{const b=new Uint8Array(r.length);for(let i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b;})(atob(j.table));if(bytes.length!==12*1024)throw Error('Native periodic table size');periodicTable=bytes;globalThis.HaloNativeFunctions.setPeriodicTable(bytes);
  }).catch(error=>{periodicTableError=error.message;});
  return periodicTable;
 }
@@ -31,26 +76,26 @@ const DEPTH_FUNCS=new Set([0x0200,0x0201,0x0202,0x0203,0x0204,0x0205,0x0206,0x02
 export function trackedDepthFunction(gl){
  let t=depthFunctionTrackers.get(gl);
  if(!t){
-  const original=gl.depthFunc;if(typeof original!=='function')return gl.getParameter(gl.DEPTH_FUNC);
+  const original=gl.depthFunc;if(typeof original!=='function')return (globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_FUNC);
   t={value:null};depthFunctionTrackers.set(gl,t);
   gl.depthFunc=function(func){const result=original.call(this===undefined||this===globalThis?gl:this,func);t.value=DEPTH_FUNCS.has(func)&&!gl.isContextLost?.()?func:null;return result;};
   const invalidate=()=>{t.value=null;};gl.canvas?.addEventListener?.('webglcontextlost',invalidate);gl.canvas?.addEventListener?.('webglcontextrestored',invalidate);
  }
- if(t.value===null||gl.isContextLost?.())t.value=gl.getParameter(gl.DEPTH_FUNC);
+ if(t.value===null||gl.isContextLost?.())t.value=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_FUNC);
  return t.value;
 }
 // Same for DEPTH_RANGE (also a synchronous query). GL clamps both values to
 // [0,1] and stores GLfloat, which is what getParameter returns.
 const depthRangeTrackers=new WeakMap();
-export function trackedDepthRange(gl){
+function trackedDepthRange(gl){
  let t=depthRangeTrackers.get(gl);
  if(!t){
-  const original=gl.depthRange;if(typeof original!=='function')return gl.getParameter(gl.DEPTH_RANGE);
+  const original=gl.depthRange;if(typeof original!=='function')return (globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_RANGE);
   t={value:null};depthRangeTrackers.set(gl,t);
   gl.depthRange=function(near,far){const result=original.call(this===undefined||this===globalThis?gl:this,near,far);const n=Number(near),f=Number(far);t.value=Number.isFinite(n)&&Number.isFinite(f)&&Math.fround(n)<=Math.fround(f)&&!gl.isContextLost?.()?Float32Array.of(Math.min(1,Math.max(0,n)),Math.min(1,Math.max(0,f))):null;return result;};
   const invalidate=()=>{t.value=null;};gl.canvas?.addEventListener?.('webglcontextlost',invalidate);gl.canvas?.addEventListener?.('webglcontextrestored',invalidate);
  }
- if(t.value===null||gl.isContextLost?.())t.value=gl.getParameter(gl.DEPTH_RANGE);
+ if(t.value===null||gl.isContextLost?.())t.value=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_RANGE);
  return t.value&&Float32Array.from(t.value);
 }
 // Projected-shadow caster eligibility of a world object (halo3.dll, retail):
@@ -64,7 +109,7 @@ export function trackedDepthRange(gl){
 // MCC graphics bits 0,1,2,4,5 (0D8640..0D88F7), so bit 3 is the entry's own
 // flag 8 (controls.flags & 8). Only the definition part is applied: the runtime
 // object +6 bit can only exclude more and is not reconstructed (assumed clear).
-export function nativeShadowEligibility(definition,special=false){
+function nativeShadowEligibility(definition,special=false){
  if(special)return{eligible:true,reason:'throttle flag 8: every visible object carries the shadow bit'};
  const type=definition?.ObjectType?.Halo3Retail?.value,mode=definition?.LightmapShadowMode?.value,flags=definition?.ObjectFlags?.FlagsMCC?.value;
  if(![type,mode,flags].every(Number.isInteger))return{eligible:true,reason:'object definition unavailable; eligibility unresolved'};
@@ -76,28 +121,35 @@ export function nativeShadowEligibility(definition,special=false){
 // The user's MCC Halo 3 video settings (host HaloMccVideoSettings, GameUserSettings.ini), which
 // halo3.dll applies to its throttle copy (1800D862C). HaloPrototype.mccShadowQuality (0/1/2)
 // still overrides the shadow byte for A/B checks.
-export function mccVideoSettings(){
- const host=globalThis.window?.HaloMccVideoSettings??globalThis.window?.parent?.HaloMccVideoSettings??null,override=globalThis.window?.HaloPrototype?.mccShadowQuality;
+function mccVideoSettings(){
+ const host=globalThis.window?.HaloMccVideoSettings??((globalThis.HaloHost||globalThis.window?.parent)||globalThis.window?.parent)?.HaloMccVideoSettings??null,override=globalThis.window?.HaloPrototype?.mccShadowQuality;
  return [0,1,2].includes(override)?{...(host?.available===false?{}:host||{}),available:true,shadowQuality:override}:host;
 }
-// Render camera +0x34: observer result +0x6C = horizontal field of view / 70 deg [846F38]
-// (181650). Same reference as native-dynamic-lights.js FOV_SCALE_REFERENCE.
-export function horizontalFovScale(camera){
+// Render camera +0x34 (28B2C0 reads [1846BB978]+0x34; the view holds its camera at +8, so camera +0x2C). For a player
+// view 180282EC4 -> 1802A628C(camera, observer) writes it as observer +0x6C x 0.785 [846DF0], and observer +0x6C is the
+// horizontal field of view / 70 deg [846F38] (1801815F4 at 181650). The multiplier is 0.16822 [846B98] only when
+// 18017EB88 returns a field of view of exactly 0 (it returns 70 deg or the profile's). 1802A5790 (180286620's views)
+// writes the unscaled +0x6C over it; that is not the player view. halo3-decorators.js RENDER_FOV_SCALE is the same factor.
+const RENDER_CAMERA_FOV_SCALE=Math.fround(0.7850000262260437);
+function horizontalFovScale(camera){
  const vertical=(camera.fov??70)*Math.PI/180,horizontal=2*Math.atan(Math.tan(vertical/2)*(camera.aspect??16/9));
- return Math.fround(Math.fround(horizontal)/Math.fround(1.2217304706573486));
+ // OPT-IN (HaloPrototype.renderCameraFovScale=true) since 11-29 night: default playback was reported broken on the build that
+ // applied it, cause not isolated; without the flag the scale is the earlier hfov / 70 deg.
+ const k=globalThis.window?.HaloPrototype?.renderCameraFovScale===true?RENDER_CAMERA_FOV_SCALE:1;
+ return Math.fround(Math.fround(Math.fround(horizontal)/Math.fround(1.2217304706573486))*k);
 }
 // P-14: DEPTH_WRITEMASK, same tracking contract. depthMask(flag) stores
 // GLboolean(flag) (WebIDL ToBoolean), which getParameter(DEPTH_WRITEMASK) returns.
 const depthMaskTrackers=new WeakMap();
-export function trackedDepthMask(gl){
+function trackedDepthMask(gl){
  let t=depthMaskTrackers.get(gl);
  if(!t){
-  const original=gl.depthMask;if(typeof original!=='function')return gl.getParameter(gl.DEPTH_WRITEMASK);
+  const original=gl.depthMask;if(typeof original!=='function')return (globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_WRITEMASK);
   t={value:null};depthMaskTrackers.set(gl,t);
   gl.depthMask=function(flag){const result=original.call(this===undefined||this===globalThis?gl:this,flag);t.value=!gl.isContextLost?.()?!!flag:null;return result;};
   const invalidate=()=>{t.value=null;};gl.canvas?.addEventListener?.('webglcontextlost',invalidate);gl.canvas?.addEventListener?.('webglcontextrestored',invalidate);
  }
- if(t.value===null||gl.isContextLost?.())t.value=gl.getParameter(gl.DEPTH_WRITEMASK);
+ if(t.value===null||gl.isContextLost?.())t.value=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_WRITEMASK);
  return t.value;
 }
 
@@ -125,7 +177,7 @@ export function reuseUnchangedProbeCache(previous,changed,subject,{clock,importa
 // leave a caller's value, but the object draw has none, it reads the zeroed
 // cache slot: black (Halo3ObjectLighting.shaderChangeColors, in update).
 // Only results that need neither the randoms nor an unrecorded variant resolve.
-export function authoredChangeColors(entries){
+function authoredChangeColors(entries){
  const colors=[],unresolved=[];
  for(const [slot,entry]of (entries||[]).entries()){
   const permutations=entry.InitialPermutations||[];
@@ -149,7 +201,16 @@ export function authoredChangeColors(entries){
 // compare, cheaper than packing them on every material switch (11-03 profile).
 // HaloPrototype.objectUniformBlock=false (read at bind) keeps plain uniforms.
 const objectBlockType=/^(?:float|int|bool|[ib]?vec[234])$/,objectBlockName=/^object[A-Z]\w*(?:\[\d+\])?$/,objectBlockPlain=new Set(['objectSimpleLights','objectSH','objectAtmosphere']);
+// The rewrite is a pure function of the two sources. Every new material of an
+// already-built variant (a weapon, vehicle or equipment instance revealed by a
+// seek) asks for the same rewrite again, so results are kept by source text.
+const objectBlockSources=new Map();
 export function objectUniformBlockSource(vertex,fragment){
+ const key=vertex+'\u0000'+fragment;let result=objectBlockSources.get(key);
+ if(!result){result=buildObjectUniformBlockSource(vertex,fragment);if(objectBlockSources.size>=256)objectBlockSources.delete(objectBlockSources.keys().next().value);objectBlockSources.set(key,result);}
+ return {vertex:result.vertex,fragment:result.fragment,members:[...result.members]};
+}
+function buildObjectUniformBlockSource(vertex,fragment){
  const members=new Map(),marker='\u0000NativeObjectBlock\u0000';
  const strip=source=>{let first=-1;
   const output=source.replace(/\buniform\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+([^;{}()]+);/g,(declaration,type,list,offset)=>{
@@ -185,7 +246,7 @@ export class NativeObjectLighting {
  constructor(local){
   // Opt-in shadow casters load lazily so a missing module never breaks lighting.
   import('./native-shadow-casters.js').then(m=>{this.poseCasterModule=m;},e=>{this.poseCasterError=e.message;});
-  this.local=local;this.api=window.parent;this.entries=new Map();this.rejected=new WeakMap();this.pendingBindings=new Map();this.cache=new Map();this.status={state:'loading',nativeFrameParity:false};this.disposed=false;
+  this.local=local;this.api=(window.HaloHost||window.parent);this.entries=new Map();this.rejected=new WeakMap();this.pendingBindings=new Map();this.cache=new Map();this.status={state:'loading',nativeFrameParity:false};this.disposed=false;
   this.subjectInputs=new Map();this.activeSubjects=new Set();this.reasons=new Set();this.minimumBindings=new Map();
   // LocalScene.disabledAtmosphere layout: atmosphere[1].w < 0 disables scattering.
   this.disabledAtmosphere=new Float32Array([0,0,0,0,0,0,0,-1,...new Array(20).fill(0)]);this.frameAtmosphere=new Float32Array(this.disabledAtmosphere);this.customAtmospheres=new Map();
@@ -198,20 +259,53 @@ export class NativeObjectLighting {
   this.prtModels=new Map();this.prtGeometry=new WeakMap();this.prtMaterials=new WeakMap();this.prtEnabled={value:false};
   const base=local.sourceUrl;const read=async(file,binary=false)=>{if(!/^query-[a-zA-Z0-9-]+\.(json|bin|dds)$/.test(file)&&!/^cook-[a-z0-9]+\.bin$/.test(file))throw Error('Unsafe lighting resource');const r=await fetch(new URL(file,base));if(!r.ok)throw Error('Lighting resource unavailable: '+file);return binary?new Uint8Array(await r.arrayBuffer()):r.json();};
   this.readResource=read;
+  // Load/prepare phase timings (11-27 native-only double-work audit): status.loadTimings / status.prepareTimings, ms.
+  const loadTimings=this.status.loadTimings={startedAt:performance.now()};const lap=(t,k,t0)=>{t[k]=Math.round(performance.now()-t0);return performance.now();};
   this.promise=(async()=>{
-   this.queries=await this.api.Halo3PlaybackProbes.create(local.scene,f=>read(f),f=>read(f,true));
+   const replayMap=((window.HaloHost||window.parent)?.HALO_REPLAY||window.HALO_REPLAY)?.map;let t0=performance.now();
+   // The query buffers come from the host in one shared buffer when it can (sharedQueryBuffers); any file it lacks, and any
+   // failure, falls back to the page fetch as before.
+   const shared=await this.sharedQueryBuffers(local).catch(e=>{loadTimings.sharedError=String(e?.message||e);return null;});
+   t0=lap(loadTimings,'sharedQueryBuffers',t0);loadTimings.shared=shared?{files:shared.size,bytes:shared.bytes,hostReadMs:Math.round(shared.readMs)}:null;
+   const readBinary=shared?f=>shared.get(f)??read(f,true):f=>read(f,true);
+   this.queries=await this.api.Halo3PlaybackProbes.create(local.scene,f=>read(f),readBinary,{eldoLikeObjectLighting:replayMap?.sceneryLighting?.eldoLikeObjectLighting===true,functions:globalThis.HaloNativeFunctions});
+   t0=lap(loadTimings,'probeQueries',t0);
+   // Whether this map's lighting data defines an object by tag path: scenes that create subjects for models loaded
+   // outside the lighting data (replay-overlays.js lightProjectile) ask before registering one.
+   if(globalThis.HaloLightingSubjects){const queries=this.queries;globalThis.HaloLightingSubjects.objectDefined=tag=>queries.objects?.has(tag)===true;}
    this.status.queryResources=this.queries.resourceLoad;
+   // Particle tint from lightmap (native-particle-tint.js): the parent object's lighting record, taken as the
+   // object probe query at the effect point (projectile type 5: one downward ray, radius clamped to 0.05).
+   {const queries=this.queries;setParticleLightingSource(position=>queries.sampleAt(position.map(Math.fround),[0,0,1],0.05,5));}
    // Replay meshes preserve Halo's top-origin UVs, as does preview.modelTexture.
    // Both original DDS rows and decoded normal-map PNGs must use that origin.
-   this.resources=await loadMaterialResources(local,this.queries.materials,{topOriginUv:true});
+   t0=performance.now();this.resources=await loadMaterialResources(local,this.queries.materials,{topOriginUv:true});
+   t0=lap(loadTimings,'materialResources',t0);loadTimings.textures=this.resources.textures?.size??null;loadTimings.cubes=this.resources.cubes?.size??null;
    this.lookups=[];for(const name of ['cc0236','dd0236','c78d78']){const meta=local.scene.cookLighting.resources.find(r=>r.name===name),bytes=await read(meta.file,true);const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');if(digest!==meta.sha256||bytes.length!==8192)throw Error('Cook lookup identity mismatch');const texture=new T.DataTexture(new Uint16Array(bytes.buffer),32,32,T.RGBAFormat,T.HalfFloatType);texture.minFilter=texture.magFilter=T.LinearFilter;texture.needsUpdate=true;this.lookups.push(texture);}
    // Native objects fog per vertex like BSP parts (entry_points.fx 463 /
    // 261-266): out = (lit*extinction + inscatter*BLEND_FOG_INSCATTER_SCALE).
    // Same compute_scattering port as the map program, renamed to object uniforms.
    const vs=local.nativeShaderSources.vs;this.atmosphereChunk=vs.split('// BEGIN NATIVE ATMOSPHERE')[1].split('// END NATIVE ATMOSPHERE')[0].replace(/\batmosphere\[/g,'objectAtmosphere[').replace('void nativeScattering(','void objectScattering(');
    const fs=local.nativeShaderSources.fs;this.helpers=fs.split('// BEGIN NATIVE COOK AREA')[1].split('// END NATIVE COOK AREA')[0]+fs.split('// BEGIN NATIVE COOK ANALYTIC')[1].split('// END NATIVE COOK ANALYTIC')[0];
+   lap(loadTimings,'lookupsAndShaders',t0);loadTimings.totalMs=Math.round(performance.now()-loadTimings.startedAt);
    this.status.state='ready';if(this.disposed){this.dispose();return;}local.refresh?.();
   })().catch(e=>{this.status={state:'unsupported',reason:e.message,nativeFrameParity:false};local.refresh?.();});
+ }
+ // 11-27: the host reads the object-lighting query files (the set halo3-playback-probes.js loadQueryBuffers takes: .bin/.dds
+ // minus query-object-texture-*) into one WebView2 shared buffer, 16-byte aligned per file, and the page reads views of it.
+ // Before, the page fetched each file through the host's UI-thread resource callback (Guardian: 1,239 files, 141.6 MB,
+ // 3.8 s). Views are made with the probe module's realm Uint8Array so loadQueryBuffers keeps them without a copy.
+ // HaloPrototype.sharedLightingQueries=false keeps the page fetch.
+ async sharedQueryBuffers(local){
+  const desktop=this.api?.MCCDesktop,q=local.scene?.nativeLightingQuery,hash=local.scene?.sourceMapHash;
+  if(window.HaloPrototype?.sharedLightingQueries===false||typeof desktop?.native!=='function'||typeof desktop.sharedBuffer!=='function'||!Array.isArray(q?.files)||typeof hash!=='string')return null;
+  const names=q.files.filter(f=>/^query-[a-zA-Z0-9-]+\.(bin|dds)$/.test(f)&&!/^query-object-texture-/.test(f));if(!names.length)return null;
+  const reply=await desktop.native('lighting-query-buffers',{hash,files:names});
+  let buffer=desktop.sharedBuffer(reply.channel);for(let i=0;!buffer&&i<100;i++){await new Promise(r=>setTimeout(r,20));buffer=desktop.sharedBuffer(reply.channel);}
+  if(!buffer||!(buffer.byteLength>=reply.bytes))throw Error('Shared lighting query buffer missing');
+  const U8=this.api.Uint8Array??Uint8Array,map=new Map();
+  for(const [name,offset,length]of reply.files)map.set(name,new U8(buffer,offset,length));
+  map.bytes=reply.bytes;map.readMs=reply.readMs;return map;
  }
  bind(material,source){
   // The opt-in Sentinel foreground candidate owns its compile hook. If object
@@ -251,7 +345,11 @@ export class NativeObjectLighting {
   // Options without a port here are refused with their name.
   const halogram=binding.sourceGroup.trim()==='rmhg';
   if(halogram){
-   for(const [category,allowed]of [['warp',['none','from_texture']],['soft_fade',['off']],['distortion',['off']],['blend_mode',['opaque','additive','alpha_blend','pre_multiplied_alpha']],['overlay',['none','additive','additive_detail','multiply','multiply_and_additive_detail']],['edge_fade',['none','simple']]]){
+   // self_illumination: material_type none leaves emission as the only output, so an option with no
+   // port below (illumModes, e.g. multilayer_additive) would add black. Refusing it makes
+   // Environment.nativeModel keep an unchanged placement in the map pass, which ports it (Guardian ring
+   // halogram and dataplates, Descent holo panels, Icebox banners, Snowbound storage glow).
+   for(const [category,allowed]of [['self_illumination',['off','simple','3_channel_self_illum','plasma','from_diffuse','illum_detail','meter','self_illum_times_diffuse','scope_blur']],['warp',['none','from_texture']],['soft_fade',['off']],['distortion',['off']],['blend_mode',['opaque','additive','alpha_blend','pre_multiplied_alpha']],['overlay',['none','additive','additive_detail','multiply','multiply_and_additive_detail']],['edge_fade',['none','simple']]]){
     const option=c.get(category);if(option!==undefined&&!allowed.includes(option))return this.rejectBinding(material,source,revision,'Unsupported halogram '+category+' '+option);
    }
   }
@@ -372,6 +470,8 @@ export class NativeObjectLighting {
   uniforms.objectFogEye=this.fogEye;uniforms.objectFogEyeValid=this.fogEyeValid;
   uniforms.objectSimpleLights=this.simpleLightData;uniforms.objectSimpleLightCount=this.simpleLightCount;uniforms.objectNoDynamicLights={value:b.get('no_dynamic_lights')===true};
   const fogCustom=(fogFlags&2)&&Number.isInteger(fogIndex)&&fogIndex>=0?fogIndex:null;
+  // Not a shader uniform: the custom setting index for the host's material record (native-view-objects.js word 207).
+  uniforms.objectFogCustom={value:fogCustom??-1};
   const atmosphereChunk=this.atmosphereChunk;
   const oldBlend={transparent:material.transparent,depthWrite:material.depthWrite,blending:material.blending,premultipliedAlpha:material.premultipliedAlpha,blendSrc:material.blendSrc,blendDst:material.blendDst,blendEquation:material.blendEquation,blendSrcAlpha:material.blendSrcAlpha,blendDstAlpha:material.blendDstAlpha};
   if(['alpha_blend','pre_multiplied_alpha'].includes(blendMode)){material.transparent=true;material.depthWrite=false;material.blending=T.NormalBlending;material.premultipliedAlpha=blendMode==='pre_multiplied_alpha';}
@@ -395,6 +495,11 @@ export class NativeObjectLighting {
   // their samplers do not count against the texture-unit limit; it is never trimmed.
   let trimmed=0;const kept=name=>!optional.slice(0,trimmed).includes(name),objectBlock=globalThis.window?.HaloPrototype?.objectUniformBlock!==false;
   material.userData.trimNativeSamplers=()=>trimmed<optional.length?(material.needsUpdate=true,optional[trimmed++]):null;
+  // Native-view diagnostics (11-21, --prototype objectAblate=<bits>): the term dropped from this material's shader at
+  // compile time, so the browser's picture can be compared term by term with the host renderer's ablations.
+  // Prototype flags are numbers: 1 spec, 2 env, 4 analytic, 8 area, 16 prt.
+  const ablate=Number(window.HaloPrototype?.objectAblate)||0;
+  const ablated=src=>{if(!ablate)return src;let out=src;if(ablate&1)out=out.replace('+spec+emission;','+emission;');if(ablate&2)out=out.split('if(objectEnvironment)spec+=').join('if(false)spec+=');if(ablate&4)out=out.replace('spec=mask*parameters.r*tint*(analytic*antiShadow','spec=mask*parameters.r*tint*(vec3(0.)*antiShadow');if(ablate&8)out=out.replace('cookArea(n,v,c0,c1,c2,c3,parameters.a,alignment,1.,area,schlick);if(objectOrder3)objectCookQuadratic(n,v,parameters.a,alignment,area,schlick);spec=mask*parameters.r*tint*(analytic','cookArea(n,v,c0,c1,c2,c3,parameters.a,alignment,1.,area,schlick);if(objectOrder3)objectCookQuadratic(n,v,parameters.a,alignment,area,schlick);area=vec3(0.);schlick=vec3(0.);spec=mask*parameters.r*tint*(analytic');if(ablate&16)out=out.replace('vec4 prt=objectPrtEnabled&&objectPrtType>.5?objectPrt:','vec4 prt=false?objectPrt:');return out;};
   const compile=function(shader,renderer){previous.call(this,shader,renderer);Object.assign(shader.uniforms,uniforms);shader.fragmentShader=(plasma&&kept('plasma')?'#define OBJECT_PLASMA\n':'')+(alphaTexture?'#define OBJECT_ALPHA_TEST\n':'')+(halogram&&kept('halogram')?'#define OBJECT_HALOGRAM\n':'')+(halogram?'#define OBJECT_HALOGRAM_SHADER\n':'')+(warpTexture&&kept('warp')?'#define OBJECT_WARP\n':'')+(extraDetail&&kept('extraDetail')?'#define OBJECT_EXTRA_DETAIL\n':'')+(albedo==='three_detail_blend'&&kept('thirdDetail')?'#define OBJECT_THIRD_DETAIL\n':'')+(albedo==='two_detail_overlay'&&kept('detailOverlay')?'#define OBJECT_DETAIL_OVERLAY\n':'')+(maskTexture?'#define OBJECT_SPECULAR_TEXTURE\n':'')+(materialTexture||pbrSupported?'#define OBJECT_MATERIAL_TEXTURE\n':'')+(pbrSupported?'#define OBJECT_PBR_MAPS\n':'')+declarations+helpers+shader.fragmentShader;
    shader.vertexShader='attribute vec3 nativeTangent,nativeBinormal;varying vec3 objectTangent,objectBinormal;varying vec2 objectUv;varying vec3 objectWorldPosition;\nuniform vec4 objectAtmosphere[7];uniform bool objectFogEnabled,objectFogEyeValid;uniform vec3 objectFogEye;varying vec3 objectExtinction,objectInscatter;\n'+atmosphereChunk+'\n'+prtVertex+'\n'+shader.vertexShader.replace('#include <uv_vertex>','#include <uv_vertex>\nobjectUv=uv;').replace('#include <project_vertex>',`#include <project_vertex>
  vec4 objectFogPosition=vec4(transformed,1.);
@@ -423,16 +528,16 @@ export class NativeObjectLighting {
    shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_maps>',normalShade);
    // warp_fx: every later objectUv sample in main reads the warped texcoord.
    if(warpTexture)shader.fragmentShader=shader.fragmentShader.replace('void main() {','void main() {\nvec2 objectWarpedUv=objectUv+texture(objectWarpMap,objectUv*objectWarpTransform.xy+objectWarpTransform.zw).xy*objectWarpAmount;\n#define objectUv objectWarpedUv\n');
-   shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',shade+'\n#include <opaque_fragment>');
+   shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',ablated(shade)+'\n#include <opaque_fragment>');
    if(objectBlock){const blocked=objectUniformBlockSource(shader.vertexShader,shader.fragmentShader);shader.vertexShader=blocked.vertex;shader.fragmentShader=blocked.fragment;}
   };
   // A material the world pass registered first keeps scene radiance outermost.
   installBeneathSceneRadiance(material,()=>{previous=material.onBeforeCompile;key=material.customProgramCacheKey;
    material.onBeforeCompile=compile;material.customProgramCacheKey=function(){return key.call(this)+'|authored-object-sh-v8:'+Number(maskTexture)+Number(materialTexture)+Number(pbrSupported)+Number(plasma)+Number(!!alphaTexture)+Number(halogram)+Number(!!warpTexture)+':'+albedo+':t'+trimmed+(objectBlock?':ob1':'');};material.needsUpdate=true;});
-  const release=()=>{this.entries.delete(material);material.removeEventListener('dispose',release);};material.addEventListener('dispose',release);
+  const release=()=>{const bound=this.entries.get(material);if(bound)this.customFogEntries?.delete(bound);this.entries.delete(material);material.removeEventListener('dispose',release);};material.addEventListener('dispose',release);
   const pbrReason=!pbrMaps||pbrSupported||!maskSupported?null:!pbrMaterial?'cook_torrance_pbr_maps: authored material_texture unavailable':!pbrTintSlot?'cook_torrance_pbr_maps: spec_tint_map not exported (native samples it; source default shaders\\default_bitmaps\\bitmaps\\gray_50_percent)':!pbrTint?'cook_torrance_pbr_maps: spec_tint_map texture unavailable; refresh prepared map':'cook_torrance_pbr_maps: spec_tint_map native view unknown';
   const specularReason=!maskSupported?'Unsupported specular mask '+c.get('specular_mask')+(c.get('specular_mask')==='specular_mask_from_texture'?'; authored specular_mask_texture unavailable':''):pbrReason?pbrReason:b.get('use_material_texture')===true&&!materialTexture?'Authored material_texture unavailable; refresh prepared map':null;
-  const entry={uniforms,fogCustom,previous,key,compile,binding,release,oldBlend,blendMode,alphaTest:!!alphaTexture,sourceAlbedo,sourceDecal,maskTexture,materialTexture,specularReason,selfIllumReason,emissionCurve,timeParameters,staticIllumIntensity:value('self_illum_intensity',0),dynamicEnvironment:c.get('environment_mapping')==='dynamic',perPixelEnvironment,perPixelCube,materialModel:c.get('material_model')};this.entries.set(material,entry);return entry;
+  const entry={uniforms,fogCustom,previous,key,compile,binding,release,oldBlend,blendMode,alphaTest:!!alphaTexture,sourceAlbedo,sourceDecal,maskTexture,materialTexture,specularReason,selfIllumReason,emissionCurve,timeParameters,staticIllumIntensity:value('self_illum_intensity',0),dynamicEnvironment:c.get('environment_mapping')==='dynamic',perPixelEnvironment,perPixelCube,materialModel:c.get('material_model')};this.entries.set(material,entry);if(fogCustom!==null)(this.customFogEntries??=new Set()).add(entry);return entry;
  }
  // static_prt_* transfer authored for a render model in this map (extractor ExportPrt).
  // halo3.dll 18028EB94 picks the entry point per mesh from its PRT type (180800E68: none 5
@@ -470,7 +575,14 @@ export class NativeObjectLighting {
   const near=(at,xyz)=>Array.isArray(xyz)&&xyz.length===3&&xyz.every((v,k)=>Math.abs(p[at*3+k]-v)<=1e-4);
   sources.forEach((source,i)=>{
    const model=models[i];if(model.state!=='ready'&&model.state!=='none'){issues.push({state:model.state,reason:model.reason});return;}
-   const fits=r=>r.vertexCount===source.count&&near(source.offset,r.first)&&near(source.offset+source.count-1,r.last);
+   // A PRT row belongs to this mesh when the vertex count is equal and its first and last
+   // vertices are this mesh's. The exported PRT anchors and the world-model positions come from
+   // two decodes of the same compressed vertices and can differ by a constant shift of up to a
+   // few millimetres (Foundry rustwalldouble 1.6 mm, rustcorner 2.8 mm, stairs 0.3 mm), which the
+   // old 0.1 mm test refused, leaving those meshes on static_sh with no specular occlusion. The
+   // shift is the same at both ends, so the first-to-last span is compared tightly instead.
+   const end=source.offset+source.count-1,span=r=>Array.isArray(r.first)&&Array.isArray(r.last)&&r.first.length===3&&r.last.length===3&&r.first.every((v,k)=>Math.abs(p[source.offset*3+k]-v)<=5e-3)&&r.last.every((v,k)=>Math.abs((p[end*3+k]-p[source.offset*3+k])-(v-r.first[k]))<=2e-4);
+   const fits=r=>r.vertexCount===source.count&&(near(source.offset,r.first)&&near(end,r.last)||span(r));
    const row=model.rows.find(r=>r.region===source.region&&r.permutation===source.permutation&&fits(r))??model.rows.find(fits);
    if(!row){if(model.rows.length||model.unsupported.length)issues.push({state:'missing-input',reason:'No authored PRT mesh matches '+source.region+'/'+source.permutation+' ('+source.count+' vertices)'+(model.unsupported.length?'; refused: '+model.unsupported.map(u=>u.reason).join(', '):'')});return;}
    const view=new DataView(model.bytes.buffer,model.bytes.byteOffset+row.offset,row.length),type={ambient:1,linear:2,quadratic:3}[row.type];
@@ -498,20 +610,24 @@ export class NativeObjectLighting {
  }
  async prepare(renderer,scene){
   this.renderer=renderer;
-  await this.promise;if(this.disposed)throw Error('Object lighting preparation cancelled');if(this.status.state!=='ready')return;
-  nativePeriodicTable();await periodicTableLoad;if(this.disposed)throw Error('Object lighting preparation cancelled');
+  const pt={startedAt:performance.now()};const lap=(k,t0)=>{pt[k]=Math.round(performance.now()-t0);return performance.now();};let t0=pt.startedAt;
+  (this.prepareTimings??=[]).push(pt);if(this.prepareTimings.length>8)this.prepareTimings.shift();this.status.prepareTimings=this.prepareTimings;
+  await this.promise;if(this.disposed)throw Error('Object lighting preparation cancelled');t0=lap('awaitLoad',t0);if(this.status.state!=='ready')return;
+  nativePeriodicTable();await periodicTableLoad;if(this.disposed)throw Error('Object lighting preparation cancelled');t0=lap('periodicTable',t0);
   const bindAll=()=>scene.traverse(mesh=>{const materials=Array.isArray(mesh.material)?[...new Set((mesh.geometry?.groups||[]).map(group=>mesh.material[group.materialIndex]).filter(Boolean))]:mesh.material?[mesh.material]:[];for(const material of materials){const source=material.userData.nativeMaterial;if(source)this.bind(material,source);}});
-  bindAll();await Promise.all(this.pendingBindings.values());if(this.disposed)throw Error('Object lighting preparation cancelled');bindAll();
+  bindAll();t0=lap('bindFirst',t0);pt.pendingBindings=this.pendingBindings.size;await Promise.all(this.pendingBindings.values());if(this.disposed)throw Error('Object lighting preparation cancelled');t0=lap('bindWait',t0);bindAll();t0=lap('bindSecond',t0);pt.entries=this.entries.size;
   // Load PRT transfer before presentation so a first frame never pops from static_sh. Failures stay
   // per geometry (reported by update); the scene still prepares.
   if(window.HaloPrototype?.objectPrt!==false){
    const attachAll=()=>{const waits=new Set();scene.traverse(mesh=>{const g=mesh.geometry;if(!mesh.isMesh||!g?.userData.nativeSourceMeshes)return;try{if(this.attachPrt(g).state==='pending')for(const s of g.userData.nativeSourceMeshes){const p=this.prtModels.get(s.tag)?.promise;if(p)waits.add(p);}}catch{}});return [...waits];};
    await Promise.all(attachAll());if(this.disposed)throw Error('Object lighting preparation cancelled');attachAll();
   }
+  t0=lap('prt',t0);
   for(const texture of new Set([...this.resources.textures.values(),...(this.resources.dataTextures?.values()||[]),...this.resources.cubes.values()]))prepareNativeTexture(renderer,texture);
   for(const texture of this.lookups)renderer.initTexture(texture);
+  lap('textureUpload',t0);pt.totalMs=Math.round(performance.now()-pt.startedAt);
  }
- suspend(){for(const e of this.entries.values())e.uniforms.objectProbeEnabled.value=false;}
+ suspend(){for(const e of this.entries.values())e.uniforms.objectProbeEnabled.value=false;this.litEntries?.clear();}
   // Call after the map pass has resolved this frame's atmosphere (LocalScene
  // frameAtmosphere / nativeRealSun / nativeCameraLocation) and before actors
  // draw. Custom-setting materials use the map's custom-fog rule
@@ -520,7 +636,8 @@ export class NativeObjectLighting {
   const local=this.local,frame=local.frameAtmosphere;
   this.frameAtmosphere.set(frame?.length===28?frame:this.disabledAtmosphere);
   const eye=local.frameEye;this.fogEyeValid.value=eye?.length===3&&eye.every(Number.isFinite);if(this.fogEyeValid.value)this.fogEye.value.fromArray(eye);
-  for(const entry of this.entries.values()){
+  // The custom-fog entries only (customFogEntries, kept by bind/release), not the whole entry map.
+  for(const entry of this.customFogEntries??[]){
    if(entry.fogCustom===null||entry.fogCustom===undefined)continue;
    const key=entry.fogCustom+':'+(local.nativeCameraLocation?.bsp??-1)+':'+(local.nativeRealSun?.resolved?1:0);let vectors=this.customAtmospheres.get(key);
    if(!vectors){const setting=local.scene?.atmosphere?.settings?.[entry.fogCustom];vectors=frame&&setting&&(!(setting.flags&1)||(setting.flags&2)||local.nativeRealSun?.resolved)?local.constructor.atmosphereBlendConstants([setting],[1],local.nativeRealSun):this.disabledAtmosphere;this.customAtmospheres.set(key,vectors);}
@@ -555,9 +672,49 @@ export class NativeObjectLighting {
    viewBranch:'2b7a63 alternate expression equals current submitted exposure',nativeFrameParity:false,
    history:'viewer exposure checkpoint; original native camera/cinematic update timing unavailable'};
  }
+ // The instance state update() reads beyond the scene and the view: readiness, material resources (a resolved load
+ // bumps resourceRevision), scene structure, the flags and MCC settings it consults.
+ // Host-owned object lighting (docs/native-renderer.md): the host advances the probe caches and writes the per-draw /
+ // per-material products from the packet's ROOTS section, so update() is not run. What stays here per tick: the lit
+ // entries' probe flag reset (the material records then carry no probe bit), the PRT policy (a shared uniform holder),
+ // the game tick for the query resources (decal and scenario probe callers), the status.
+ hostUpdate(clock){
+  this.lastScene=null;this.minimumBindings.clear();
+  if(this.litEntries){for(const e of this.litEntries)e.uniforms.objectProbeEnabled.value=false;this.litEntries.clear();}else this.litEntries=new Set();
+  if(this.status.state!=='ready'||this.enabled===false)return false;
+  this.prtEnabled??={value:false};this.prtGeometry??=new WeakMap();this.prtMaterials??=new WeakMap();
+  const throttleFlags=this.local.scene?.performanceThrottle?.flags,lightingQuality=mccVideoSettings()?.lightingQuality;
+  const prtBlocked=Number.isInteger(throttleFlags)&&(throttleFlags&2)?'performance_throttles flag 2 selects static_sh unless untraced view +0x134 holds; PRT not applied':lightingQuality===0?'MCC LightingQuality 0 sets [180A7E060] bit 1 (1800D8675): static_sh; PRT not applied':null;
+  this.prtEnabled.value=window.HaloPrototype?.objectPrt!==false&&!prtBlocked;
+  this.queries.setGameTick?.(Math.floor(clock)|0);
+  this.status.hostOwned=true;this.status.frames=(this.status.frames||0)+1;this.status.pendingMaterials=this.pendingBindings.size;
+  return true;
+ }
+ // The bound material's static lighting facts the host's per-material loop reads (slice/native-view-objects.js MATLIGHT):
+ // null for a material without an entry. Animation targets are material-record words (native-view-objects.js
+ // materialRecord); plasma targets the host record does not carry are left out and counted.
+ hostMaterialLighting(material){
+  const e=this.entries.get(material);if(!e)return null;const u=e.uniforms;
+  const targets={objectIllumIntensity:[123,1],objectIllumColor:[120,3],objectMeterValue:[151,1],objectIllumTransform:[124,4],objectIllumDetailTransform:[132,4],objectPlasmaNoiseTransform:[44,4]};
+  const animations=[];let skipped=0;
+  for(const anim of e.timeParameters||[]){
+   const target=typeof anim.uniform==='number'?[136+anim.uniform*4,4]:targets[anim.uniform];
+   if(!target){skipped++;continue;}
+   const source=[0,0,0,0];for(let k=0;k<4&&k<anim.source.length;k++)source[k]=Number(anim.source[k])||0;
+   animations.push({name:anim.name,word:target[0],count:target[1],component:anim.component??-1,flipY:!!anim.flipY,source,functions:anim.functions.map(fn=>({type:fn.type,period:fn.period,input:fn.input||'',range:fn.range||'',data:fn.data}))});
+  }
+  return {changeColors:!!(u.objectChangeCount?.value||u.objectDecalChange?.value),emission:!!u.objectEmission?.value,dynamicEnvironment:!!e.dynamicEnvironment,perPixelEnvironment:!!e.perPixelEnvironment,
+   staticIllumIntensity:Number(e.staticIllumIntensity)||0,emissionCurve:e.emissionCurve?.Function?.Data??null,color:[material.color?.r??1,material.color?.g??1,material.color?.b??1],animations,skipped};
+ }
+ updateKey(){
+  const P=window.HaloPrototype??{};
+  return [this.status.state,this.enabled!==false,this.resourceRevision||0,this.pendingBindings.size,sceneStructureVersion(),P.objectPrt!==false,P.lightingFrustum!==false,P.lightingSubtreeCache!==false,P.lightingSubjectRegistry!==false,P.lightingUpdateMemo!==false,mccVideoSettings()?.lightingQuality??null,this.local.scene?.performanceThrottle?.flags??null].join('|');
+ }
  update(scene,{clock,worldCamera,foregroundPass=null,height,seekEpoch=null,cullLighting=false}={}){
-  this.lastScene=scene;this.minimumBindings.clear();
-  for(const e of this.entries.values())e.uniforms.objectProbeEnabled.value=false;
+  this.lastScene=scene;this.minimumBindings.clear();this.status.hostOwned=false;
+  // Only the entries the previous update lit are reset (litEntries): the entry map holds every material ever bound
+  // (instances accumulate over a film), and the others already read false.
+  if(this.litEntries){for(const e of this.litEntries)e.uniforms.objectProbeEnabled.value=false;this.litEntries.clear();}else this.litEntries=new Set();
   if(this.status.state!=='ready'||this.enabled===false)return;
   const counts={subjects:0,players:0,objects:0,crates:0,litMaterials:0,vehicleMaterials:0,world:0,instance:0,air:0,unsupported:0,changeColorMaterials:0,decalMaterials:0,additiveMaterials:0,reflectionMaterials:0,authoredBasisMaterials:0,detailNormalMaterials:0,simpleEmissionMaterials:0,prtMaterials:0},reasons=this.reasons,examples=[],active=this.activeSubjects;reasons.clear();active.clear();this.subjectRoots?.clear();
   // 18028EB94 forces static_sh when [180A7E060] bit 1 is set, unless 18018A1F0 or view +0x134
@@ -572,6 +729,9 @@ export class NativeObjectLighting {
   const prtModels={};for(const m of this.prtModels?.values()??[])prtModels[m.state]=(prtModels[m.state]||0)+1;
   this.status.prt={enabled:this.prtEnabled.value,blocked:prtBlocked,throttleFlags:throttleFlags??null,lightingQuality:Number.isInteger(lightingQuality)?lightingQuality:null,assumption:Number.isInteger(lightingQuality)?null:'MCC LightingQuality unavailable; taken as non-zero (0 sets [180A7E060] bit 1, selecting static_sh)',models:prtModels};
   this.coverage.begin();
+  const tick=Math.floor(clock),gameSeconds=tick/60,memo=window.HaloPrototype?.lightingUpdateMemo!==false,tickKey='t'+tick;
+  if(memo&&this.inputMemoTick!==tick){this.inputMemoTick=tick;this.inputMemo=new WeakMap();}
+  const inputMemo=memo?this.inputMemo:null;
   let frustum=null;
   if(cullLighting&&window.HaloPrototype?.lightingFrustum!==false){
    // Use the same current-pose conservative skin bounds as rendering, before
@@ -604,9 +764,23 @@ export class NativeObjectLighting {
    if(Array.isArray(mesh.material)){for(const group of mesh.geometry?.groups||[])addMaterial(mesh.material[group.materialIndex],prt);}else addMaterial(mesh.material,prt);
   };
   let culledRoots=0;
-  scene.traverseVisible(root=>{
+  const visitRoot=root=>{
    const subject=root.userData.lightingSubject;if(!subject)return;
-   assignedMaterials.clear();root.traverseVisible(collectMaterial);
+   assignedMaterials.clear();
+   // Object-function inputs of this root (imports first, then the owner's exports), memoized per tick by owner and imports.
+   let rootFnInputs=null;const rootInputs=()=>{if(rootFnInputs)return rootFnInputs;
+    const imports=root.userData.nativeObjectImports??new Map(),owner=this.queries.objectsById?.get(root.userData.nativeFunctionTagIndex)??this.queries.objects.get(subject.tag);
+    const evaluateInput=name=>imports.has(name)?Math.max(0,Math.min(1,imports.get(name))):evaluateObjectFunction(owner?.data.Functions,name,{imports,gameSeconds,periodicTable:nativePeriodicTable(),curve:functionCurve}).value;
+    if(!inputMemo)return rootFnInputs={get:evaluateInput};
+    let sig='';for(const [k,v] of imports)sig+=k+'='+v+';';
+    const ownerKey=owner&&typeof owner==='object'?owner:noOwner;let byOwner=inputMemo.get(ownerKey);if(!byOwner)inputMemo.set(ownerKey,byOwner=new Map());
+    let values=byOwner.get(sig);if(!values)byOwner.set(sig,values=new Map());
+    // Outcomes, errors included: a failing input (an export the owner lacks) fails the same way for the whole tick.
+    return rootFnInputs={get:name=>{let v=values.get(name);if(v===undefined){try{v={value:evaluateInput(name)};}catch(error){v={error};}values.set(name,v);}if(v.error)throw v.error;return v.value;}};};
+   // shield_intensity channel of this root (vitality and tick): evaluated once for all its emission materials.
+   let shieldMemo=null;const shieldState=()=>shieldMemo??(shieldMemo={vitality:root.userData.nativeShieldVitality,functions:this.queries.objects.get(subject.tag)?.data.Functions,channel:undefined,error:null});
+   if(window.HaloPrototype?.lightingSubtreeCache===false)root.traverseVisible(collectMaterial);
+   else{const entries=subtreeMaterialNodes(root,this.subtreeCache??=new WeakMap());for(let i=0;i<entries.length;i++)if(shownUnder(entries[i]))collectMaterial(entries[i].node);}
    if(!assignedMaterials.size){culledRoots++;return;}
    const firstSubject=!active.has(subject.id);active.add(subject.id);if(firstSubject)(this.subjectRoots??=new Map()).set(subject.id,root);
    let cached=this.cache.get(subject.id);
@@ -629,15 +803,17 @@ export class NativeObjectLighting {
     }
     const environmentLocation=inputs.location.outside?null:{bsp:inputs.location.bsp,cluster:inputs.location.cluster};
       cached=reuseUnchangedProbeCache(previous,changed,subject,{clock,importance,seekEpoch})
-       ??this.api.Halo3PlaybackProbes.updateReplayCache(cached?.error?null:cached,subject,{clock,importance,seekEpoch,environmentLocation},this.queries);
+       ??this.api.Halo3PlaybackProbes.updateReplayCache(cached?.error?null:cached,subject,{clock,importance,seekEpoch,environmentLocation,geometry},this.queries);
     cached.objectType=geometry.type;
     if(cached.probe!==previous?.probe||!previous?.packet){cached.packet=this.api.Halo3ActorLighting.packet(cached.probe,{minimumLighting:-1,debugMode:0});cached.packetMinimumLighting=-1;cached.packetProbe=cached.probe;}
     else{cached.packet=previous.packet;cached.packetMinimumLighting=previous.packetMinimumLighting;cached.packetProbe=previous.packetProbe;}
     cached.reflectionLocation=inputs.location;
     // C-4.3: native pair from cache+0x454 (2b6bc8) with blend +0x460 (the
     // lifecycle phase); 28ad0c/288b42: map_1 = previous, weight 1-blend.
+    // 288304: bitmap index -1 (288315, the 2779b0 record default kept while the object has never
+    // been inside a cluster with cubemaps) binds the default dynamic cube, as an unpickable index does.
     const env=cached.state?.environment;
-    if(env){cached.environmentSelection=env;cached.reflectionBlend=cached.state.phase;const pickable=this.local.scene.reflections?.pickableCubes,fallback=i=>Array.isArray(pickable)&&i>=0&&!pickable.includes(i)&&(this.local.scene.reflections?.unexportableCubes||[]).some(u=>u.bitmap===i&&/outside scenario cube bitmap/.test(u.reason)),cube=i=>fallback(i)?this.resources.cubes.get('default'):i>=0?this.resources.cubes.get(i):undefined;cached.reflectionCube=cube(env.cube);cached.reflectionCube1=cube(env.previousCube);cached.reflectionSource=[env.cube,env.previousCube].map(i=>fallback(i)?'native-default-dynamic-cube (288304 fallback)':'scenario cube '+i);}
+    if(env){cached.environmentSelection=env;cached.reflectionBlend=cached.state.phase;const pickable=this.local.scene.reflections?.pickableCubes,fallback=i=>i<0||Array.isArray(pickable)&&!pickable.includes(i)&&(this.local.scene.reflections?.unexportableCubes||[]).some(u=>u.bitmap===i&&/outside scenario cube bitmap/.test(u.reason)),cube=i=>fallback(i)?this.resources.cubes.get('default'):i>=0?this.resources.cubes.get(i):undefined;cached.reflectionCube=cube(env.cube);cached.reflectionCube1=cube(env.previousCube);cached.reflectionSource=[env.cube,env.previousCube].map(i=>fallback(i)?'native-default-dynamic-cube (288304 fallback)':'scenario cube '+i);}
     else{cached.environmentSelection=null;cached.reflectionBlend=1;cached.reflectionCube=this.resources.cubes.get(inputs.cubeIndex);cached.reflectionCube1=undefined;}
    }catch(e){cached={error:e.message};}this.cache.set(subject.id,cached);}
    if(firstSubject){counts.subjects++;counts[subject.kind==='player'?'players':'objects']++;if(subject.tag.includes('crate'))counts.crates++;}if(cached.error)this.coverage.add(subject,null,'object-probe',cached.error,'missing-input');
@@ -649,7 +825,7 @@ export class NativeObjectLighting {
    for(const [material,source]of assignedMaterials){
     // These source displays own emissive radiance and do not use object probes.
     if(material.userData.nativeDisplay&&!material.isMeshStandardMaterial)continue;
-    const e=this.bind(material,source);if(!e){const binding=this.queries.material(source.model,source.index,source.name),pending=binding&&this.pendingBindings.has(binding.sourceTag),reason=this.rejected.get(material)?.reason??this.status.resourceError??(pending?'Loading authored material resources':'Object shader bridge unavailable for '+material.type);this.coverage.add(subject,source,'material-binding',reason,pending?'pending':'unsupported',binding);continue;}e.uniforms.objectProbeEnabled.value=!!p;
+    const e=this.bind(material,source);if(!e){const binding=this.queries.material(source.model,source.index,source.name),pending=binding&&this.pendingBindings.has(binding.sourceTag),reason=this.rejected.get(material)?.reason??this.status.resourceError??(pending?'Loading authored material resources':'Object shader bridge unavailable for '+material.type);this.coverage.add(subject,source,'material-binding',reason,pending?'pending':'unsupported',binding);continue;}e.uniforms.objectProbeEnabled.value=!!p;if(p)this.litEntries.add(e);
     if(e.uniforms.objectChangeCount.value||e.uniforms.objectDecalChange.value){
      const definition=this.queries.objects?.get(subject.tag)?.data.ChangeColors;
      let changeColors=root.userData.nativeChangeColors;
@@ -674,7 +850,7 @@ export class NativeObjectLighting {
      for(let i=0;i<4;i++)e.uniforms.objectColors.value[i].fromArray(constants[i]);counts.changeColorMaterials++;}
     if(e.uniforms.objectEmission.value){
      e.uniforms.objectIllumIntensity.value=e.staticIllumIntensity;
-     const vitality=root.userData.nativeShieldVitality,object=this.queries.objects.get(subject.tag),functions=object?.data.Functions,fn=functions?.find(f=>f.ExportName?.text==='shield_intensity');
+     const sh=shieldState(),vitality=sh.vitality,functions=sh.functions,fn=e.emissionCurve&&Number.isFinite(vitality)?shieldFunctionOf(functions):null;
      if(e.emissionCurve&&Number.isFinite(vitality)&&fn){
       // halo3.dll 180346118/1803463B0: the whole authored function graph (shield_static periodic
       // on game time, turned off with shield_depleted, inverted, scaling the vitality curve).
@@ -683,19 +859,22 @@ export class NativeObjectLighting {
       // Game time = integer game ticks * seconds per tick (time globals +0xC * +8); the film clock is
       // taken as the native game tick (origin not independently traced).
       try{
-       const imports=new Map([['shield_vitality',vitality],['shield_depleted',vitality===0?1:0]]);
-       const channel=evaluateObjectFunction(functions,'shield_intensity',{imports,gameSeconds:Math.floor(clock)/60,periodicTable:nativePeriodicTable(),curve:(data,x)=>globalThis.HaloNativeFunctions.evaluateTagProperty({Function:{Data:data}},[x])}).value;
-       e.uniforms.objectIllumIntensity.value=globalThis.HaloNativeFunctions.evaluateTagProperty(e.emissionCurve,[channel]);
+       if(sh.error)throw sh.error;
+       if(sh.channel===undefined){try{const imports=new Map([['shield_vitality',vitality],['shield_depleted',vitality===0?1:0]]);sh.channel=evaluateObjectFunction(functions,'shield_intensity',{imports,gameSeconds,periodicTable:nativePeriodicTable(),curve:functionCurve}).value;}catch(error){sh.error=error;throw error;}}
+       e.uniforms.objectIllumIntensity.value=globalThis.HaloNativeFunctions.evaluateTagProperty(e.emissionCurve,[sh.channel]);
       }catch(error){this.coverage.add(subject,source,'armor-light-function',error.message,/periodic table unavailable/.test(error.message)?(periodicTableError?'missing-input':'pending'):'unsupported',e.binding);}
       this.coverage.add(subject,source,'armor-light-inputs','Shield maximum and player shield traits (1801486E4) assumed enabled; game-time origin = film clock 0','assumption',e.binding);
      }else if(e.emissionCurve)this.coverage.add(subject,source,'armor-light-vitality','Recorded armor light vitality unavailable; authored static intensity','missing-input',e.binding);
      for(const anim of e.timeParameters||[]){
-      let result=Array.from(anim.source);
+      let result=null;
       try{
-       const imports=root.userData.nativeObjectImports??new Map(),owner=this.queries.objectsById?.get(root.userData.nativeFunctionTagIndex)??this.queries.objects.get(subject.tag);
-       const objectInput=name=>imports.has(name)?Math.max(0,Math.min(1,imports.get(name))):evaluateObjectFunction(owner?.data.Functions,name,{imports,gameSeconds:Math.floor(clock)/60,periodicTable:nativePeriodicTable(),curve:(data,x)=>globalThis.HaloNativeFunctions.evaluateTagProperty({Function:{Data:data}},[x])}).value;
-       nativePeriodicTable();result=animatedMaterialParameter(anim.source,anim.functions,{gameSeconds:Math.floor(clock)/60,objectInput});
-      }catch(error){this.coverage.add(subject,source,'material-animation',anim.name+': '+error.message,'missing-input',e.binding);}
+       const fnInputs=rootInputs();
+       // The memo key: the tick and the named input values this animation reads. A key that cannot be built (an input
+       // that fails) takes the plain evaluation, which raises the same error in the same order as before.
+       let key=null;if(inputMemo&&(anim.keyable??=keyableAnimation(anim))){key=tickKey;for(const fn of anim.functions){if(fn.input)key+='|'+fn.input+'='+fnInputs.get(fn.input);if(fn.range)key+='|'+fn.range+'='+fnInputs.get(fn.range);}}
+       if(key!==null&&anim.memoKey===key&&anim.memoResult)result=anim.memoResult.slice();
+       else{nativePeriodicTable();result=animatedMaterialParameter(anim.source,anim.functions,{gameSeconds,objectInput:fnInputs.get});if(key!==null){anim.memoKey=key;anim.memoResult=result.slice();}}
+      }catch(error){result??=Array.from(anim.source);this.coverage.add(subject,source,'material-animation',anim.name+': '+error.message,'missing-input',e.binding);}
       if(anim.flipY){result[1]=-result[1];result[3]=1-result[3];}
       const u=typeof anim.uniform==='number'?e.uniforms.objectIllumChannels.value[anim.uniform]:e.uniforms[anim.uniform];
       if(typeof anim.uniform==='number')u.fromArray(result);
@@ -713,7 +892,7 @@ export class NativeObjectLighting {
     if(e.materialModel&&e.materialModel!=='diffuse_only'&&e.materialModel!=='none'&&!e.uniforms.objectModel.value&&!e.sourceDecal)this.coverage.add(subject,source,'specular-model',e.specularReason??('Unsupported material model: '+e.materialModel),'unsupported',e.binding);
     if(e.selfIllumReason&&!e.sourceDecal)this.coverage.add(subject,source,'self-illumination',e.selfIllumReason,'unsupported',e.binding);
     if(e.sourceDecal)this.coverage.add(subject,source,'decal-lighting','Forward decal reconstruction; native G-buffer interaction unavailable','assumption',e.binding);
-    if(e.binding.categories.some(c=>c.name==='bump_mapping'&&c.value==='detail')&&!e.uniforms.objectBumpDetail.value)this.coverage.add(subject,source,'detail-normal','Authored detail normal unavailable; refresh prepared map','missing-input',e.binding);
+    if((e.detailNormalGap??=e.binding.categories.some(c=>c.name==='bump_mapping'&&c.value==='detail')&&!e.uniforms.objectBumpDetail.value))this.coverage.add(subject,source,'detail-normal','Authored detail normal unavailable; refresh prepared map','missing-input',e.binding);
     const prt=this.prtEnabled.value?prtStates.get(material):null;
     if(prt?.applied)counts.prtMaterials++;
     if(prtBlocked)this.coverage.add(subject,source,'prt-transfer',prtBlocked,'missing-input',e.binding);
@@ -724,8 +903,15 @@ export class NativeObjectLighting {
      else if(authored?.prt?.file)this.coverage.add(subject,source,'prt-transfer','Viewer geometry has no source-mesh map; static_sh where the map authors static_prt','unsupported',e.binding);
     }
     else if(prt&&prt.state!=='applied'&&prt.state!=='none')this.coverage.add(subject,source,'prt-transfer',prt.reason,['pending','missing-input'].includes(prt.state)?prt.state:'unsupported',e.binding);
-    if(p){e.uniforms.objectSH.value=cached.packet.lighting;e.uniforms.objectDirection.value.fromArray(p.direction);e.uniforms.objectIntensity.value.fromArray(p.intensity);this.minimumBindings.set(material,{entry:e,cached});counts.litMaterials++;if(source.model.includes('\\vehicles\\'))counts.vehicleMaterials++;}}
-  });
+    if(p){e.uniforms.objectSH.value=cached.packet.lighting;e.uniforms.objectDirection.value.fromArray(p.direction);e.uniforms.objectIntensity.value.fromArray(p.intensity);this.minimumBindings.set(material,{entry:e,cached});counts.litMaterials++;if((e.vehicleModel??=source.model.includes('\\vehicles\\')))counts.vehicleMaterials++;}}
+  };
+  // The subject roots in traversal order from the registry (lighting-subject-registry.js) instead of a walk over
+  // every visible node; HaloPrototype.lightingSubjectRegistry=false walks, lightingSubjectAudit=true does both and counts
+  // any difference in the roots or their order (status.subjectAudit).
+  if(window.HaloPrototype?.lightingSubjectRegistry===false)scene.traverseVisible(visitRoot);
+  else{const roots=orderedLightingRoots(scene,lightingSubjectRoots,this.rootScratch??=[]);
+   if(window.HaloPrototype?.lightingSubjectAudit===true){const walked=[];scene.traverseVisible(r=>{if(r.userData.lightingSubject)walked.push(r);});const same=walked.length===roots.length&&walked.every((r,i)=>r===roots[i]);const a=this.status.subjectAudit??(this.status.subjectAudit={checked:0,mismatches:0,last:null});a.checked++;if(!same){a.mismatches++;a.last={walked:walked.map(r=>(r.name||r.type)+'#'+r.id),registry:roots.map(r=>(r.name||r.type)+'#'+r.id)};}}
+   for(let i=0;i<roots.length;i++)visitRoot(roots[i]);}
   for(const id of this.cache.keys())if(!active.has(id)){this.cache.delete(id);this.subjectInputs.delete(id);}
   let queries=0,interpolating=0,specialized=0;for(const c of this.cache.values()){queries+=c.queriesMade||0;if(c.state&&!c.state.converged)interpolating++;if(c.specialized)specialized++;}
    this.status.probeCache={lifecycle:'recovered-28c2c4',clock:'film ticks at60Hz; fresh seek history',importance:'viewer projected radius in pixels',timeControls:'neutral viewer switches',queries,interpolating,specialized};
@@ -761,10 +947,9 @@ export class NativeObjectLighting {
   const e=worldCamera.matrixWorld.elements,eye=[e[12],e[13],e[14]],forward=[-e[8],-e[9],-e[10]];
   const perspective=!!worldCamera.isPerspectiveCamera,ppu=perspective?height/(2*Math.tan(worldCamera.fov*Math.PI/360)):null;
   if(!perspective)unresolved.add('orthographic viewer camera: 2a704c projected size unavailable');
-  // 28B2C0 scales the eye distance by render camera +0x34 = observer horizontal FOV / 70 deg
-  // (181650), the same scale the dynamic-light priority uses (viewScaleFromCamera).
+  // 28B2C0 scales the eye distance by render camera +0x34 = 0.785 x observer horizontal FOV / 70 deg
+  // (horizontalFovScale), the same scale the dynamic-light priority uses (viewScaleFromCamera).
   const viewScale=perspective?horizontalFovScale(worldCamera):null;
-  if(viewScale!==null)unresolved.add('render camera +0x34: the dll copy from observer +0x6C is untraced (tag_test 14090139E); taken as hfov/70 deg as for dynamic-light priority');
   // A threshold that is no longer finite would disable projected shadows for the rest of
   // the session; start the feedback again from [8AD07C]'s initial value instead.
   if(!Number.isFinite(this.shadowThreshold))this.shadowThreshold=C?.INITIAL_THRESHOLD??1;
@@ -780,6 +965,7 @@ export class NativeObjectLighting {
    this.status.projectedShadows={state:'unsupported',reason:'orthographic viewer camera: perspective camera required for c8/main record',submitted:0,controls,threshold:{used:threshold,next:this.shadowThreshold},unresolved:[...unresolved]};
    return;
   }
+  (this.camoMemo??=new Map()).clear();
   const fpSubject=[...fpRoots].map(r=>r.userData?.lightingSubject?.id).find(id=>id!=null)??null;
   const fpRule=selection?C.firstPersonShadow({flags:controls.flags,perspective:fpSubject!==null?0:-1,unit:fpSubject,camo:fpSubject!==null?this.subjectCamo(fpSubject,scene,fpRoots):0}):null;
   const examples=[],inputs=this.shadowJobInputs=[],ineligible=[],dropped=[];let defaulted=0;
@@ -854,6 +1040,35 @@ export class NativeObjectLighting {
     radius:Math.fround(geometry.radius/(subject?.scale||1)),threshold,model,lodScale,projectedDiameter:diameter});
   }catch(error){return{unresolved:'28B2C0 fade: '+error.message};}
  }
+ // Host-owned projected shadows (native-only mode, docs/native-renderer.md "Projected shadows on the host"): the facts of
+ // projectedShadowJobs the host cannot derive itself, per lighting root of the packet (rootList order = root ids): shadow
+ // eligibility of the definition, its hlmt LOD export, the active-camouflage amount, the 29dd68 caster hierarchy spheres;
+ // frame-level: the MCC-scaled throttle controls, the 2A0504 first-person rule, the view scale, the camera forward and the
+ // frame atmosphere. The host owns the fade (its lighting cache holds the probe term), the threshold feedback, the caster
+ // direction (cache shadowCurrent) and every job.
+ hostShadowInputs({worldCamera,scene,rootList,firstPersonRoots}){
+  const J=this.api?.Halo3ShadowJobs??globalThis.Halo3ShadowJobs,C=this.api?.Halo3ShadowCasters??globalThis.Halo3ShadowCasters;
+  const fail=reason=>{this.status.hostShadows={state:'unavailable',reason};return null;};
+  if(!J)return fail('Halo3ShadowJobs not loaded');if(!C)return fail('Halo3ShadowCasters not loaded');if(!this.queries)return fail('queries not ready');if(!worldCamera?.isPerspectiveCamera)return fail('perspective camera required');if(window.HaloPrototype?.nativeShadows===false)return fail('HaloPrototype.nativeShadows=false');
+  const entry=J.throttleEntry(this.local.scene);if(!entry)return fail('performance throttle export missing');
+  const controls=J.mccThrottle(entry,mccVideoSettings()),special=!!(controls.flags&8);
+  (this.camoMemo??=new Map()).clear();
+  const fpRoots=new Set(firstPersonRoots??[]),fpSubject=[...fpRoots].map(r=>r.userData?.lightingSubject?.id).find(id=>id!=null)??null;
+  const fpRule=C.firstPersonShadow({flags:controls.flags,perspective:fpSubject!==null?0:-1,unit:fpSubject,camo:fpSubject!==null?this.subjectCamo(fpSubject,scene):0});
+  const roots=[];let fpRootIndex=-1;
+  for(let index=0;index<rootList.length;index++){
+   const root=rootList[index],subject=root?.userData?.lightingSubject;if(!subject)continue;
+   if(fpRoots.has(root))continue; // view models never cast
+   let geometry;try{geometry=this.queries.geometry(subject);}catch{continue;}
+   const object=this.queries.objects?.get(subject.tag),eligibility=nativeShadowEligibility(object?.data,special),lod=object?.modelLod;
+   if(subject.id===fpSubject&&fpRootIndex<0)fpRootIndex=index;
+   roots.push({index,eligible:eligibility.eligible,hasLod:!!lod,lodExport:!!object&&('modelLod' in object),type:geometry.type|0,camo:this.subjectCamo(subject.id,scene),scale:subject.scale||1,
+    modelLod:lod?[lod.disappearDistance,lod.beginFadeDistance,lod.shadowFadeDistance,lod.instanceDisappearDistance]:[0,0,0,0],spheres:this.casterHierarchy(root,geometry)});
+  }
+  const e=worldCamera.matrixWorld.elements;
+  this.status.hostShadows={state:'sent',roots:roots.length,fpRootIndex,fpDraw:!!fpRule?.draw,rootList:rootList.length,budget:controls.budget};
+  return {controls,special,viewScale:horizontalFovScale(worldCamera),forward:[-e[8],-e[9],-e[10]],fpRootIndex,fpDraw:!!fpRule?.draw,fpExcluded:fpRule?.excluded!=null,fpAlpha:fpRule?.draw?fpRule.alpha:1,atmosphere:this.frameAtmosphere,roots};
+ }
  // 29dd68 caster hierarchy: the root object sphere (query bounds) plus one child per attached
  // object below the caster root (held weapons: rig.root children carrying the weapon tag index),
  // each child's sphere = its definition bounding offset/radius in that object's frame.
@@ -892,13 +1107,18 @@ export class NativeObjectLighting {
  // Active camouflage (object +0x360) as the viewer presents it: a visible NativeCamoPass shell
  // under any of the subject's models (third person, or the first-person view models while the
  // third-person model is hidden) carries the recorded camo amount in factors.x.
+ // The shells come from the per-root material-node lists (subtreeMaterialNodes) instead of a walk; the walk read
+ // each node's own visibility only, as here. The shadow pass asks once per subject per update (camoMemo).
  subjectCamo(id,scene){
   if(!scene||id==null)return 0;
+  const memo=this.camoMemo;if(memo?.has(id))return memo.get(id);
   let amount=0;
   for(const child of scene.children){
    if(child.userData?.lightingSubject?.id!==id)continue;
-   child.traverse(node=>{const u=node.material?.uniforms;if(node.visible!==false&&u?.factors?.value?.isVector3&&u.sceneLdr&&Number.isFinite(u.factors.value.x)&&u.factors.value.x>amount)amount=u.factors.value.x;});
+   const entries=subtreeMaterialNodes(child,this.subtreeCache??=new WeakMap());
+   for(let i=0;i<entries.length;i++){const node=entries[i].node,u=node.material?.uniforms;if(node.visible!==false&&u?.factors?.value?.isVector3&&u.sceneLdr&&Number.isFinite(u.factors.value.x)&&u.factors.value.x>amount)amount=u.factors.value.x;}
   }
+  memo?.set(id,amount);
   return amount;
  }
  // C-3 submission (default on; HaloPrototype.nativeShadows=false opts out). Builds this frame's
@@ -963,7 +1183,7 @@ export class NativeObjectLighting {
  }
  copyStructureDepth(gl,post){
   const source=post.depthTargets?.get('scene');if(!source)throw Error('Native scene depth has not been allocated');
-  const read=gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),draw=gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING),scissor=gl.isEnabled(gl.SCISSOR_TEST);
+  const read=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.READ_FRAMEBUFFER_BINDING),draw=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DRAW_FRAMEBUFFER_BINDING),scissor=(globalThis.HaloLocalScene?.glIsEnabled??((g,c)=>g.isEnabled(c)))(gl,gl.SCISSOR_TEST);
   try{const copy=post.sceneDepthTarget('shadowStructure',source.width,source.height);gl.disable(gl.SCISSOR_TEST);gl.bindFramebuffer(gl.READ_FRAMEBUFFER,source.framebuffer);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,copy.framebuffer);gl.blitFramebuffer(0,0,source.width,source.height,0,0,source.width,source.height,gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT,gl.NEAREST);return copy.texture;}
   finally{gl.bindFramebuffer(gl.READ_FRAMEBUFFER,read);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,draw);if(scissor)gl.enable(gl.SCISSOR_TEST);}
  }
@@ -1021,14 +1241,14 @@ export class NativeObjectLighting {
   let fb=this.normalPassFramebuffer;
   if(!fb||this.normalPassKey?.normal!==normal.texture||this.normalPassKey?.depth!==depth.texture){
    fb??=this.normalPassFramebuffer=gl.createFramebuffer();
-   const previous=gl.getParameter(gl.FRAMEBUFFER_BINDING);
+   const previous=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.FRAMEBUFFER_BINDING);
    try{gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,normal.texture,0);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_STENCIL_ATTACHMENT,gl.TEXTURE_2D,depth.texture,0);gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
     const status=gl.checkFramebufferStatus(gl.FRAMEBUFFER);if(status!==gl.FRAMEBUFFER_COMPLETE){this.normalPassKey=null;throw Error('Object normal framebuffer incomplete: 0x'+Number(status).toString(16));}}
    finally{gl.bindFramebuffer(gl.FRAMEBUFFER,previous);}
    this.normalPassKey={normal:normal.texture,depth:depth.texture};
   }
   // Clear only the alpha channel (glClearBuffer honours the colour mask).
-  const previous=gl.getParameter(gl.FRAMEBUFFER_BINDING);
+  const previous=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.FRAMEBUFFER_BINDING);
   gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.disable(gl.SCISSOR_TEST);gl.colorMask(false,false,false,true);gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);gl.colorMask(true,true,true,true);gl.bindFramebuffer(gl.FRAMEBUFFER,previous);
   const fpRoots=this.lastForegroundRoots||new Set(),opaque=material=>{const e=this.entries.get(material);return !!e&&material.visible!==false&&!material.transparent&&material.depthWrite!==false&&material.colorWrite!==false&&(!e.blendMode||e.blendMode==='opaque')&&!e.sourceDecal;};
   const hidden=[],kept=[],materials=new Map();
@@ -1065,7 +1285,10 @@ export class NativeObjectLighting {
    // with it the attached native framebuffer.
    target.width=depth.width;target.height=depth.height;target.viewport.set(0,0,depth.width,depth.height);target.scissor.set(0,0,depth.width,depth.height);
    renderer.setRenderTargetFramebuffer(target,fb);renderer.resetState();renderer.setRenderTarget(target);renderer.autoClear=false;
-   renderer.render(scene,worldCamera);
+   // M5 (11-20): the kept opaque meshes draw through the object pass's tables (phase 'normals': the rows carry
+   // objectGeometryPass on and the EqualDepth/no-blend state); three draws what the pass leaves.
+   if(this.bindlessRender&&window.HaloPrototype?.objectBindlessNormals!==false)this.bindlessRender(scene,worldCamera,{phase:'normals',after:()=>renderer.setRenderTarget(target)});
+   else renderer.render(scene,worldCamera);
    return{state:'drawn',meshes:kept.length,materials:materials.size,coverage:'surface 20 alpha (receiver reads rgb only)'};
   }finally{
    for(const [m,s]of materials){if(!s)continue;Object.assign(m,s);this.entries.get(m).uniforms.objectGeometryPass.value=false;}
@@ -1120,7 +1343,7 @@ export class NativeObjectLighting {
    gl.viewport(0,0,depth.width,depth.height);gl.clearBufferfv(gl.COLOR,1,normalClear);
    return{albedo,normal,depth};
   }};
-  const func=trackedDepthFunction(gl),test=gl.isEnabled(gl.DEPTH_TEST),mask=trackedDepthMask(gl);
+  const func=trackedDepthFunction(gl),test=(globalThis.HaloLocalScene?.glIsEnabled??((g,c)=>g.isEnabled(c)))(gl,gl.DEPTH_TEST),mask=trackedDepthMask(gl);
   try{
    // 277f90 reversed key 0x1f = GREATER_EQUAL with writes: nearer-or-equal.
    gl.enable(gl.DEPTH_TEST);gl.depthMask(true);gl.depthFunc(encoding==='GEQUAL'?gl.GEQUAL:gl.LEQUAL);
@@ -1384,5 +1607,5 @@ outgoingLight=objectApplyOverlays(outgoingLight,objectUv,dot(n,v));
 outgoingLight=outgoingLight*objectExtinction+objectInscatter*objectFogInscatterScale;
 }else if(objectMaterialNone)outgoingLight=vec3(0.);`;
 // The draw replay regression imports the same chunks injected into live objects.
-export {albedoShade,declarations,shade,prtVertex};
+export {declarations, shade, prtVertex};
 

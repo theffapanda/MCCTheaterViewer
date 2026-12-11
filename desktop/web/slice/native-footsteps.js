@@ -28,9 +28,7 @@ import {groundedGait} from './recorded-motion.js';
 import {playerTimeline} from './player-timeline.js';
 import {NativeLocomotionTimeline,nativeActionDirection,nativeCompanionFrame,nativeAirborneGate} from './native-locomotion.js';
 const f=Math.fround;
-export const FOOTSTEP_FRAME_EVENTS=Object.freeze({2:'left-foot',3:'right-foot',9:'both-feet-shuffle',10:'body-impact'});
-export const FOOTSTEP_EFFECT_OFFSET=.01,FOOTSTEP_DIRECTION=Object.freeze([0,0,-1]),FOOTSTEP_RAY=Object.freeze({rise:.1,length:1});
-export const FOOTSTEP_RELEVANCE_RADIUS=10;
+const FOOTSTEP_EFFECT_OFFSET=.01,FOOTSTEP_DIRECTION=Object.freeze([0,0,-1]),FOOTSTEP_RAY=Object.freeze({rise:.1,length:1});
 // 0x37F74C: frame event type -> {movement (material-effect type), foot}. velocity is the object's.
 export function footstepFromFrameEvent(eventType,velocity){
  if(!Array.isArray(velocity)||velocity.length!==3||!velocity.every(Number.isFinite))throw Error('Native footstep velocity required');
@@ -61,14 +59,14 @@ export function dominantComponent(weights){
  return remaining>best?0:selected;
 }
 // 0x2463B4 for a biped footstep: slots in native order, null where the tag has none.
-export function footstepMaterialEffects(dispatch,foot,type,material,sweetenerSize){
+function footstepMaterialEffects(dispatch,foot,type,material,sweetenerSize){
  const effect=typeEntry(dispatch,foot,type,true,material),m=Number.isInteger(material)&&material>=0?dispatch.materials[material]:null;
  const sweetener=effect?.sweetenerMode===1&&Number.isInteger(sweetenerSize)&&sweetenerSize>=0?m?.sweetenerEffects?.[sweetenerSize]??null:null;
  const ref=r=>r?.group==='effe'?r:null;
  return [['material',effect?.tag],['sweetener',sweetener],['secondary',effect?.secondary]].map(([slot,tag],order)=>({slot:'footstep-'+slot,order,tag:ref(tag)})).filter(e=>e.tag);
 }
 // 0x246130: effect origin and 0x14CDC0 descriptor vectors.
-export function footstepPlacement(position,normal){
+function footstepPlacement(position,normal){
  return {position:position.map((v,i)=>v+normal[i]*FOOTSTEP_EFFECT_OFFSET),direction:FOOTSTEP_DIRECTION.slice(),normal:normal.slice()};
 }
 // impact-dispatch.json `footsteps` (MapEffects.ExportImpactDispatch) -> lookups.
@@ -90,7 +88,7 @@ const at=(rows,clock,key=r=>r.key)=>{let lo=0,hi=rows.length;while(lo<hi){const 
 const LABELS=['move_front','move_back','move_left','move_right'];
 // Presented directional blend (thirdPersonPose / applyEliteBasePose): idle base, forward/back and
 // left/right clips weighted by |x| and |y|, toward the move clips by min(1, speed/0.9).
-export function presentedGaitWeights(localVelocity,clips=null){
+function presentedGaitWeights(localVelocity,clips=null){
  const gait=clips&&groundedGait(localVelocity,label=>clips[label]);
  if(gait){const movement=gait.weight;return {movement,forward:(gait.a.runWeight>=.5?'move_':'walk_')+gait.a.name,side:(gait.b.runWeight>=.5?'move_':'walk_')+gait.b.name,weights:[1-movement,movement*(1-gait.sideWeight),movement*gait.sideWeight]};}
  const [x,y]=localVelocity,speed=Math.hypot(x,y),movement=Math.min(1,speed/.9),sum=Math.abs(x)+Math.abs(y),side=sum?Math.abs(y)/sum:0;
@@ -99,7 +97,7 @@ export function presentedGaitWeights(localVelocity,clips=null){
 // Fallback presented phase. Spartan: life-elapsed 30 fps loop over the clip's frames
 // (animations.js clipFrame). Elite with a bundle: recorded travel cycles (elite-body-pose.js
 // clipFrames, two-frame seam) else the same life-elapsed loop.
-export function presentedClipFrame(kind,clip,{track,clock,bundle,order=Infinity}){
+function presentedClipFrame(kind,clip,{track,clock,bundle,order=Infinity}){
  const n=clip.frameCount,elapsed=(clock-(track.start?.[0]??0))*30/60;
  if(kind==='elite'&&bundle){
   const cycles=recordedEliteGaitCycles(track,bundle,clock,order),frame=cycles===null?elapsed:cycles*(bundle.clips.moveFront?.frameCount??20);
@@ -110,13 +108,13 @@ export function presentedClipFrame(kind,clip,{track,clock,bundle,order=Infinity}
 // 0x37F3D8 for one dispatched footstep call ({movement, foot}, from footstepFromFrameEvent or the
 // native graph's 34B614 dispatch): contact marker, ground and material effects. surface is the
 // ground under the origin (FootstepGround.sample).
-export function footstepStep({index,dispatch,unitTag,call,origin,surface,key,track,id}){
+function footstepStep({index,dispatch,unitTag,call,origin,surface,key,track,id}){
  const unit=index.units.get(unitTag),foot=unit?.materialEffects&&index.foot?.get(unit.materialEffects.id);
  const effects=dispatch&&foot?footstepMaterialEffects(dispatch,foot,call.movement,surface.material,unit.sweetenerSize):[];
  return {id,key,trackId:track.id,lifetime:track.lifetime,unitTag,movement:call.movement,foot:call.foot,contactMarker:unit?.contactPoints?.[call.foot]??null,
   origin,groundPosition:surface.position,normal:surface.normal,material:surface.material,triangle:surface.triangle,effects};
 }
-function lifeUnits(replay){
+export function lifeUnits(replay){
  const units=new Map(),add=(r,kind)=>{if(r.kind===kind&&r.unitLifetime!=null&&Number.isInteger(r.unitTagIndex))units.set(r.unitLifetime,r.unitTagIndex);};
  if(replay.nativeFilmInputs?.mapHash===replay.map?.sha256)for(const r of replay.nativeFilmInputs.records||[])add(r,'unit-create');
  if(replay.deathAudioInputs?.mapHash===replay.map?.sha256)for(const r of replay.deathAudioInputs.records||[])add(r,'create');
@@ -130,7 +128,14 @@ function lifeUnits(replay){
 //  airborne(track,clock,position,velocity) -> truthy when the presented pose is airborne
 //  clip(track,clock,label,kind) -> viewer clip name for a gait label (null: not presented)
 //  species(track,clock) -> 'spartan' | 'elite'; eliteBundle: elite-body-pose bundle (optional)
-export function createFootstepTimeline(replay,{index,ground,motion,airborne=()=>false,sharedAirborneState=false,clip,gaitClips=()=>null,species=()=>'spartan',eliteBundle=null,dispatch}){
+export function createFootstepTimeline(replay,options){
+ const job=footstepTimelineJob(replay,options);for(;;){const step=job.next();if(step.done)return step.value;}
+}
+// The same build as a generator: yields every SLICE_TICKS ticks so a caller can spread the whole
+// film across frames. The returned timeline is the one createFootstepTimeline returns.
+const SLICE_TICKS=256;
+export function* footstepTimelineJob(replay,{index,ground,motion,airborne=()=>false,sharedAirborneState=false,clip,gaitClips=()=>null,species=()=>'spartan',eliteBundle=null,dispatch}){
+ let work=0;
  const records=[],stats={tracks:0,missingUnit:0,noMaterialEffects:0,airborne:0,attached:0,dead:0,noGround:0,events:0,withEffects:0},units=lifeUnits(replay);
  const phaseSources=new Set(),clipsWithoutFootEvents=new Set();
  for(const track of replay.tracks||[]){
@@ -156,6 +161,7 @@ export function createFootstepTimeline(replay,{index,ground,motion,airborne=()=>
   },(mode,direction,t)=>{const table=gaitClips(track,t,'spartan'),run=table?.['move_'+direction],walk=table?.['walk_'+direction];
    return run&&walk&&run.speed>0&&walk.speed>0?{run:run.name,walk:walk.name,runFrames:run.frames,walkFrames:walk.frames,runSpeed:run.speed,walkSpeed:walk.speed}:null;},{rate:replay.rate?.value??60}):null;
   for(let t=begin+1;t<=end;t++){
+   if(++work>=SLICE_TICKS){work=0;yield;}
    const life=at(track.vitality||[],t);if(life?.health?.value===0){stats.dead++;continue;}
    const attachment=at(track.attachments||[],t);if(attachment?.unitParent?.present||attachment?.attachment?.present){stats.attached++;continue;}
    const aim=at(track.aims||[],t,r=>r);if(!aim)continue;
@@ -237,5 +243,5 @@ export class FootstepGround{
   return best;
  }
 }
-export const nativeFootstepProvenance=Object.freeze({dispatch:'0x34B614',frameEvent:'0x37F74C',spawn:'0x37F3D8',materialEffects:'0x245FF4',lookup:'0x2463B4',
+const nativeFootstepProvenance=Object.freeze({dispatch:'0x34B614',frameEvent:'0x37F74C',spawn:'0x37F3D8',materialEffects:'0x245FF4',lookup:'0x2463B4',
  relevance:'0x181BA4',effects:'0x246130',effect:'0x14CFCC',channel:'0x26B294',interval:'0x2328B8',dominant:'0x26AFDC'});

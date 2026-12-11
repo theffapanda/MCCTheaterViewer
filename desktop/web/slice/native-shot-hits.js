@@ -16,8 +16,8 @@
 //  - With no record, 0x180109648 rotates the aim by an angle drawn in
 //    [min, max] error from the LCG seed*0x19660D+0x3C6EF35F at TLS block +0x550.
 //    The film records that state per update (flmh +0x130 seed, update
-//    `random` before simulation), but which draw a shot uses is unvalidated
-//    (native-shot-spread.js), so these directions stay unreproduced unless
+//    `random` before simulation), but which draw a shot uses is unvalidated,
+//    so these directions stay unreproduced unless
 //    both error bounds are zero (rotation 0).
 const finite3=v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite);
 
@@ -65,19 +65,5 @@ export function shotHitDirection(origin,point){
 
 // How a projectile's direction is decided when no record names it.
 // errorAngles: the barrel's single-wield error bounds in radians [min,max].
-export function unrecordedShotDirection(errorAngles){
- if(!Array.isArray(errorAngles)||errorAngles.length!==2||!errorAngles.every(Number.isFinite))return {status:'unknown',reason:'barrel-error-angles-unavailable'};
- if(errorAngles[0]===0&&errorAngles[1]===0)return {status:'recorded-aim'};
- return {status:'seed-dependent',reason:'0x180109648 draws from the TLS+0x550 LCG; the per-shot draw index is not validated'};
-}
 
 // Film summary: how many fire events and projectiles have a recorded target.
-export function shotHitCoverage(events){
- let fire=0,withRecords=0,positioned=0;const byWeapon=new Map();
- for(const event of events||[]){if(event?.type!==14)continue;fire++;
-  const records=shotHitRecords(event),hits=records.filter(r=>r.localPosition).length;
-  if(records.length)withRecords++;positioned+=hits;
-  const key=event.payload?.weaponDefinition?.tagIndex??null,row=byWeapon.get(key)||{fire:0,positioned:0};row.fire++;row.positioned+=hits;byWeapon.set(key,row);
- }
- return {fireEvents:fire,eventsWithRecords:withRecords,positionedRecords:positioned,byWeapon:Object.fromEntries(byWeapon)};
-}

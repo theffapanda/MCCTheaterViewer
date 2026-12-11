@@ -31,3 +31,22 @@ export function chudMeterShieldPixels(pixels,{primary,secondary,empty,emptyAlpha
  }
  return {filled,empty:rest};
 }
+// chud_meter_shield pc path with the flash amount E (scalar output E, colour output E), empty region (255*u > scalar B):
+// colour D*(1-E) + E colour*E at coverage*((1-E)*scalar D + E). H3EK chud_meter_shield.pixel_shader (DXBC): mul r0.xyw,
+// cb2[4].xyxz, cb2[7].x; add r2.x, -cb2[7].x, 1; mad r3.xyz, cb2[3], r2.x, r0.xyw; mad r0.x, r2.x, cb2[6].w, cb2[7].x;
+// mul r3.w, r0.x, alpha. Colours are linear tag values; the sRGB target encodes them.
+export function chudMeterShieldFlashPixels(pixels,{empty,flash,emptyAlphaScale},amount,out=new Uint8ClampedArray(pixels.length)){
+ const E=Math.max(0,Math.min(1,amount||0)),color=[0,1,2].map(c=>chudDisplayChannel((empty[c]*(1-E)+flash[c]*E)/255)),alpha=(1-E)*emptyAlphaScale+E;
+ for(let i=0;i<pixels.length;i+=4){out[i]=color[0];out[i+1]=color[1];out[i+2]=color[2];out[i+3]=pixels[i+3]*alpha;}
+ return out;
+}
+// chud_meter pc path (hud.js ballisticMeterPixels has the whole rule) for a widget whose meter value (scalar A) is 0 and
+// whose empty colours C and D are one colour: every texel with 255*b >= .5 is that colour at its own alpha, and the
+// caller applies the common factor scalar D*(1-F) + scalar C*F as opacity. Returns null when a visible texel has b = 0
+// (that texel would take the filled branch) or the two colours differ.
+export function chudMeterEmptyTint(pixels,from,to){
+ if(from.some((c,i)=>c!==to[i]))return null;
+ const out=new Uint8ClampedArray(pixels.length),color=from.map(c=>chudDisplayChannel(c/255));
+ for(let i=0;i<pixels.length;i+=4){if(pixels[i+3]&&pixels[i+2]<.5)return null;out[i]=color[0];out[i+1]=color[1];out[i+2]=color[2];out[i+3]=pixels[i+3];}
+ return out;
+}

@@ -93,7 +93,43 @@ export function createObserverCollisionWorld(collision){
   }
   return best;
  }
- return {triangleCount:count,nodeCount:nodes.length,flags,sources,segment};
+ // Unit front normal of a triangle (zero for a degenerate one).
+ const normalOf=t=>t>=0&&t<count?[tri[t*12+9],tri[t*12+10],tri[t*12+11]]:null;
+ return {triangleCount:count,nodeCount:nodes.length,flags,sources,segment,normalOf,localBounds:root.box};
+}
+
+// The map world plus placed objects, each object tested in its own model space: instances = [{world (a world over the object's
+// local triangles, createObserverCollisionWorld), inverse (its world-to-local matrix, column-major 16), box (world AABB, 6)}].
+// A placed object moving costs a new instance list (matrices), not a new hierarchy: the map's hierarchy is built once and each
+// model's once per geometry (11-24: rebuilding the merged hierarchy on every moved object was 17-20% of the 3D frame's time in
+// the multi-view grid, once per dead tile player's death camera per presentation).
+// Equivalence with the merged world: an affine map keeps the segment parameter t, and the facing sign in model space equals
+// the world facing of the merged world's triangle (mirrored transforms reverse the merged winding: (Ma)x(Mb) = det(M) M^-T (a x b)).
+// Every object triangle reports as index base.triangleCount, whose flags entry is 0 (one-sided) and source objectSource.
+const layeredFlags=new WeakMap();
+export function createLayeredObserverWorld(base,instances,objectSource){
+ const count=base.triangleCount;
+ let shared=layeredFlags.get(base);
+ if(!shared||shared.objectSource!==objectSource){
+  const flags=new base.flags.constructor(count+1),sources=new base.sources.constructor(count+1);flags.set(base.flags);sources.set(base.sources);flags[count]=0;sources[count]=objectSource;
+  shared={flags,sources,objectSource};layeredFlags.set(base,shared);
+ }
+ const l0=[0,0,0],l1=[0,0,0];
+ const toLocal=(m,p,out)=>{out[0]=m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12];out[1]=m[1]*p[0]+m[5]*p[1]+m[9]*p[2]+m[13];out[2]=m[2]*p[0]+m[6]*p[1]+m[10]*p[2]+m[14];return out;};
+ function segment(p0,p1,accept){
+  let best=base.segment(p0,p1,accept),bestT=best?best.t:1;
+  const objectAccept=(t,facing)=>accept(count,facing);
+  for(const o of instances){
+   const b=o.box;let t0=0,t1=bestT,miss=false;
+   for(let a=0;a<3;a++){const d=p1[a]-p0[a];if(d===0){if(p0[a]<b[a]||p0[a]>b[a+3]){miss=true;break;}continue;}
+    let u=(b[a]-p0[a])/d,w=(b[a+3]-p0[a])/d;if(u>w){const s=u;u=w;w=s;}if(u>t0)t0=u;if(w<t1)t1=w;if(t0>t1){miss=true;break;}}
+   if(miss)continue;
+   const hit=o.world.segment(toLocal(o.inverse,p0,l0),toLocal(o.inverse,p1,l1),objectAccept);
+   if(hit&&(hit.t<bestT||!best&&hit.t<=bestT)){best={t:hit.t,triangle:count,facing:hit.facing};bestT=hit.t;}
+  }
+  return best;
+ }
+ return {triangleCount:count+instances.reduce((n,o)=>n+o.world.triangleCount,0),nodeCount:base.nodeCount,flags:shared.flags,sources:shared.sources,segment,instances:instances.length};
 }
 
 // collision_test_line with the observer flags: front faces, or either face of two-sided surfaces;
@@ -114,7 +150,7 @@ export function observerPointInSolid(world,point,toward){
 }
 
 // 0x18009FCB8: up = L x forward, L = normalize(forward.y, -forward.x, 0) (fallback +x).
-export function observerUpFromForward(forward){
+function observerUpFromForward(forward){
  let L=[forward[1],f(-forward[0]),0];const l=f(Math.sqrt(f(f(L[0]*L[0])+f(L[1]*L[1]))));
  L=l===0?[1,0,0]:[f(L[0]/l),f(L[1]/l),0];
  return [f(f(L[1]*forward[2])-f(L[2]*forward[1])),f(f(L[2]*forward[0])-f(L[0]*forward[2])),f(f(L[0]*forward[1])-f(L[1]*forward[0]))];

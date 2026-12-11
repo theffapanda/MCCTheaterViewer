@@ -5,11 +5,20 @@
   const sceneExtras=document.getElementById('optionOneSceneExtras')||bar;
   const button=document.createElement('button'),note=document.createElement('span');button.id='local-visuals';button.textContent='Preparing MCC assets';button.title='Prepare original textures and lighting from your installed game.';button.setAttribute('aria-pressed','true');button.disabled=true;
   note.id='local-visuals-status';note.setAttribute('role','status');note.style.cssText='font-size:11px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#a9bacb';bar.append(button);sceneNote.append(note);
-  const label=document.createElement('label'),exposure=document.createElement('input');label.hidden=true;label.style.cssText='display:none;font-size:11px;align-items:center;gap:5px';label.append('Brightness ');exposure.type='range';exposure.min='.25';exposure.max='4';exposure.step='.05';exposure.value=localStorage.getItem('mcc-visuals-brightness-v2')||'1';if(!Number.isFinite(+exposure.value))exposure.value='1';exposure.id='visuals-exposure';exposure.setAttribute('aria-label','Scene brightness');exposure.style.width='85px';label.append(exposure);sceneExtras.append(label);
-  exposure.oninput=()=>{localStorage.setItem('mcc-visuals-brightness-v2',exposure.value);if(renderer.localSceneSource)renderer.localSceneSource.exposure=+exposure.value;if(renderer.localScene)renderer.localScene.exposure=+exposure.value;refresh();};
+  const label=document.createElement('label'),exposure=document.createElement('input');label.hidden=true;label.style.cssText='display:none;font-size:11px;align-items:center;gap:5px';label.append('Brightness ');exposure.type='range';exposure.min='.25';exposure.max='4';exposure.step='.05';// 1 = native: halo3.dll's brightness term is 0 stops (MCC captures / recorder). v3 key so the
+  // old v2 values (0.6-0.65, saved to hide a since-disproved gap) no longer apply; double-click or Native resets.
+  const BRIGHTNESS_KEY='mcc-visuals-brightness-v3';localStorage.removeItem('mcc-visuals-brightness-v2');
+  exposure.value=localStorage.getItem(BRIGHTNESS_KEY)||'1';if(!Number.isFinite(+exposure.value)||+exposure.value<=0)exposure.value='1';exposure.id='visuals-exposure';exposure.setAttribute('aria-label','Scene brightness');exposure.title='Scene brightness (1 = native MCC). Double-click to reset.';exposure.style.width='85px';
+  const nativeReset=document.createElement('button');nativeReset.type='button';nativeReset.id='visuals-exposure-native';nativeReset.textContent='Native';nativeReset.title='Reset brightness to native MCC (1.0)';nativeReset.style.cssText='font-size:10px;padding:0 5px';
+  label.append(exposure,nativeReset);sceneExtras.append(label);
+  const applyBrightness=()=>{const v=exposure.value;if(+v===1)localStorage.removeItem(BRIGHTNESS_KEY);else localStorage.setItem(BRIGHTNESS_KEY,v);nativeReset.disabled=+v===1;if(renderer.localSceneSource)renderer.localSceneSource.exposure=+v;if(renderer.localScene)renderer.localScene.exposure=+v;refresh();};
+  const resetBrightness=event=>{event?.preventDefault();exposure.value='1';applyBrightness();};
+  nativeReset.disabled=+exposure.value===1;exposure.oninput=applyBrightness;exposure.ondblclick=resetBrightness;nativeReset.onclick=resetBrightness;
   const lightingStatus=document.createElement('details'),lightingSummary=document.createElement('summary'),lightingList=document.createElement('ul');lightingStatus.id='lighting-coverage';lightingStatus.style.cssText='font-size:11px;color:#ffd887;position:relative';lightingSummary.setAttribute('aria-label','Lighting source coverage');lightingList.style.cssText='position:absolute;right:0;top:100%;z-index:30;width:min(550px,80vw);max-height:50vh;overflow:auto;background:#14202b;border:1px solid #536271;padding:12px 12px 12px 26px;white-space:normal';lightingStatus.append(lightingSummary,lightingList);if(document.getElementById('animatedBeta'))sceneExtras.append(lightingStatus);
   let coverageIdentity=null;
-  const lightingTimer=setInterval(()=>{const state=document.querySelector('.animated-beta-frame')?.contentWindow?.slicePreview?.state?.visuals?.lighting,objects=state?.objects,c=objects?.coverage,issues=c?.issues??[],fail=state?.mode==='unsupported'||objects?.state==='unsupported',pending=objects?.state==='loading'||c?.pendingMaterials>0;
+  // The 3D frame's renderer API: the mirror when the frame runs in its own process (animated-beta-client.js), else the same-origin child.
+  const frameApi=()=>window.HaloAnimatedFrameApi?.()??document.querySelector('.animated-beta-frame')?.contentWindow?.slicePreview;
+  const lightingTimer=setInterval(()=>{const state=frameApi()?.state?.visuals?.lighting,objects=state?.objects,c=objects?.coverage,issues=c?.issues??[],fail=state?.mode==='unsupported'||objects?.state==='unsupported',pending=objects?.state==='loading'||c?.pendingMaterials>0;
    // 'assumption' rows (assumed inputs, known approximations) are listed but never raise the label.
    const warnings=issues.filter(i=>i.state!=='pending'&&i.state!=='assumption'),assumed=issues.filter(i=>i.state==='assumption'),message=fail?'Lighting unavailable':state?.unsupported||c?.materials||c?.objects||(!c&&objects?.unsupported)?'Some source lighting unsupported'+(c?' ('+c.materials+' materials, '+c.objects+' objects)':''):pending?'Loading object lighting...':'';
    lightingStatus.hidden=!message;lightingSummary.textContent=message;
@@ -20,7 +29,7 @@
   let stopped=false,generation=0,sourceRevision=0,timer,source=null,parentLoad=null,parentAbort=null,acousticsAbort=null;
   const say=text=>{if(note.textContent===text)return;note.textContent=text;note.title=text;refresh();};
   const parentNeeded=()=>!document.getElementById('animatedBeta')||!document.getElementById('stage')?.classList.contains('animated-mode');
-  const texturesReady=()=>{const c=source.scene.lighting.coverage,full=!!source.scene.nativeLightingQuery,pct=((c.atlas+c.perVertex+(c.singleProbe||0)+(c.sky||0))/source.scene.vertexCount*100).toFixed(1);button.textContent='MCC assets';say(full?'MCC textures - baked lighting '+pct+'%':'Baked lighting preview '+pct+'%; completing map details...');const stats=document.getElementById('stats');if(stats)stats.textContent=map.name+' · '+source.scene.triangleCount.toLocaleString()+' triangles · '+(full?'MCC details':'MCC lighting preview');};
+  const texturesReady=()=>{const c=source.scene.lighting.coverage,full=!!source.scene.nativeLightingQuery,pct=((c.atlas+c.perVertex+(c.singleProbe||0)+(c.sky||0))/source.scene.vertexCount*100).toFixed(1);button.textContent='MCC assets';say(full?'MCC textures - baked lighting '+pct+'%':'Baked lighting preview '+pct+'%; completing map details...');const stats=document.getElementById('stats');if(stats)stats.textContent=(map.title||map.name)+' · '+source.scene.triangleCount.toLocaleString()+' triangles · '+(full?'MCC details':'MCC lighting preview');};
   renderer.ensureLocalScene=()=>{
    const reference=renderer.localSceneSource;if(!reference||stopped)return Promise.resolve();
    if(reference.error)return Promise.reject(Error(reference.error));
@@ -40,7 +49,7 @@
   // context. The parent context allocates programs/textures only when used.
   const readinessTimer=setInterval(()=>{if(stopped||!source)return;
    if(parentNeeded()){renderer.ensureLocalScene().catch(()=>{});return;}
-   const api=document.querySelector('.animated-beta-frame')?.contentWindow?.slicePreview,visuals=api?.visualsPreparation,reference=renderer.localSceneSource;
+   const api=frameApi(),visuals=api?.visualsPreparation,reference=renderer.localSceneSource;
    if(api?.error&&visuals?.status!=='error'){failed(api.error);return;}
    if(visuals?.url!==reference?.url||visuals?.revision!==reference?.revision)return;
    if(visuals?.status==='error'){failed(visuals.error||'MCC scene preparation failed');return;}

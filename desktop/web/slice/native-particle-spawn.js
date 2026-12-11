@@ -29,8 +29,8 @@ function lcgSkip(seed,steps){
  return (Math.imul(a,seed)+c)>>>0;
 }
 let directions=null;
-export function nativeRandomDirections(){
- if(!directions){const bytes=Uint8Array.from(atob(DIRECTIONS_BASE64),c=>c.charCodeAt(0)),view=new DataView(bytes.buffer);
+function nativeRandomDirections(){
+ if(!directions){const bytes=(r=>{const b=new Uint8Array(r.length);for(let i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b;})(atob(DIRECTIONS_BASE64)),view=new DataView(bytes.buffer);
   if(bytes.length!==1026*12)throw Error('Native random direction table size');
   directions=Array.from({length:1026},(_,i)=>[0,1,2].map(j=>view.getFloat32(12*i+4*j,true)));}
  return directions;
@@ -48,7 +48,7 @@ export function nativeParticleWords(rng){
  const out=[];for(let i=0;i<8;i++){const word=Math.trunc(F(F(F(F(rng.next())*UNIT)+0)*WORD));out.push(F(F(word)*UNIT));}
  return out;
 }
-export function nativeShapeName(shape){return String(shape??'').replace(/[\s_]/g,'').toLowerCase();}
+function nativeShapeName(shape){return String(shape??'').replace(/[\s_]/g,'').toLowerCase();}
 // System-seed draws per spawned particle after the eight words, by emission shape.
 const SHAPE_DRAWS={sprayer:2,disc:1,globe:1,implode:1,tube:1,halo:3,line:3};
 export function nativeParticleDraws(shape){const draws=SHAPE_DRAWS[nativeShapeName(shape)];return draws===undefined?null:8+draws;}
@@ -87,6 +87,11 @@ export function nativeDetonationDirection(event,location){
   default:return null;
  }
 }
+// Grenade detonation layers name their effect location, but assets built before that field
+// omit it. Every map's frag/plasma/claymore layers are authored-identical (audited 2026-11-09
+// across all 38 packaged maps, same index and fields as the maps that do carry the field).
+const AUTHORED_DETONATION_LOCATION={frag:'up',plasma:'up',claymore:'normal'};
+export function detonationLocation(event,layer){return layer?.location??AUTHORED_DETONATION_LOCATION[event?.kind]??null;}
 // The particle system seed is not recorded: effects take it from the non-deterministic
 // local seed. This stable stand-in keeps seeking exact without claiming native values.
 export function standInSystemSeed(id,layerIndex){

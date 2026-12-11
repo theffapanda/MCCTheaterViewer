@@ -30,7 +30,7 @@ import {effectScreenDatums} from './screen-effect-sources.js';
 const before=(a,b)=>a[0]<b[0]||a[0]===b[0]&&a[1]<=b[1];
 const NAMED_AT_MARKER=new Set(['up','gravity','replace']);
 // impact-dispatch.json objectScreenEffects (MapEffects.ExportObjectScreenEffects), by tag index.
-export function objectScreenEffectTable(dispatch){
+function objectScreenEffectTable(dispatch){
  return new Map((dispatch?.objectScreenEffects||[]).map(o=>[o.tagIndex,o]));
 }
 // Recorded object lifetimes with a definition tag: vehicles, equipment, environment objects and
@@ -55,7 +55,7 @@ function marker(entry,name){
 }
 const rootMarker=entry=>entry.markers?.root||entry.markers?.['']||null;
 // Records: one per created effect holding sefc parts.
-export function objectScreenEffectRecords({events,lifetimes,table,catalog,firstKey=null}){
+function objectScreenEffectRecords({events,lifetimes,table,catalog,firstKey=null}){
  const records=[],rejected=[];
  if(!table?.size||!catalog?.size)return {records,rejected};
  const byDatum=new Map();for(const l of lifetimes||[])(byDatum.get(l.datum)||byDatum.set(l.datum,[]).get(l.datum)).push(l);
@@ -134,7 +134,7 @@ function pose(position,o,scale){
 }
 // replay.environment.objects (decoder environment timeline): latest recorded pose; hidden
 // while attached to a parent or saturated, as environment sample() does.
-export function environmentPose(environment,datum,key){
+function environmentPose(environment,datum,key){
  const t=(environment?.objects||[]).find(o=>o.datum===datum&&before(o.start,key)&&!(o.end&&before(o.end,key)));if(!t)return null;
  const p=lastAt(t.poses,key,r=>r.key),a=lastAt(t.attachments,key,r=>r.key);
  if(!p||a?.parent||p.saturated)return null;
@@ -142,14 +142,14 @@ export function environmentPose(environment,datum,key){
 }
 // replay.equipment.objects: the rows equipment-state.js equipmentAt() reads (position row
 // [key0,key1,?,x,y,z,?,clipped], orientation rows {key,forward,left,up}, variant placement).
-export function equipmentPose(timeline,datum,key){
+function equipmentPose(timeline,datum,key){
  const o=(timeline?.objects||[]).find(x=>x.datum===datum&&before(x.start,key)&&!(x.end&&before(x.end,key)));if(!o)return null;
  const row=lastAt(o.positions,key,r=>r),position=row&&!row[7]?row.slice(3,6):!row&&o.variantPlacement?o.variantPlacement.position:null;
  const orientation=lastAt(o.orientations,key,r=>r.key)||(o.variantPlacement?{forward:o.variantPlacement.forward,left:o.variantPlacement.left,up:o.variantPlacement.up}:null);
  return pose(position,orientation,1);
 }
 // HaloVisibleVehicleTimeline.sample(clock,order).instances[] {datum,position,orientation,scale}.
-export function vehiclePose(timeline,datum,key){
+function vehiclePose(timeline,datum,key){
  const v=timeline?.sample?.(key[0],key[1])?.instances?.find(i=>i.datum===datum);
  return v?pose(v.position,v.orientation,v.scale):null;
 }

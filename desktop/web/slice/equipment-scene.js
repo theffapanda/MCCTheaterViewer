@@ -1,13 +1,16 @@
 import * as T from './three.module.js';
+import {registerLightingSubject} from './lighting-subject-registry.js';
 import { equipmentAt } from './equipment-state.js';
 import { equipmentParticles } from './equipment-particles.js';
 import { nativeParticleMaterial } from './native-particle-material.js';
 import {markEffectResourcesChanged} from './particle-resource-identity.js';
 import {sourceRadiance} from './scene-radiance.js';
+import {particleRowsEnabled,ParticleRowSystem,ModelRowCollector,particleSortInputs,systemKey,loadParticleSortTable} from './particle-rows.js';
+import {lightColor} from './native-dynamic-lights.js';
 import {loadEquipmentPresentation,equipmentFunction,equipmentAge,shaderAnimation,prepareEquipmentAnimation,equipmentRoute,equipmentFrame,poseEquipmentParts} from './equipment-presentation.js';
 const subjectAxis=new T.Vector3();
 
-function unpack(s,Type){const bytes=Uint8Array.from(atob(s),c=>c.charCodeAt(0));return new Type(bytes.buffer);}
+function unpack(s,Type){const bytes=(r=>{const b=new Uint8Array(r.length);for(let i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b;})(atob(s));return new Type(bytes.buffer);}
 function disposeParticleMaterial(material){if(material.userData.nativeUniforms)material.map.dispose();material.dispose();}
 function disposeParticle(sprite){disposeParticleMaterial(sprite.material);}
 const cloneParticleValue=value=>value&&(value.isVector2||value.isVector3||value.isVector4||value.isColor)?value.clone():value;
@@ -40,16 +43,29 @@ function plasmaMaterial(shader,binding){
  vertexShader:'varying vec2 texcoord;varying vec3 normalView,eyeView;void main(){texcoord=uv;vec4 p=modelViewMatrix*vec4(position,1.);normalView=normalize(normalMatrix*normal);eyeView=-p.xyz;gl_Position=projectionMatrix*p;}',
  fragmentShader:`varying vec2 texcoord;varying vec3 normalView,eyeView;uniform sampler2D noiseA,noiseB,mask;uniform vec4 aTransform,bTransform,maskTransform,medium,wide,sharp;uniform vec3 thinness,centerTint,edgeTint;uniform float intensity,edgePower;
  void main(){float a=texture2D(noiseA,texcoord*aTransform.xy+aTransform.zw).r,b=texture2D(noiseB,texcoord*bTransform.xy+bTransform.zw).r;vec3 bands=pow(vec3(max(1.-abs(a-b),0.)),thinness);vec3 color=medium.rgb*medium.a*(bands.x-bands.z)+sharp.rgb*sharp.a*bands.z+wide.rgb*wide.a*(bands.y-bands.x);color*=texture2D(mask,texcoord*maskTransform.xy+maskTransform.zw).a*intensity;float fade=pow(max(abs(dot(normalize(normalView),normalize(eyeView))),.000001),edgePower);gl_FragColor=vec4(color*mix(edgeTint,centerTint,fade),1.);}`});
- material.userData.updateTime=time=>{for(const a of shader.parameters?.animations||[])for(const f of a.functions){const u=uniforms[a.name==='noise_map_a'?'aTransform':a.name==='noise_map_b'?'bTransform':''];if(!u||f.input||f.range||![5,6].includes(f.type)||!(f.period>0))continue;const bytes=Uint8Array.from(atob(f.data),c=>c.charCodeAt(0)),data=new DataView(bytes.buffer);if(bytes[0]!==0||bytes.length<12)continue;const t=((time/f.period)%1+1)%1,value=data.getFloat32(4,true)+(data.getFloat32(8,true)-data.getFloat32(4,true))*t;u.value[f.type===5?'z':'w']=(c[a.name]?.[f.type===5?2:3]||0)+value;}};
+ material.userData.updateTime=time=>{for(const a of shader.parameters?.animations||[])for(const f of a.functions){const u=uniforms[a.name==='noise_map_a'?'aTransform':a.name==='noise_map_b'?'bTransform':''];if(!u||f.input||f.range||![5,6].includes(f.type)||!(f.period>0))continue;const bytes=(r=>{const b=new Uint8Array(r.length);for(let i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b;})(atob(f.data)),data=new DataView(bytes.buffer);if(bytes[0]!==0||bytes.length<12)continue;const t=((time/f.period)%1+1)%1,value=data.getFloat32(4,true)+(data.getFloat32(8,true)-data.getFloat32(4,true))*t;u.value[f.type===5?'z':'w']=(c[a.name]?.[f.type===5?2:3]||0)+value;}};
  return sourceRadiance(material);
 }
 
 // Runtime particles and lifetime shader holders use the exact same authored
 // mesh/sprite, fade shader, blending and side construction.
+// Model vertex streams (position 3, normal 3, uv 2 interleaved at stride 8 in the scene cache) as separate float
+// attributes: the GPU object pass (object-bindless-pass.js) takes plain attributes only, so interleaved parts and
+// debris stayed on three's per-view draw (11-20 census: ~4 a build in the transparent phase, ~2.6 opaque).
+export function modelVertexAttributes(geometry,vertices){
+ const n=vertices.length/8,position=new Float32Array(n*3),normal=new Float32Array(n*3),uv=new Float32Array(n*2);
+ for(let i=0,s=0;i<n;i++,s+=8){position[i*3]=vertices[s];position[i*3+1]=vertices[s+1];position[i*3+2]=vertices[s+2];normal[i*3]=vertices[s+3];normal[i*3+1]=vertices[s+4];normal[i*3+2]=vertices[s+5];uv[i*2]=vertices[s+6];uv[i*2+1]=vertices[s+7];}
+ geometry.setAttribute('position',new T.BufferAttribute(position,3));geometry.setAttribute('normal',new T.BufferAttribute(normal,3));geometry.setAttribute('uv',new T.BufferAttribute(uv,2));return geometry;
+}
+// The equipment object's function imports: the type handler's 'age' (0x180383D38) and 'alive'. An equipment object has no body
+// vitality and is deleted rather than killed, so 'alive' is 1 for its whole lifetime (the power drain's attached light scales by it).
+export function equipmentImports(ticks,rate){return new Map([['age',equipmentAge(ticks,rate)],['alive',1]]);}
+// The layer's model fade vector (the browser's equipmentFade uniform, used again by the host's model rows).
+export function equipmentModelFade(e){return [e.nearRange>0?1/e.nearRange:0,e.nearCutoff,e.edgeRange>0?180/(Math.PI*e.edgeRange):0,e.edgeCutoff*Math.PI/180];}
 export function nativeEquipmentParticle(e,textures,geometry){
        const native=nativeParticleMaterial(e,textures);let material=native;
        if(e.model){material=new T.MeshBasicMaterial({map:native.map,transparent:true,depthTest:true,depthWrite:false,toneMapped:false,side:e.appearanceFlags&512?T.DoubleSide:T.FrontSide,blending:native.blending,blendSrc:native.blendSrc,blendDst:native.blendDst,blendEquation:native.blendEquation,premultipliedAlpha:native.premultipliedAlpha});material.userData=native.userData;material.onBeforeCompile=shader=>{native.onBeforeCompile(shader);
-        shader.uniforms.equipmentFade={value:new T.Vector4(e.nearRange>0?1/e.nearRange:0,e.nearCutoff,e.edgeRange>0?180/(Math.PI*e.edgeRange):0,e.edgeCutoff*Math.PI/180)};
+        shader.uniforms.equipmentFade={value:new T.Vector4(...equipmentModelFade(e))};
         shader.vertexShader='uniform vec4 equipmentFade;varying float equipmentModelFade;\n'+shader.vertexShader;
         shader.vertexShader=shader.vertexShader.replace('#include <project_vertex>','#include <project_vertex>\nnativeViewDepth=-mvPosition.z;equipmentModelFade=equipmentFade.x>0.?clamp(equipmentFade.x*(nativeViewDepth-equipmentFade.y),0.,1.):1.;'+(e.appearanceFlags&128?'float angle=asin(clamp(abs(dot(normalize(normalMatrix*normal),normalize(-mvPosition.xyz))),0.,1.));equipmentModelFade*=clamp(equipmentFade.z*(angle-equipmentFade.w),0.,1.);':''));
         shader.fragmentShader='varying float equipmentModelFade;\n'+shader.fragmentShader;shader.fragmentShader=shader.fragmentShader.replace('diffuseColor*=nativeTexel;','diffuseColor*=nativeTexel;diffuseColor.a*=equipmentModelFade;');};material.customProgramCacheKey=()=>native.customProgramCacheKey()+'-equipment-model';native.dispose();}
@@ -104,17 +120,23 @@ export class EquipmentScene{
    for(const d of assets.definitions){const meshes=[];
     for(const p of d.parts){const vertices=unpack(p.vertices,Float32Array),indices=unpack(p.indices,Uint32Array);
      if(vertices.length!==p.vertexCount*8||vertices.some(v=>!Number.isFinite(v))||indices.length!==p.indexCount||indices.some(i=>i>=p.vertexCount)||indices.length%3)throw Error('Invalid equipment mesh');
-     const geometry=new T.BufferGeometry(),buffer=new T.InterleavedBuffer(vertices,8);geometry.setAttribute('position',new T.InterleavedBufferAttribute(buffer,3,0));geometry.setAttribute('normal',new T.InterleavedBufferAttribute(buffer,3,3));geometry.setAttribute('uv',new T.InterleavedBufferAttribute(buffer,2,6));geometry.setIndex(new T.BufferAttribute(indices,1));resources.push(geometry);
+     const geometry=modelVertexAttributes(new T.BufferGeometry(),vertices);geometry.setIndex(new T.BufferAttribute(indices,1));resources.push(geometry);
      const binding=b=>{if(!b)return null;const t=textures.get(b.url).clone();t.repeat.fromArray(b.tiling);t.colorSpace=b.gamma>1?T.SRGBColorSpace:T.NoColorSpace;t.needsUpdate=true;resources.push(t);return t;};
      const additive=p.alphaMode==='additive';
      // Halograms emit their authored color; a lit white base plus white emission
      // double-counts the field and washes out the colored particle layers.
      const tint=p.halogram?.constants?.self_illum_color?.slice(0,3);
-     const material=additive&&p.halogram?.options[1]===3&&p.halogram.maps?.noise_map_a?plasmaMaterial(p.halogram,binding):additive&&p.halogram?.options[1]===1&&p.halogram.maps?.self_illum_map?simpleHalogram(p.halogram,binding):additive&&tint?new T.MeshBasicMaterial({map:binding(p.emissiveMap||p.baseMap),color:new T.Color(...tint),side:T.DoubleSide,transparent:true,blending:T.AdditiveBlending,depthWrite:false,toneMapped:false}):new T.MeshStandardMaterial({map:binding(p.baseMap),emissiveMap:binding(p.emissiveMap),emissive:p.emissiveMap?0xffffff:0,roughness:1,metalness:0,side:T.DoubleSide,transparent:additive,blending:additive?T.AdditiveBlending:T.NormalBlending,depthWrite:!additive,toneMapped:!additive});// Opaque rmsh parts bind to their map-authored material (NativeObjectLighting):
+     // Every part with its render model's material identity binds to the map-authored render method (NativeObjectLighting, the
+     // same route as ground weapons and scenery placements, drawn by the browser and the host alike): opaque rmsh, additive rmsh
+     // (power drain plasma) and rmhg halograms (bubble shield physical shell, powerup plasma), whose animated self-illumination
+     // reads the equipment's object exports (bubble 'bloom' <- 'age'). The browser-only stand-in shaders below remain for parts
+     // without that identity; the host cannot draw them (native-view-objects.js refuses custom shader materials).
+     const authored=typeof d.renderModel==='string'&&typeof p.material?.name==='string';
+     const material=authored?new T.MeshStandardMaterial({map:binding(p.baseMap),emissiveMap:binding(p.emissiveMap),emissive:p.emissiveMap?0xffffff:0,roughness:1,metalness:0,side:T.DoubleSide,transparent:additive,blending:additive?T.AdditiveBlending:T.NormalBlending,depthWrite:!additive,toneMapped:!additive}):additive&&p.halogram?.options[1]===3&&p.halogram.maps?.noise_map_a?plasmaMaterial(p.halogram,binding):additive&&p.halogram?.options[1]===1&&p.halogram.maps?.self_illum_map?simpleHalogram(p.halogram,binding):additive&&tint?new T.MeshBasicMaterial({map:binding(p.emissiveMap||p.baseMap),color:new T.Color(...tint),side:T.DoubleSide,transparent:true,blending:T.AdditiveBlending,depthWrite:false,toneMapped:false}):new T.MeshStandardMaterial({map:binding(p.baseMap),emissiveMap:binding(p.emissiveMap),emissive:p.emissiveMap?0xffffff:0,roughness:1,metalness:0,side:T.DoubleSide,transparent:additive,blending:additive?T.AdditiveBlending:T.NormalBlending,depthWrite:!additive,toneMapped:!additive});// Opaque rmsh parts bind to their map-authored material (NativeObjectLighting):
      // regenerator_gem = constant_color/two_lobe_phong/dynamic/illum_detail/opaque. The
      // render model tag and material basename are the query binding identity
      // (halo3-playback-probes material(model,index,name)); they come from EquipmentAssets.
-     if(material.isMeshStandardMaterial&&!additive&&typeof d.renderModel==='string'&&typeof p.material?.name==='string')material.userData.nativeMaterial={model:d.renderModel,index:p.material.index??null,name:p.material.name};
+     if(authored)material.userData.nativeMaterial={model:d.renderModel,index:p.material.index??null,name:p.material.name};
      resources.push(material);meshes.push({geometry,material,vertices,index:geometry.index});
     }parts.set(d.tagIndex,meshes);
     const p=presentation?.definitions?.[d.name];
@@ -127,13 +149,17 @@ export class EquipmentScene{
    this.resources=resources;this.textures=textures;this.frameTextures=new Map();this.modelGeometry=new Map();this.parts=parts;this.presented=presented;this.presentationErrors=presentationErrors;this.prepareEffectHolders();this.state={visible:0,status:'ready'};this.refresh?.();
   }catch(e){for(const r of resources)r.dispose();if(generation===this.generation)this.state={visible:0,status:'error',error:e.message};}
  }
- particleGeometry(e){let geometry=this.modelGeometry.get(e.model.tagIndex);if(!geometry){const part=e.model.parts[0],vertices=unpack(part.vertices,Float32Array),buffer=new T.InterleavedBuffer(vertices,8);geometry=new T.BufferGeometry();geometry.setAttribute('position',new T.InterleavedBufferAttribute(buffer,3,0));geometry.setAttribute('normal',new T.InterleavedBufferAttribute(buffer,3,3));geometry.setAttribute('uv',new T.InterleavedBufferAttribute(buffer,2,6));geometry.setIndex(new T.BufferAttribute(unpack(part.indices,Uint32Array),1));this.modelGeometry.set(e.model.tagIndex,geometry);this.resources.push(geometry);}return geometry;}
+ particleGeometry(e){let geometry=this.modelGeometry.get(e.model.tagIndex);if(!geometry){const part=e.model.parts[0];geometry=modelVertexAttributes(new T.BufferGeometry(),unpack(part.vertices,Float32Array));geometry.setIndex(new T.BufferAttribute(unpack(part.indices,Uint32Array),1));this.modelGeometry.set(e.model.tagIndex,geometry);this.resources.push(geometry);}return geometry;}
  prepareEffectHolders(){
   if(this.shaderHolders)return this.shaderHolders;
   this.shaderHolders?.removeFromParent();const group=this.shaderHolders=new T.Group();group.visible=false;group.userData.nativeEffectPreparation=true;this.group.add(group);markEffectResourcesChanged();
   // Static authored equipment shells and native emitted model particles have
   // different shader contracts. Both retain their actual source geometry.
-  for(const parts of this.parts.values())for(const part of parts)group.add(new T.Mesh(part.geometry,part.material));
+  for(const parts of this.parts.values())for(const part of parts){group.add(new T.Mesh(part.geometry,part.material));
+   // One per-lifetime copy is prepared with the holders, so the first
+   // deployment of each equipment type does not create its material mid-film.
+   if(part.material.userData.nativeMaterial&&!part.material.userData.nativeIntensity){const copy=this.lightingMaterial(part.material);group.add(new T.Mesh(part.geometry,copy));this.lightingPool??=new Map();let spares=this.lightingPool.get(part.material);if(!spares)this.lightingPool.set(part.material,spares=[]);spares.push(copy);}
+  }
   for(const definition of this.assets.definitions)for(const e of definition.effects?.nativeParticles||[]){
    if(e.shaderOptions?.[2]===2)continue; // Unsupported distortion remains explicit.
    const holder=nativeEquipmentParticle(e,this.particleTextures(),e.model?this.particleGeometry(e):null);holder.userData.nativeOwnedEffectHolder=true;group.add(holder);
@@ -141,6 +167,16 @@ export class EquipmentScene{
  }
  // Animated definitions pose their own copy of the part vertices; animated-intensity
  // materials are per instance because each lifetime has its own age.
+ lightingMaterial(source){
+  const spare=this.lightingPool?.get(source)?.pop();if(spare)return spare;
+  const copy=source.clone();(this.lightingSources??=new WeakMap()).set(copy,source);return copy;
+ }
+ releaseLightingMaterials(item){
+  for(const material of item.lighting||[]){const source=this.lightingSources?.get(material);if(!source){material.dispose();continue;}
+   this.lightingPool??=new Map();let spares=this.lightingPool.get(source);if(!spares)this.lightingPool.set(source,spares=[]);spares.push(material);}
+  item.lighting=null;
+ }
+ disposeLightingPool(){for(const spares of this.lightingPool?.values()||[])for(const material of spares)material.dispose();this.lightingPool=null;this.lightingSources=null;}
  createInstance(d){
   const root=new T.Group(),p=this.presented.get(d.tagIndex),animated=!!p?.animation,item={root,sprites:[],meshes:[],owned:[]};
   if(animated)Object.assign(item,{sources:[],outputs:[],buffers:[],geometries:[]});
@@ -151,7 +187,11 @@ export class EquipmentScene{
    if(material.userData.nativeIntensity&&p){material=instanceMaterial(material);item.owned.push(material);}
    // Object-lighting uniforms (probe SH, animated self-illumination) are per material,
    // so every lifetime owns its copy, as GroundWeapons.cloneWorldInstance does.
-   else if(material.userData.nativeMaterial){material=material.clone();item.owned.push(material);}
+   // The copies are pooled per source material: a later lifetime (or a seek
+   // back to one) reuses a copy whose shader variants are already prepared,
+   // instead of a new material that the scene-material gate must hold the
+   // frame for.
+   else if(material.userData.nativeMaterial){material=this.lightingMaterial(material);(item.lighting??=[]).push(material);}
    const mesh=new T.Mesh(geometry,material);item.meshes.push(mesh);root.add(mesh);
   }
   this.group.add(root);return item;
@@ -171,9 +211,50 @@ export class EquipmentScene{
    item.route=route.label;item.frame=frame;
   }catch(e){diagnostics.add(d.name+': '+e.message);}
  }
+ // Particle rows (particle-rows.js): one object per live particle system instead of a sprite per
+ // particle. A mode change releases every presented particle so the next update rebuilds it.
+ releaseRowSystems(item){for(const system of item.rowSystems?.values()||[])system.dispose();item.rowSystems?.clear();}
+ releaseModelRows(item){for(const rows of item.modelRows?.values()||[])rows.dispose();item.modelRows?.clear();}
+ // Equipment attachment lights (eqip attachments of group 'ligh': power drain fx\active at 'center' scaled by 'alive', regenerator
+ // fx\active, superflare at 'bomb_light', invisibility at 'core') for NativeDynamicLights, as its weapon attachment lights: colour =
+ // colour function x intensity function (lightColor; attachment lights are created at tick -1 with no lifetime, 0x140ADDB50) times the
+ // primary scale object input, at the marker's world point (EquipmentAssets light origin through the object's transform). Named
+ // inputs are the equipment's imports and exports (equipmentImports + the cached object function block).
+ lightCandidates(lights,clock){
+  const candidates=[],unresolved=new Set();let cpu=0;const instances=this.state?.lights?.instances;
+  if(!lights?.size||!instances?.length)return {candidates,unresolved,cpu};
+  const tick=Math.floor(clock),rate=this.state.rate||60;
+  for(const l of instances){
+   const light=lights.get(l.tagIndex),def=light?.data;
+   if(!def){unresolved.add(light?.unsupported?'equipment-light-definition-unreadable':'equipment-light-definition-missing');continue;}
+   if(def.Flags.value&1){cpu++;continue;}
+   if(def.Type.value!==0){unresolved.add('equipment-frustum-light');continue;}
+   const p=this.presented?.get(l.definitionTag),imports=equipmentImports(l.ageTicks,rate);
+   const input=name=>{if(!name||name==='invalid'||name==='one')return 1;if(name==='zero')return 0;if(imports.has(name))return imports.get(name);if(!p)throw Error('equipment functions unavailable');
+    // A name the object neither imports nor exports (the power drain / regenerator lights' intensity input is the string id "0")
+    // reads as 0: the object function lookup finds no value and leaves the output at zero.
+    if(!p.functions?.some(f=>f.ExportName?.text===name))return 0;
+    return equipmentFunction(p.functions,name,l.ageTicks,rate);};
+   let scale;try{scale=input(l.primary);}catch{unresolved.add('equipment-light-scale:'+l.primary);continue;}
+   if(!(scale>0))continue;
+   const evaluated=lightColor(def,(tick+1)/60,input);if(evaluated.unresolved){unresolved.add(evaluated.unresolved);continue;}
+   const maximumDistance=def.MaximumDistance>0?def.MaximumDistance:5;
+   // Parent = the equipment object, never a player unit (dll 18028CDC0 accepts only the player's biped).
+   candidates.push({source:light.tag,equipmentLifetime:l.lifetime,parentTrackId:null,flags:def.Flags.value,position:l.position,forward:l.forward||[1,0,0],color:evaluated.color.map(v=>v*scale),diffusion:def.DistanceDiffusion,maximumDistance,radius:maximumDistance,
+    fieldOfView:def.FrustumFieldOfView>0?def.FrustumFieldOfView:.5,smoothness:def.AngularSmoothness>0?def.AngularSmoothness:1,spherical:1,
+    near:def.NearPriority?.value??0,far:def.FarPriority?.value??0,transition:def.TransitionDistance?.value??0});
+  }
+  return {candidates,unresolved,cpu};
+ }
+ syncParticleMode(){
+  const rows=particleRowsEnabled();if(rows===this.rowMode)return;
+  for(const item of this.instances.values()){for(const sprite of item.sprites)this.releaseParticle(sprite);item.sprites.length=0;this.releaseRowSystems(item);}
+  this.rowMode=rows;if(rows)loadParticleSortTable();
+ }
  update(timeline,clock,order,rate){
-  const active=new Set(),lights=[],screenEffects=[],diagnostics=new Set(),presentation=[];let particles=0;
+  const active=new Set(),lights=[],screenEffects=[],diagnostics=new Set(),presentation=[];let particles=0,rowSystems=0;
   if(this.state.status!=='ready')return this.state;
+  this.syncParticleMode();const rows=this.rowMode;const rowOrigin=new T.Vector3();
   for(const parts of this.parts.values())for(const part of parts)part.material.userData.updateTime?.(clock/60);
   for(const sample of equipmentAt(timeline,this.assets,clock,order)){
    const {object:o,definition:d}=sample,key=o.lifetime;active.add(key);let item=this.instances.get(key);
@@ -187,12 +268,12 @@ export class EquipmentScene{
    // and the equipment type's own import for shader/object functions: handler 0x180383D38
    // 'age' (0x21F). Definition exports such as regenerator 'active' (one -> constant 1) are
    // evaluated from the cached object function block by the lighting bridge.
-   const subject=item.root.userData.lightingSubject??={id:'equipment:'+key,kind:'object',tag:d.name,position:[0,0,0],basis:[[0,0,0],[0,0,0],[0,0,0]],up:[0,0,0],scale:1};
+   const subject=registerLightingSubject(item.root).userData.lightingSubject??={id:'equipment:'+key,kind:'object',tag:d.name,position:[0,0,0],basis:[[0,0,0],[0,0,0],[0,0,0]],up:[0,0,0],scale:1};
    subject.tag=d.name;subject.scale=sample.placement?.scale||1;for(let i=0;i<3;i++){subject.position[i]=item.root.position.getComponent(i);subjectAxis.set(0,0,0).setComponent(i,1).applyQuaternion(item.root.quaternion).toArray(subject.basis[i]);}subjectAxis.set(0,0,1).applyQuaternion(item.root.quaternion).toArray(subject.up);
-   item.root.userData.nativeObjectImports=new Map([['age',equipmentAge(clock-o.start[0],rate)]]);
+   item.root.userData.nativeObjectImports=equipmentImports(clock-o.start[0],rate);
    const age=(clock-o.start[0])/60;let index=0;
    item.root.updateMatrixWorld(true);
-   for(const light of d.lights||[])lights.push({...light,lifetime:o.lifetime,objectDatum:o.datum,position:new T.Vector3(...light.origin).applyMatrix4(item.root.matrixWorld).toArray(),ageTicks:clock-o.start[0],ageSeconds:age});
+   for(const light of d.lights||[])lights.push({...light,lifetime:o.lifetime,objectDatum:o.datum,definitionTag:d.tagIndex,forward:subject.basis[0].slice(),position:new T.Vector3(...light.origin).applyMatrix4(item.root.matrixWorld).toArray(),ageTicks:clock-o.start[0],ageSeconds:age});
    // Area screen effect parts of the object's attached effects (extractor MapEffects areaScreenEffects).
    // The datum is created at its event start and ages with game time; attached datums follow the
    // object (halo3.dll 0x1801C6248 re-resolves +0x0C from the object marker each update).
@@ -201,10 +282,18 @@ export class EquipmentScene{
    for(const effect of d.effects?.areaScreenEffects||[]){const effectAge=(clock-o.start[0])/rate-effect.eventStart;if(effectAge>=0)screenEffects.push({lifetime:o.lifetime,source:effect.source,position:new T.Vector3(...effect.origin).applyMatrix4(item.root.matrixWorld).toArray(),age:effectAge,definitions:effect.definitions,attached:true,ownerTrackId:null});}
    if(d.effects?.nativeParticles){
     if(!item.particleRoot){item.particleRoot=new T.Group();this.group.add(item.particleRoot);item.birthTransforms=new Map();}
+    item.modelRows??=new Map();
     for(const [layerIndex,e]of d.effects.nativeParticles.entries()){
-     // Distortion writes displacement, not visible additive RGB. Never turn
-     // this separate native pass into a white copy of the authored hex shell.
-     if(e.shaderOptions?.[2]===2){diagnostics.add('Native equipment distortion composition unavailable');continue;}
+     // Model layers (bubble shield_sphere_glow / hex_glow, power drain glow_sphere) also go to the host as model rows.
+     let modelRows=null;
+     // Distortion layers (shaderOptions[2] 2: the bubble shield_sphere shell) write the host's distortion buffer (PARTICLE_FLAG.distortion,
+     // NativeRenderer DrawDistortion): distortion_scale and the sprite corner (g_sprite.m_corner zw) ride with the rows; the browser
+     // draws no colour for them (never a white copy of the authored hex shell).
+     const distortion=e.shaderOptions?.[2]===2;
+     if(distortion&&!e.model){diagnostics.add('Native equipment sprite distortion unavailable');continue;}
+     if(e.model){modelRows=item.modelRows.get(layerIndex);
+      if(!modelRows){const bounds=e.spriteBounds?.[0]||[-1,-1,2,2];modelRows=new ModelRowCollector(e,item.particleRoot,this.particleGeometry(e),{fade:equipmentModelFade(e),edgeFade:!!(e.appearanceFlags&128),doubleSided:!!(e.appearanceFlags&512),distortion:distortion?{scale:e.shaderConstants?.distortion_scale?.[0]??1,corner:[bounds[2],bounds[3]]}:null});item.modelRows.set(layerIndex,modelRows);}
+      const sort=particleSortInputs(e,d.effectPath??null);rowOrigin.setFromMatrixPosition(item.root.matrixWorld.clone().multiply(new T.Matrix4().fromArray(e.basis)));modelRows.begin(rowOrigin.toArray(),sort);}
      const basis=new T.Matrix4().fromArray(e.basis),transformAt=born=>{
       const tick=o.start[0]+60*(e.delay+born),key=layerIndex+':'+tick;let m=item.birthTransforms.get(key);if(m)return m;
       const s=equipmentAt(timeline,this.assets,tick,Infinity).find(s=>s.object.lifetime===o.lifetime);if(!s)return null;
@@ -215,12 +304,28 @@ export class EquipmentScene{
      };
      const world=e.coordinateSystem===0?{signature:b=>transformAt(b)?.elements,point:(v,b)=>{const m=transformAt(b);return m?new T.Vector3(...v).applyMatrix4(m).toArray():[NaN,NaN,NaN];},vector:(v,b)=>{const m=transformAt(b);return m?new T.Vector3(...v).applyMatrix3(new T.Matrix3().setFromMatrix4(m)).toArray():[NaN,NaN,NaN];}}:null;
      let samples;try{samples=equipmentParticles(e,age,(o.start[1]+Math.imul(layerIndex+1,1013904223))>>>0,world);}catch(error){diagnostics.add(e.source+': '+error.message);continue;}
-     for(const p of samples){if(!p.position.every(Number.isFinite))continue;
+     if(rows&&!e.model){
+      // One row object per particle system (event, system) of this lifetime; its emitters append in
+      // layer order. The sort point is the system's location in the world this tick.
+      const key=systemKey(e);item.rowSystems??=new Map();let system=item.rowSystems.get(key);
+      if(!system){system=new ParticleRowSystem(e,this.particleTextures());item.rowSystems.set(key,system);item.particleRoot.add(system.mesh);}
+      if(!system.begun){const sort=particleSortInputs(e,d.effectPath??null);if(!sort.resolved)diagnostics.add('particle-sort-inputs-unresolved: '+e.source);
+       rowOrigin.setFromMatrixPosition(item.root.matrixWorld.clone().multiply(basis));system.begin(rowOrigin.toArray(),sort);system.begun=true;}
+      for(const p of samples){if(p.unrendered||!p.position.every(Number.isFinite))continue;
+       if(!world){const position=new T.Vector3(...p.position).applyMatrix4(item.root.matrixWorld.clone().multiply(basis));p.position=position.toArray();}
+       system.push(p,e,clock);particles++;
+       if(e.appearanceFlags&4096&&!system.material.userData.nativeUniforms.nativeDepthAvailable.value)diagnostics.add('Native soft depth fade requires the shared depth capture');
+       if(e.appearanceFlags&128)diagnostics.add('Native edge-fade CPU constant conversion is unresolved');
+       if(e.movement.flags&256)diagnostics.add('Recorded native wind and particle RNG state unavailable');
+      }
+      continue;
+     }
+     for(const p of samples){if(p.unrendered||!p.position.every(Number.isFinite))continue;
       let sprite=item.sprites[index];if(sprite&&sprite.userData.layerIndex!==layerIndex){this.releaseParticle(sprite);sprite=null;}
       if(!sprite){
        sprite=this.acquireParticle(e);
        sprite.userData.layerIndex=layerIndex;item.sprites[index]=sprite;item.particleRoot.add(sprite);
-      }index++;sprite.visible=true;
+      }index++;sprite.visible=!distortion; // a distortion carrier only places its row
       const frame=e.frames[p.frameIndex]||[0,0,1,1],uniforms=sprite.material.userData.nativeUniforms;
       uniforms.nativeFrame.value.fromArray(frame);uniforms.nativeFrameNext.value.fromArray(e.frames[(p.frameIndex+1)%e.frames.length]||frame);uniforms.nativeFrameBlend.value=e.shaderOptions?.[8]&&!(e.animationFlags&4)?p.frameBlend:0;
       uniforms.nativeMirror.value.set(p.mirrorU?1:0,p.mirrorV?1:0);uniforms.nativePaletteV.value=p.palette;uniforms.nativeBlackPoint.value=p.blackPoint;uniforms.nativeScroll.value.set((e.uvScroll?.[0]||0)*clock/60,(e.uvScroll?.[1]||0)*clock/60);
@@ -228,12 +333,15 @@ export class EquipmentScene{
       if(e.model){sprite.scale.set(p.size*p.aspect,p.size,p.size);sprite.quaternion.copy(item.root.quaternion);sprite.rotateZ(p.rotation);}
       else{const bounds=e.spriteBounds?.[0]||[-1,-1,2,2];sprite.center.set(-bounds[0]/bounds[2],-bounds[1]/bounds[3]);sprite.scale.set(p.size*bounds[2]*p.aspect,p.size*bounds[3],1);sprite.material.rotation=p.rotation;}
       sprite.material.color.setRGB(...p.color);sprite.material.opacity=Math.max(0,Math.min(1,p.alpha));particles++;
+      if(modelRows){sprite.updateMatrixWorld(true);modelRows.push(sprite,sprite.material);}
       if(e.appearanceFlags&4096&&!uniforms.nativeDepthAvailable.value)diagnostics.add('Native soft depth fade requires the shared depth capture');
       if(e.appearanceFlags&128&&!e.model)diagnostics.add('Native edge-fade CPU constant conversion is unresolved');
       if(e.movement.flags&256)diagnostics.add('Recorded native wind and particle RNG state unavailable');
      }
+     modelRows?.end();
     }
     for(let i=index;i<item.sprites.length;i++)item.sprites[i].visible=false;
+    for(const system of item.rowSystems?.values()||[]){if(!system.begun)system.count=0;system.begun=false;system.end();if(system.count)rowSystems++;}
     continue;
    }
    for(const e of d.effects?.particles||[]){
@@ -262,9 +370,9 @@ export class EquipmentScene{
    for(let i=index;i<item.sprites.length;i++)item.sprites[i].visible=false;
   }
   for(const message of this.presentationErrors||[])diagnostics.add(message);
-  for(const [key,item]of this.instances)if(!active.has(key)){for(const sprite of item.sprites)this.releaseParticle(sprite);for(const r of item.owned||[])r.dispose();this.group.remove(item.root);item.particleRoot?.removeFromParent();this.instances.delete(key);}
-  return this.state={visible:active.size,particles,status:'ready',clock,order,diagnostics:[...diagnostics],presentation,screenEffects,lights:{schema:'halo3-equipment-light-inputs/v1',clockRate:60,clock,order,instances:lights}};
+  for(const [key,item]of this.instances)if(!active.has(key)){for(const sprite of item.sprites)this.releaseParticle(sprite);this.releaseRowSystems(item);this.releaseModelRows(item);this.releaseLightingMaterials(item);for(const r of item.owned||[])r.dispose();this.group.remove(item.root);item.particleRoot?.removeFromParent();this.instances.delete(key);}
+  return this.state={visible:active.size,particles,rowSystems,particleRows:rows,status:'ready',clock,order,rate,diagnostics:[...diagnostics],presentation,screenEffects,lights:{schema:'halo3-equipment-light-inputs/v1',clockRate:60,clock,order,instances:lights}};
  }
- clear(){if(this.shaderHolders)markEffectResourcesChanged();for(const holder of this.shaderHolders?.children||[])if(holder.userData.nativeOwnedEffectHolder)disposeParticle(holder);this.shaderHolders?.removeFromParent();this.shaderHolders=null;for(const item of this.instances.values()){for(const s of item.sprites)disposeParticle(s);for(const r of item.owned||[])r.dispose();this.group.remove(item.root);item.particleRoot?.removeFromParent();}this.instances.clear();for(const pool of this.particlePools.values())for(const material of pool)disposeParticleMaterial(material);this.particlePools.clear();this.particleDefaults=new WeakMap();this.idleParticleMaterials=0;for(const r of this.resources)r.dispose();this.resources=[];}
+ clear(){if(this.shaderHolders)markEffectResourcesChanged();for(const holder of this.shaderHolders?.children||[])if(holder.userData.nativeOwnedEffectHolder)disposeParticle(holder);this.shaderHolders?.removeFromParent();this.shaderHolders=null;for(const item of this.instances.values()){for(const s of item.sprites)disposeParticle(s);this.releaseRowSystems(item);this.releaseModelRows(item);for(const material of item.lighting||[])material.dispose();item.lighting=null;for(const r of item.owned||[])r.dispose();this.group.remove(item.root);item.particleRoot?.removeFromParent();}this.instances.clear();this.disposeLightingPool();for(const pool of this.particlePools.values())for(const material of pool)disposeParticleMaterial(material);this.particlePools.clear();this.particleDefaults=new WeakMap();this.idleParticleMaterials=0;for(const r of this.resources)r.dispose();this.resources=[];}
  dispose(){this.generation++;this.clear();this.group.removeFromParent();}
 }

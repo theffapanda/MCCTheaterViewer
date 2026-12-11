@@ -20,22 +20,22 @@
 //   normalize(point - O) (0x1803695E7..0x180369648), so that projectile ends on its target.
 //  the recording machine's own shots: no weapon_fire in the film; recorder-fire-simulation.js
 //   re-runs them from the recorded commands.
-export const UNIT_FIRES_FROM_CAMERA=1<<2,BARREL_USE_WEAPON_ORIGIN=1<<3,BARREL_VECTOR_FIXED=1<<6;
+const UNIT_FIRES_FROM_CAMERA=1<<2,BARREL_USE_WEAPON_ORIGIN=1<<3,BARREL_VECTOR_FIXED=1<<6;
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
 const normalize=(v,fallback=null)=>{const l=Math.hypot(...v);return l>0?v.map(x=>x/l):fallback;};
 const add=(a,b,s=1)=>a.map((x,i)=>x+b[i]*s);
 
 // 0x180364790: the barrel's own name unless 0/-1; engine ids 0xD4/0xD5 name barrels 0 and 1.
-export function barrelMarkerName(barrel,barrelIndex,strings){
+function barrelMarkerName(barrel,barrelIndex,strings){
  if(barrel?.markerName)return barrel.markerName;
  if(barrelIndex===0)return strings?.['0xD4']??null;
  if(barrelIndex===1)return strings?.['0xD5']??null;
  return null;
 }
 // 0x180368545..572: 0 unless dual wielding; then 1 for the hand 0 weapon, 2 for hand 1.
-export function firstPersonOffsetIndex(dualWielding,hand){return dualWielding?(hand===1?2:1):0;}
+function firstPersonOffsetIndex(dualWielding,hand){return dualWielding?(hand===1?2:1):0;}
 // World-space first person offset in the aim frame (0x1803525DC..0x18035274D).
-export function firstPersonOffsetVector(aim,offset){
+function firstPersonOffsetVector(aim,offset){
  if(!offset)return [0,0,0];
  const left=normalize([-aim[1],aim[0],0],[0,1,0]),up=normalize([aim[1]*left[2]-aim[2]*left[1],aim[2]*left[0]-aim[0]*left[2],aim[0]*left[1]-aim[1]*left[0]],[0,0,0]);
  return [0,1,2].map(i=>aim[i]*offset[0]+left[i]*offset[1]+up[i]*offset[2]);

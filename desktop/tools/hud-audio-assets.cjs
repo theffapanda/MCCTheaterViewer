@@ -12,7 +12,7 @@ const roots=[
  'halo3-player-navpoints.js','halo3-objective-navpoints.js','player-navpoint-data.js','player-navpoint-icon-data.js',
  'player-navpoint-font.js','player-navpoint-projection.js','player-navpoint-renderer.js',
  'weapon-audio.js','vehicle-weapon-audio.js','replay-audio.js','recorded-footstep-audio.mjs',
- 'recorded-vehicle-ground-audio.mjs','recorded-zoom-audio.mjs','weapon-actions.js',
+ 'recorded-vehicle-ground-audio.mjs','recorded-zoom-audio.mjs','recorded-weapon-loops.mjs','weapon-actions.js',
  'spartan-laser-state.js','plasma-pistol-state.js','animated/weapons.json','animated/map-weapons.json','animated/action-metadata.json',
  'slice/hud.js','slice/scope-hud.js','slice/equipment-hud.js','slice/interaction-hud.js','slice/native-hud-text.js',
  'slice/native-scoreboard-screen.js','slice/observer-nameplate.js','slice/native-crosshair-state.js','slice/targeting.js',

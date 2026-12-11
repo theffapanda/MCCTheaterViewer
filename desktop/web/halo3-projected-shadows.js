@@ -6,7 +6,7 @@ class Halo3ProjectedShadows{
  // reversed D32F = GEQUAL; a standard GL encoding = LEQUAL), see volume pass.
  constructor(gl,{textureYDown,depthFunction='GEQUAL'}){this.gl=gl;this.casters=new Caster(gl);this.volumes=new Volume(gl,{textureYDown,depthFunction});this.receivers=new Receiver(gl,{textureYDown,depthFunction});this.target=null;}
  casterTarget(){
-  if(this.target)return this.target;const gl=this.gl,draw=gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING),read=gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),bound=gl.getParameter(gl.TEXTURE_BINDING_2D),texture=gl.createTexture(),framebuffer=gl.createFramebuffer();
+  if(this.target)return this.target;const gl=this.gl,draw=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DRAW_FRAMEBUFFER_BINDING),read=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.READ_FRAMEBUFFER_BINDING),bound=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.TEXTURE_BINDING_2D),texture=gl.createTexture(),framebuffer=gl.createFramebuffer();
   try{gl.bindTexture(gl.TEXTURE_2D,texture);gl.texStorage2D(gl.TEXTURE_2D,1,gl.DEPTH24_STENCIL8,512,512);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_MODE,gl.NONE);gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_STENCIL_ATTACHMENT,gl.TEXTURE_2D,texture,0);gl.drawBuffers([gl.NONE]);gl.readBuffer(gl.NONE);if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Native caster D24S8 target unavailable');this.target={texture,framebuffer,width:512,height:512};return this.target;}
   catch(error){gl.deleteTexture(texture);gl.deleteFramebuffer(framebuffer);throw error;}
   finally{gl.bindTexture(gl.TEXTURE_2D,bound);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,draw);gl.bindFramebuffer(gl.READ_FRAMEBUFFER,read);}
@@ -58,12 +58,12 @@ class Halo3ProjectedShadows{
    return{...job,caster:{...job.caster,draws}};
   });
   if(jobs.length===0)return selected?{jobs:0,draws:0,nextThreshold:selected.threshold,unsupported}:{jobs:0,draws:0};
-  const gl=this.gl,texture=gl.getParameter(gl.TEXTURE_BINDING_2D);let depth;
+  const gl=this.gl,texture=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.TEXTURE_BINDING_2D);let depth;
   try{depth=post.snapshotSceneDepth();}finally{gl.bindTexture(gl.TEXTURE_2D,texture);}
   const target=this.casterTarget();let draws=0;
   if(resetState!==null&&typeof resetState!=='function')throw Error('Renderer state reset callback required');
-  const restore=!resetState,saved=restore?null:{active:gl.getParameter(gl.ACTIVE_TEXTURE),vao:gl.getParameter(gl.VERTEX_ARRAY_BINDING),depthRange:savedDepthRange??gl.getParameter(gl.DEPTH_RANGE),dither:gl.isEnabled(gl.DITHER),units:[]};
-  if(saved)for(let i=0;i<4;i++){gl.activeTexture(gl.TEXTURE0+i);saved.units.push([gl.getParameter(gl.TEXTURE_BINDING_2D),gl.getParameter(gl.SAMPLER_BINDING)]);}
+  const restore=!resetState,saved=restore?null:{active:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.ACTIVE_TEXTURE),vao:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.VERTEX_ARRAY_BINDING),depthRange:savedDepthRange??(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_RANGE),dither:(globalThis.HaloLocalScene?.glIsEnabled??((g,c)=>g.isEnabled(c)))(gl,gl.DITHER),units:[]};
+  if(saved)for(let i=0;i<4;i++){gl.activeTexture(gl.TEXTURE0+i);saved.units.push([(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.TEXTURE_BINDING_2D),(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.SAMPLER_BINDING)]);}
   try{
    // The native 512x512 resource is reused only after the previous receiver
    // consumes it. Keeping merely a list of six texture references is incorrect.

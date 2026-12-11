@@ -2,7 +2,42 @@
 (function (root) {
   'use strict';
   const tint = [1, .76, .24];
+  // Film time base of a recorded projectile (measured 2026-12-06 against the MCC state recording of Citadel film
+  // 2E98E608, baseline/mcc/citadel): the game shows the position row labelled K on game tick K+1 (2,039 of 2,472 moving
+  // rows equal MCC's object position at K+1 to < 0.01 wu; the viewer's camera equals MCC's at offset 0), the object first
+  // exists on tick start+2 and is last drawn on tick end (33 of 33 grenades). Rows are one game tick apart in motion but
+  // a burst can carry the same label twice; the earlier row of such a pair is the tick before (299 rows match at K).
+  // Reconstructed tracks (local-projectiles.js) are built on game ticks already and keep their keys.
+  const FILM_ROW_DELAY = 1, rowTickCache = new WeakMap();
+  function rowTicks(track) {
+    let ticks = rowTickCache.get(track.positions);
+    if (!ticks) {
+      const rows = track.positions; ticks = new Float64Array(rows.length);
+      for (let i = rows.length - 1; i >= 0; i--) ticks[i] = i + 1 < rows.length ? Math.min(rows[i][0] + FILM_ROW_DELAY, ticks[i + 1] - 1) : rows[i][0] + FILM_ROW_DELAY;
+      rowTickCache.set(rows, ticks);
+    }
+    return ticks;
+  }
+  function recordedPositionAt(track, clock, interpolate, rate, resolveAttachment) {
+    const P=root.HaloPlayback,film=clock-FILM_ROW_DELAY,transition=track.transitions[P.lastIndex(track.transitions,film,Infinity)];
+    if(transition?.[2]==='relative'){
+      const resolved=resolveAttachment?.(track,transition,clock,Infinity),position=resolved?.position??resolved;
+      return position?.length===3&&position.every(Number.isFinite)?{position,orientation:resolved?.orientation,status:'attached-relative'}:null;
+    }
+    if(transition?.[2]==='fixed')return {position:transition[3],status:'attached'};
+    const ticks=rowTicks(track);let lo=0,hi=ticks.length-1,index=-1;
+    while(lo<=hi){const mid=(lo+hi)>>1;if(ticks[mid]<=clock){index=mid;lo=mid+1;}else hi=mid-1;}
+    const a=track.positions[index],b=track.positions[index+1];
+    if(!a||a[7]||transition&&!P.beforeOrAt(transition,a[0],a[1]))return null;
+    const nextTransition=track.transitions[P.lastIndex(track.transitions,a[0],a[1])+1];
+    let position=a.slice(3,6),status=clock===ticks[index]?'recorded':'held';
+    if(interpolate&&b&&!b[7]&&ticks[index+1]-ticks[index]<=.25*rate&&(!nextTransition||!P.beforeOrAt(nextTransition,b[0],b[1]))){
+      const f=(clock-ticks[index])/(ticks[index+1]-ticks[index]);position=position.map((v,i)=>v+f*(b[i+3]-v));status='interpolated';
+    }
+    return {position,status,index};
+  }
   function positionAt(track, clock, order = Infinity, interpolate = true, rate = 60, resolveAttachment = null) {
+    if(!track.reconstructed)return recordedPositionAt(track,clock,interpolate,rate,resolveAttachment);
     const P=root.HaloPlayback,transition=track.transitions[P.lastIndex(track.transitions,clock,order)];
     if(transition?.[2]==='relative'){
       const resolved=resolveAttachment?.(track,transition,clock,order),position=resolved?.position??resolved;
@@ -21,6 +56,27 @@
   function sample(replay, clock, order = Infinity, interpolate = true, rate = replay.rate.value, resolveAttachment = null) {
     const P = root.HaloPlayback, result = [], maxGap = .25 * rate;
     for (const track of replay.projectiles || []) {
+      if (!track.reconstructed) {
+        // Recorded track on the game's ticks: drawn from tick start+2 to tick end, rows one tick after their label.
+        const film = clock - FILM_ROW_DELAY;
+        if (!(film > track.start[0]) || track.end && !(film < track.end[0])) continue;
+        const transition = track.transitions[P.lastIndex(track.transitions, film, Infinity)];
+        const orientation=(track.orientations||[]).filter(row=>P.beforeOrAt(row.key,film,Infinity)).at(-1)??null;
+        const sampled=recordedPositionAt(track,clock,interpolate,rate,resolveAttachment);if(!sampled)continue;
+        const {position,status}=sampled;
+        if(status==='attached'||status==='attached-relative'){result.push({track,position,orientation:sampled.orientation??orientation,trail:[],status});continue;}
+        const ticks=rowTicks(track),index=sampled.index,a=track.positions[index];
+        const joined = (x, y, i) => x && y && !x[7] && !y[7] && ticks[i + 1] - ticks[i] <= maxGap;
+        const trail = [position];
+        if (clock > ticks[index]) trail.unshift(a.slice(3, 6));
+        for (let i = index - 1; i >= 0; i--) {
+          const p = track.positions[i], next = track.positions[i + 1];
+          if (clock - ticks[i] > .35 * rate || !joined(p, next, i) || transition && !P.beforeOrAt(transition, p[0], p[1])) break;
+          trail.unshift(p.slice(3, 6));
+        }
+        result.push({ track, position, orientation, trail, status });
+        continue;
+      }
       if (!P.beforeOrAt(track.start, clock, order) || track.end && P.beforeOrAt(track.end, clock, order)) continue;
       const transition = track.transitions[P.lastIndex(track.transitions, clock, order)];
       const orientation=(track.orientations||[]).filter(row=>P.beforeOrAt(row.key,clock,order)).at(-1)??null;
@@ -53,7 +109,7 @@
         const a = s.trail[i-1], b = s.trail[i], d = b.map((v,j)=>v-a[j]);
         let side = [d[1]*view[2]-d[2]*view[1],d[2]*view[0]-d[0]*view[2],d[0]*view[1]-d[1]*view[0]];
         const length = Math.hypot(...side); if (length < 1e-8) continue;
-        const halfWidth = s.tracer ? (camera.perspective ? .015 : Math.max(.015, .65/(camera.scale || 10))) : .035;
+        const halfWidth = s.halfWidth ?? (s.tracer ? (camera.perspective ? .015 : Math.max(.015, .65/(camera.scale || 10))) : .035);
         side = side.map(v=>v/length*halfWidth);
         const points = [a.map((v,j)=>v-side[j]),a.map((v,j)=>v+side[j]),b.map((v,j)=>v-side[j]),b.map((v,j)=>v+side[j])];
         const color = s.color || tint.map(v=>v*(.35+.65*i/s.trail.length));
@@ -80,5 +136,5 @@
     }
     ctx.restore();
   }
-  root.HaloProjectiles = { sample, positionAt, mesh, draw2d };
+  root.HaloProjectiles = { sample, positionAt, mesh, draw2d, FILM_ROW_DELAY };
 })(globalThis);

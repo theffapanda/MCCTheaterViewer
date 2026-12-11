@@ -26,7 +26,7 @@
 //  1808AC424 = 1 (1802837BB) before the opaque masks, so opaque first-person
 //  parts depth-test (LEQUAL, GEQUAL when reversed) without writing depth.
 //  How first-person self-occlusion is then resolved is NOT traced.
-export const NATIVE_FIRST_PERSON_FLAGS = Object.freeze({ squished: 0x100, unsquished: 0x200, transparentSquished: 0x804, transparentUnsquished: 0x1004 });
+const NATIVE_FIRST_PERSON_FLAGS = Object.freeze({ squished: 0x100, unsquished: 0x200, transparentSquished: 0x804, transparentUnsquished: 0x1004 });
 
 // H3EK source tags (objects/characters/*/mp_*/{fp_body,mp_*}.render_model and
 // globals player representation). Fallback only: preview.js passes the shipped-cache
@@ -38,7 +38,7 @@ export const H3EK_FIRST_PERSON_BODY_GATES = Object.freeze({
 
 // 1802C1141..1169. Returns {included, reason}; included is null when an input
 // the native test needs is missing.
-export function nativeFirstPersonBodyIncluded({ bodyNodes, bodyChecksum, unitNodes, unitChecksum, dontDrawOverCameraCosine, cameraValue } = {}) {
+function nativeFirstPersonBodyIncluded({ bodyNodes, bodyChecksum, unitNodes, unitChecksum, dontDrawOverCameraCosine, cameraValue } = {}) {
  if (![bodyNodes, bodyChecksum, unitNodes, unitChecksum, dontDrawOverCameraCosine].every(Number.isFinite)) return { included: null, reason: 'body-gate-inputs-missing' };
  if (bodyNodes !== unitNodes || bodyChecksum !== unitChecksum) return { included: false, reason: 'render-model-node-mismatch' };
  if (dontDrawOverCameraCosine === 0) return { included: true, reason: 'cosine-gate-disabled' };

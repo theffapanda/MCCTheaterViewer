@@ -60,7 +60,12 @@ export function chudConeClamp(target,viewplane,desiredAngles,cone,side){
 }
 
 const before=(a,b)=>a[0]<b[0]||a[0]===b[0]&&a[1]<=b[1];
-const shieldAt=(track,key)=>(track?.vitality||[]).filter(s=>s.shield&&before(s.key,key)).at(-1)?.shield.value;
+// Shield the response class is chosen from: halo3.dll 0x1801B3953 reads unit +0xF8 when the response starts, and the hit's
+// own vitality update is already in by then. The film keys that row a few orders AFTER the hit in the same tick, so the
+// lookup goes by tick, not by order. Engine recording (Assembly asq_descent_4127F544 owner): the hit keyed 1728 empties the
+// shield, unit +0xF8 is 1.0 at tick 1728 and 0.0 at 1729 (events apply at key + 1), and the screen tint is the red
+// unshielded class of small_screen_flash; the order-exact lookup picked the teal shielded class.
+const shieldAt=(track,key)=>(track?.vitality||[]).filter(s=>s.shield&&s.key[0]<=key[0]).at(-1)?.shield.value;
 
 // Damage-response starts for one victim lifetime, oldest first.
 export function directionalDamageStarts({events,track,map,rate}){
@@ -79,8 +84,11 @@ export function directionalDamageStarts({events,track,map,rate}){
   const responseIndex=map.effects[tag]??map.defaultResponse,response=map.responses[responseIndex];
   if(!response){unsupported.add('missing-damage-response');continue;}
   // 1405B8C16: shield vitality (+0xF8) > 0 takes the first class that is not type 1.
-  const shield=shieldAt(track,key);
-  if(!Number.isFinite(shield)){unsupported.add('missing-recorded-shield-vitality');continue;}
+  // A life's shield rows start with its first change, keyed just after the hit that caused it, so the first hit of
+  // a life has no earlier row: the shield is still what the life started with, full. Skipping those hits left out
+  // 14 of the recording player's 255 in film 6eef7f40 (halo3.dll's camera rolled 0.40 deg from the bullet keyed
+  // 5693; the viewer showed nothing until the next one).
+  const recorded=shieldAt(track,key),shield=Number.isFinite(recorded)?recorded:1;
   const excluded=shield>0?1:0,classIndex=response.classes.findIndex(c=>c[0]!==excluded),c=response.classes[classIndex];
   if(!c)continue;
   const [,,duration,fadeFunction,size,inner,outer]=c,eps=DIRECTIONAL_DAMAGE.epsilon;
@@ -90,11 +98,35 @@ export function directionalDamageStarts({events,track,map,rate}){
   // position, which films do not carry; the recorded damage direction stands in.
   const direction=p['field0a.present']&&Array.isArray(p.field0c?.direction)?p.field0c.direction:[0,0,0];
   // Slot +44 size, +4C inner, +50 outer feed the blob pass (directional-damage-blobs.js).
-  starts.push({key,ticks:secondsToTicks(duration,rate),fadeFunction,direction,response:response.name,classIndex,size,inner,outer,
-   attackerWeaponPositionRequired:!p['field34.bit2']&&!p['field08.none']});
+  const attacker=event.participants?.find(q=>q.index===1)?.datum??null;
+  starts.push({key,ticks:secondsToTicks(duration,rate),fadeFunction,direction,recordedDirection:direction,response:response.name,classIndex,size,inner,outer,
+   attacker,attackerWeaponPositionRequired:!p['field34.bit2']&&!p['field08.none']&&attacker!==null&&attacker!==track.datum});
  }
  starts.sort((a,b)=>a.key[0]-b.key[0]||a.key[1]-b.key[1]);
  return {starts,unsupported:[...unsupported]};
+}
+
+// 140A5C755..140A5C839 (H3EK tag_test): a hit from a unit other than the victim (damage flag bit 2 clear) replaces the recorded
+// direction with normalize(C - M), sampled when the damage applies: C = the viewing user's observer camera position (4E0CB0 user
+// record +0x114, via 4E0D20), M = the attacker's current weapon (unit +0x262 slot -> +0x268) barrel 0 origin (A89F20: barrel +0x30
+// marker, else engine string 0xD4, every instance averaged). Films carry neither point, so the page supplies them from the presented
+// frame: muzzleOf(attackerDatum, key) -> [x,y,z] | null, cameraPosition. A start is sampled once at its hit (presented clock = key or
+// key + 1: events apply at key + 1) and kept; a start first seen later (a seek into a live slot) takes the current frame's points
+// (muzzle.exact = false) until a pass through its hit replaces them. Without a muzzle the recorded direction stays (stand-in).
+export function applyAttackerMuzzleDirections(starts,now,{cameraPosition,muzzleOf}){
+ const out={resolved:0,late:0,unresolved:0};
+ if(!Array.isArray(cameraPosition)||typeof muzzleOf!=='function')return out;
+ for(const s of starts||[]){
+  if(!s.attackerWeaponPositionRequired||!(now>=s.key[0]&&now<s.key[0]+s.ticks))continue;
+  const exact=now<=s.key[0]+1;
+  if(s.muzzle&&(s.muzzle.exact||!exact)){if(s.muzzle.exact)out.resolved++;else out.late++;continue;}
+  const m=muzzleOf(s.attacker,s.key);
+  if(!m||!m.every(Number.isFinite)){out.unresolved++;continue;}
+  const d=[cameraPosition[0]-m[0],cameraPosition[1]-m[1],cameraPosition[2]-m[2]],l=Math.hypot(...d);
+  if(!(l>1e-6)){out.unresolved++;continue;}
+  s.direction=d.map(x=>x/l);s.muzzle={exact,at:now,point:m};if(exact)out.resolved++;else out.late++;
+ }
+ return out;
 }
 
 // Slot state through `now`, then the per-frame update for live slots.
@@ -123,7 +155,7 @@ export function sampleDirectionalArrows({starts,table,now,order=Infinity,forward
   // 140954289..14095432D: angle = -atan2(-(f x u).o, u.o).
   const angle=-Math.atan2(-dot(right,o),dot(up,o));
   arrows.push({slot:slot.index,angle,intensity,fade,facing,start:slot.start,end:slot.end,response:slot.source.response,
-   directionStandIn:slot.source.attackerWeaponPositionRequired});
+   directionStandIn:slot.source.attackerWeaponPositionRequired&&!slot.source.muzzle,muzzleExact:slot.source.muzzle?.exact??null});
  }
  return arrows;
 }

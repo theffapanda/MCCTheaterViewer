@@ -5,10 +5,6 @@ const f = Math.fround;
 // 1B8A7C/1B8B70/1E4320 write 0x40857AF5; script setter1E439C
 // multiplies its explicit argument by the identical847220 float constant.
 export const nativeDefaultGravity=f(4.17125940322876);
-export function nativeScriptGravity(scale){
-  if(!Number.isFinite(scale))throw Error('Missing native script gravity scale');
-  return f(f(scale)*nativeDefaultGravity);
-}
 export function nativeAirbornePhaseInit(velocityZ) {
   if (!Number.isFinite(velocityZ)) throw Error('Missing native airborne velocityZ');
   return f(velocityZ)>f(.0001)
@@ -76,8 +72,3 @@ export function nativeAirbornePhaseStep({phase, target, remaining}, simulationDe
   }
   return {phase:f(phase+f(fraction*f(target-phase))), target, remaining};
 }
-export const nativeAirbornePhaseProvenance=Object.freeze({
-  dllSha256:'B209D8454B12DC77E54CCD2C9924EC8D44B8619D21CF98E36FFAF601E67EFB63',
-  rva:'0x3D0552..0x3D05BF', simulationDelta:'native TLS +0xC8 -> +8; fixed native simulation tick',
-  unresolvedInputs:['TLS +0x130 scalar','native 0x38BD38 prediction result','motor program entry/exit and goal selection']
-});

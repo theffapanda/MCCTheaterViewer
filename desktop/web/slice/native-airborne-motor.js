@@ -4,15 +4,6 @@ import {nativeAirbornePhaseInit} from './native-airborne-phase.js';
 // B209D845... 3CF490. +20 is the motor's admission field, NOT its
 // program at +0. Parent/seat admission invokes 5A7584 and must be supplied
 // by that implementation; an unknown result must never become acceptance.
-export function nativeJumpAdmission({motorField20,physicsMode,parentDatum},parentAdmission){
- if(![motorField20,physicsMode,parentDatum].every(Number.isInteger))throw Error('Native jump admission context required');
- if(motorField20===1||physicsMode===6)return false;
- if(parentDatum===-1||parentDatum===0xffffffff)return true;
- if(typeof parentAdmission!=='function')throw Error('Native parent jump admission required');
- const accepted=parentAdmission();
- if(typeof accepted!=='boolean')throw Error('Native parent jump admission result required');
- return accepted;
-}
 
 // Transition callback only, AFTER native physics (3CFAE0 / 3D0B10).
 // Counter updates before physics belong to grounded update 3CEF3C; jump-age

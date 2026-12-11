@@ -33,8 +33,8 @@ import './native-particle-functions.js';
 //  ray 2 from S along u (length 1): a hit H with (shifted - S).u + 0.05 > (H - S).u gives
 //  eye = H - 0.05 u (180846AA4), otherwise the shifted eye.
 export const LOOK_DOWN_MARKERS = Object.freeze(['fp_body_cam', 'head']);
-export const LOOK_DOWN_TRANSITION = 5;
-export const LOOK_DOWN_COLLISION = Object.freeze({ back: -0.25, keep: 0.9, margin: 0.05, probe: 1 });
+const LOOK_DOWN_TRANSITION = 5;
+const LOOK_DOWN_COLLISION = Object.freeze({ back: -0.25, keep: 0.9, margin: 0.05, probe: 1 });
 const EPSILON = 0.0001;
 const dot2 = (a, b) => a[0] * b[0] + a[1] * b[1];
 const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -52,7 +52,7 @@ function normalize2d(x, y) {
 }
 
 // 9FCB8: a vector perpendicular to v.
-export function perpendicular(v) {
+function perpendicular(v) {
  let t = [v[1], -v[0], 0];
  const length = Math.hypot(...t);
  t = length === 0 ? [1, 0, 0] : t.map(x => x / length);
@@ -60,7 +60,7 @@ export function perpendicular(v) {
 }
 
 // 37BE58: horizontal forward and left of aim.
-export function horizontalFrame(aim, fallback) {
+function horizontalFrame(aim, fallback) {
  let [x, y, length] = normalize2d(aim[0], aim[1]);
  if (length === 0) {
   let fx = fallback[0], fy = fallback[1];
@@ -72,7 +72,7 @@ export function horizontalFrame(aim, fallback) {
 }
 
 // Pitch-down angle and weight w (18037CCBC..CD59).
-export function lookDownWeight(fields, aimZ) {
+function lookDownWeight(fields, aimZ) {
  const { interpolationStart: start, interpolationEnd: end } = fields;
  if (!(end > start)) return { pitchDown: null, t: null, weight: 0 };
  const pitchDown = aimZ <= -1 ? Math.PI / 2 : aimZ < 0 ? Math.PI / 2 - Math.acos(-aimZ) : 0;
@@ -82,13 +82,13 @@ export function lookDownWeight(fields, aimZ) {
 }
 
 // 37B050 with flag 1: marker minus node 0 in the aim's horizontal frame.
-export function lookDownTarget({ marker, pelvis, aim, up = [0, 0, 1] }) {
+function lookDownTarget({ marker, pelvis, aim, up = [0, 0, 1] }) {
  const d = sub3(marker, pelvis), frame = horizontalFrame(aim, up);
  return [dot2(d, frame.forward), dot2(d, frame.left), d[2]];
 }
 
 // 37CC2C body after the weight and gate.
-export function lookDownShift({ eye, aim, pelvis, target, fields, weight, skipSide = false }) {
+function lookDownShift({ eye, aim, pelvis, target, fields, weight, skipSide = false }) {
  const frame = horizontalFrame(aim, perpendicular(aim)), a = sub3(eye, pelvis);
  const along = dot2(a, frame.forward), across = dot2(a, frame.left);
  const forward = (Math.max(target[0], fields.exclusionDistance) - along) * weight * fields.forwardScale;
@@ -100,7 +100,7 @@ export function lookDownShift({ eye, aim, pelvis, target, fields, weight, skipSi
 }
 
 // 18037C7B3..C9D3. raycast(origin, unitDirection, length) -> hit distance or null.
-export function lookDownCollision(eye, shifted, raycast) {
+function lookDownCollision(eye, shifted, raycast) {
  const d = sub3(shifted, eye), length = Math.hypot(...d);
  if (!(length > 0)) return { eye: shifted, clamped: false };
  const u = d.map(x => x / length), { back, keep, margin, probe } = LOOK_DOWN_COLLISION;

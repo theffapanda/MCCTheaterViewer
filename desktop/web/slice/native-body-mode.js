@@ -8,7 +8,6 @@
 // controls bit 0 -> unit+0x170 bit 22, 140AD00E0 / 1803DAF05), not the 0..1 crouch value:
 // the body switches stance on the flag edge, the camera height follows unit+0x384.
 // String ids from the tag_test global table (0x141017e20 = {0x8F,"crouch"}): 0x8C combat, 0x8F crouch.
-export const NATIVE_MODE_IDS = Object.freeze({ combat: 0x8C, crouch: 0x8F });
 
 export function nativeBodyMode({ crouchFlag, unitMode, weaponClass, weaponType = null, hasMode }) {
  if (typeof crouchFlag !== 'boolean') throw Error('Accepted crouch flag required');
@@ -38,8 +37,3 @@ export function nativeBodyStance({ flagState, rate, lifetime, hasCrouch }) {
 // Mode availability from a graph's animation names ("mode:class[:type]:label").
 // 140AAF3D0's exact block walk (weapon-type fallback inside a class) is not traced, so
 // this accepts the mode when any animation exists for the mode and class.
-export function graphModeLookup(animationNames) {
- const modes = new Set();
- for (const name of animationNames) { const [mode, cls] = String(name).split(':'); if (mode && cls) modes.add(mode + ':' + cls); }
- return (mode, weaponClass) => modes.has(mode + ':' + weaponClass);
-}

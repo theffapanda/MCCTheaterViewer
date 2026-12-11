@@ -64,4 +64,3 @@ export function nativeAnimationEventRange(asset,{fromFrame,toFrame,flags=0,sound
   if(!(flags&0x200))references(data.EffectEvents,effectReferences,2,'Effect');
   return result;
 }
-export const nativeFrameEventProvenance=Object.freeze({rangeRva:'0x2328B8..0x2329D6',maskRva:'0x26B924..0x26BB50',limitations:'Sound/effect/dialogue callback events, variant frame remapping, and synchronous mutation must be implemented separately.'});

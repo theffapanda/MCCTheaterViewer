@@ -432,6 +432,13 @@ function decodeQueueItem(item,options={}){
   const event=decodeEvent(o.eventType,get,options);
   o.eventName=event.definition?.name??'unresolved';o.eventPayload=event.data;o.grammarComplete=event.complete;
   o.referenceCountMatches=event.definition?o.referenceCount===event.definition.referenceCount:null;
+ }else if(item.type===10){
+  // gamestates_delete: 2048-bit mask over gamestate indices, 64 dwords read as
+  // get(32); index = dword*32 + bit (LSB first). Order proven on a Deadlock
+  // restart film: the mask equals the 242 live indices exactly.
+  o.deletedIndices=[];
+  for(let w=0;w<64;w++){const value=get(`mask${w}`,32);for(let k=0;k<32;k++)if((value>>>k)&1)o.deletedIndices.push(w*32+k);}
+  o.grammarComplete=true;
  }
  o.decodedPrefixBits=p;o.unknownRange={startBit:p,endBit:raw.length*8};
  // A complete field grammar is not a claim that every raw field has a semantic label.
@@ -929,7 +936,17 @@ function readObjectives(b, { offsetTable, indexOffset, tagCount }) {
     if (fits(multiplayerConstants, 0x15c) && Number.isFinite(f(multiplayerConstants + 0x158))) constants.territoriesWaypointVerticalOffset = f(multiplayerConstants + 0x158);
     break;
   }
-  return { weapons, hills, placements, goals, goalDefinitions, constants };
+  // Game engine flags of each object definition's multiplayer object block (u16 at block +0, beside the type byte at +2):
+  // bit 0 ctf, 1 slayer, 2 oddball, 3 king, 4 juggernaut, 5 territories, 6 assault, 7 vip, 8 infection; 0 = every engine.
+  // See tools/worker-engine-flags-patch.cjs for the engine evidence.
+  const multiplayerEngineFlags = {};
+  for (const n of objects) {
+    const m = meta(n);
+    if (!fits(m, 0xe8) || i(m + 0xe0) !== 1) continue;
+    const mp = i(m + 0xe4) * 4 - magic;
+    if (fits(mp, 0xc4)) multiplayerEngineFlags[n] = b.readUInt16LE(mp);
+  }
+  return { weapons, hills, placements, goals, goalDefinitions, constants, multiplayerEngineFlags };
 }
 module.exports = { readObjectives };
 
@@ -1013,7 +1030,7 @@ async function buildReplay(manifest, records) {
     schema: 'halo3-diagnostic-playback/v1',
     gameVariant: manifest.gameVariant ?? null,
     gameOptions: manifest.gameOptions ?? null,
-    film: manifest.film, map: { scenario: manifest.map.scenario, sha256: manifest.map.sha256, build: manifest.map.build, deadCamera: manifest.map.deadCamera ?? null },
+    film: manifest.film, map: { scenario: manifest.map.scenario, sha256: manifest.map.sha256, build: manifest.map.build, multiplayerEngineFlags: manifest.map.objectives?.multiplayerEngineFlags ?? null, deadCamera: manifest.map.deadCamera ?? null, sceneryLighting: manifest.map.sceneryLighting ?? null },
     mapVariant: manifest.mapVariant ?? {schema:'halo3-map-variant/v1',status:'unavailable',reason:'Source timeline did not retain the film header'},
     rate: { value: 60, locked: true, evidence: 'Fixed playback cadence: 60 native ticks per second. This does not certify complete native engine equivalence.' },
     columns: { positions: ['clock', 'order', 'update', 'x', 'y', 'z', 'sourceBit', 'saturated'], aims: ['clock', 'order', 'update', 'x', 'y', 'z', 'sourceBit'], records: ['clock', 'update', 'lastOrder'] },
@@ -1171,7 +1188,7 @@ async function buildReplay(manifest, records) {
         }
         const unitCreation=decoded?.creation??c.creation;
         deathInputs.consume(c,decoded,u,key(r,order),unitCreation?manifest.map.objectTagIndices?.[unitCreation.objectTagOrdinal]:undefined);
-        nativeFilmAdapter.consume({kind:c.deleted||c.type===4?'delete':c.type===2?'create':'update',unitLifetime:u.lifetime,datum:u.datum,trackId:u.track.id,key:key(r,order),update:r.update,sourceBit:c.sourceBit,queue:c.queue,item:c.item,inventory:c.inventory,playerSlot:c.playerSlot,parent:decoded?.objectState?.unitParent??c.variantState?.unitParent,commandContextId:decoded?.commandContextId??c.commandContextId,unitTagIndex:unitCreation?manifest.map.objectTagIndices?.[unitCreation.objectTagOrdinal]:undefined,
+        nativeFilmAdapter.consume({kind:c.deleted||c.type===4?'delete':c.type===2?'create':'update',unitLifetime:u.lifetime,datum:u.datum,trackId:u.track.id,key:key(r,order),update:r.update,sourceBit:c.sourceBit,queue:c.queue,item:c.item,inventory:c.inventory,playerSlot:c.playerSlot,parent:decoded?.objectState?.unitParent??c.variantState?.unitParent,commandContextId:decoded?.commandContextId??c.commandContextId,deadFlag:(d=>d?.objectFlagPresent===true?!!d.objectFlag:undefined)(decoded??c.deathInput),unitTagIndex:unitCreation?manifest.map.objectTagIndices?.[unitCreation.objectTagOrdinal]:undefined,
           physicsInput:Object.fromEntries(Object.entries({creation:unitCreation,position:c.position,motion:c.motion,aim:c.aim,objectState:decoded?.objectState??c.variantState}).filter(([,v])=>v!==undefined))});
         if (c.deleted || c.type === 4) { closeTrack(u, r, 'deletion'); u.deleted = true; continue; }
         if(c.inventory){u.inventory=mergeInventory(u.inventory,c.inventory,manifest.map);u.track.inventory.push({key:key(r,order),sourceBit:c.sourceBit,...u.inventory});}
@@ -1243,7 +1260,9 @@ async function buildReplay(manifest, records) {
       scoreboard.consume(c, r, key(r, order), roster, units);
       if (c.event) {
         nativeFilmAdapter.event(c.event,{key:key(r,order),update:r.update,sourceBit:c.sourceBit,queue:c.queue??null,item:c.item??null});
-        const effect=detonation(c.event,manifest.map,key(r,order),c.sourceBit);
+        // MCC starts the detonation effect one tick after the event clock (measured baseline 12-06: 29 of 32 grenades), the same
+        // one-tick rule as a film projectile row (row K is shown on tick K+1). The projectile model is drawn through its end tick.
+        const effect=detonation(c.event,manifest.map,[r.clock+1,order],c.sourceBit);
         if(effect)replay.detonations.push(effect);
         const blast = explosion(c.event, grenadeProfile, key(r, order), c.sourceBit);
         if (blast) replay.blasts.push(blast);
@@ -1551,7 +1570,9 @@ function createObjectives(manifest) {
           if (c.position) t.positions.push([...key, r.update, ...c.position.xyz, c.position.sourceBit, c.position.saturated ? 1 : 0]);
           // node + parent-node-local position (node-point quantization, decoder state11) are kept
           // so a stand-attached flag can be placed from its parent transform.
-          if (c.attachment) t.attachments.push({ key, parent: c.attachment.present ? c.attachment.parent.hex : null, node: c.attachment.present ? c.attachment.node : null, local: c.attachment.present ? c.attachment.position ?? null : null, sourceBit: c.sourceBit });
+          if (c.attachment) t.attachments.push({ key, parent: c.attachment.present ? c.attachment.parent.hex : null, node: c.attachment.present ? c.attachment.node : null, local: c.attachment.present ? c.attachment.position ?? null : null,
+            // node-local orientation (attachment.orientation, same packing as object orientation), decoded so the stand flag can take its facing
+            localOrientation: c.attachment.present && c.attachment.orientation ? (() => { try { return globalThis.HaloQuantization?.orientation(c.attachment.orientation) ?? null; } catch { return null; } })() : null, sourceBit: c.sourceBit });
         }
       }
     }
@@ -1673,7 +1694,8 @@ function vitality(d,sourceBit){
  }
  return Object.keys(result).length?result:null;
 }
-function blastProfile(map){return profiles.maps[map.sha256]||null;}
+/* effects-blast-profiles v1 */const effectsBlastRows={"0770273c58b6b4f9e58351b0cedac94418a58e67aa6da488c9008af97d1d55b3":{"5794":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":1756,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":88041008}},"326de8512b08f441f795d21d00f450c3c08db99717915153d1a81c7b2c715a4c":{"6587":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":2308,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":143289968}},"cf446dad65705482e80f190cdb7cfed48d204f863c0c74c4d70e2bce6145809a":{"7067":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":2014,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":125330848}},"fac4ef3dd62f4f6638dece29cb90efe2ebf5f5f41340e885f51d0c4fa0add2e1":{"5988":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":2109,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":98279184}},"62264c265fe94b28ffb4d0db1771fa056571285c4823132e45b61180de8ef76a":{"5458":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":1575,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":118340224}},"94e85e24d042453d42dcd015c691d29603e12af6eb78ba5aab1d9c2128b6e8bd":{"5902":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":4723,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":154262880}},"ec5a29b9427388e45ec6dbe6bd9239eb13c635342ebaacd991fd2320b06c80c6":{"6576":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":2646,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":98966576}},"52d5581a2b78fcb34f41c0f36b490164ce60fd493b776cbeee7453b8135506b5":{"7055":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":3472,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":111163600}},"8750ea5a3a883523c4d8868f4671717ede31a58ee59d42c6c125776d77eafdab":{"5731":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":1622,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":109486992}},"43dacc344a6804d35e706bce3149e7ac4ef378518c041c440bb16dc0030cdbdf":{"6365":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":2727,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":139632592}},"3c8d63be6996f51f77a43f0fe999947fcf4ad72309c8da470b6ca035a6959c86":{"5360":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":4443,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":119879568}},"11ac7cfa7271a6bac1ba70ddb0061e592a41ccd8719f22f10a33444ec15f0089":{"5751":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":1875,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":158133024}},"edaf64dbe716dd14972b3fd3bf3f3277881a18163b77cda16b830459f5d16504":{"5608":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":1879,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":110505776}},"13312094555a8d58d953d294d11cddf3d0a532f4c1b4dee3e907da422ef52fa6":{"6318":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":2631,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":122682000}},"05a0187987a508d8a2e765adf05ff765d84c1e5f84728440280fffce03935eb5":{"5918":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":885,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":129282864}},"f0e0932dbc73b2a2b904c20e6ba2f9a0ef7ab559272971d4860f79242baddc3a":{"5495":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":1467,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":80191472}},"10702fb90541d77d32918e1860e3433c82f2ad11422b65155fb3e719fbbd3ab3":{"6919":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":4484,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":124782752}},"e4c85c58447aa6d9c85b97057fdff05e51320dde7c3ad394b6655a595b152ca2":{"6182":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":4802,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":209595168}},"92d261eba365fab4ecb8e226b86fecb60d76858d6c23a539bc597990fb9ed1a7":{"7131":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":5219,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":289184416}},"aa4cbad74c7306cb9be09b4c280f33e913b2f28161470f76ac80dfe4a9de47bd":{"6626":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":5281,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":358916000}},"b986213a4c89df56b6f4b8db0e3936be0d656a16c61823aa52618a025c360224":{"5549":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":1814,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":77491984}},"ee9e38307f4011612a886c29ae84b657cdec46fbea20f73ec6bb0c4d3bef0c45":{"7926":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":3141,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":138518656}},"06a5828014dfc222e4e82cb2ec1eb3723164d3d681c040f62910f291e4686c14":{"7241":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":6274,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":127046048}},"04c19d6bee8c2554d91536e675ead507a56f0585100a3a94d3452f379de41673":{"7979":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":3619,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":173734080}},"15e84b3cec1d66a1f774935dd38a7598b8e476f8b7221380fbdc714e4a044ac1":{"6147":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":2599,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":85692976}},"d1b0a8394dfdec49208e2400547d6486a3e8d34c8c96b6c4dd6aea798538cf3f":{"7530":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":2305,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":115481184}},"8ca1ffe557defcd3cd30e8a5db951f5ee53ef655c05af9f2c4f19808fe697862":{"7115":{"kind":"claymore","name":"objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade","damageTagIndex":3293,"damageName":"objects\\weapons\\grenade\\claymore_grenade\\damage_effects\\claymore_grenade_explosion","innerRadius":0.5,"radius":1,"sourceOffset":138650864}}};
+function blastProfile(map){const p=profiles.maps[map.sha256]||null,x=effectsBlastRows[map.sha256];if(!p||!x)return p;return {...p,grenades:{...p.grenades,...x}};}
 function explosion(event,profile,key,sourceBit){
  const p=event?.blast||event?.payload,g=profile?.grenades[p?.projectileDefinition?.tagIndex];
  if(event?.type!==4||!g||!(p.flags&1)||(p.flags&2)||p.position?.space!=='map'||!p.position.xyz?.every(Number.isFinite))return null;
@@ -2156,7 +2178,7 @@ function createNativeFilmAdapter(map){
    if(model!==undefined)emit(context,'player-representation-input',{playerSlot:decoded.playerSlot,playerIdentifier:decoded.playerIdentifier,appearanceModel:model});
   },
   event(event,context){emit(context,'simulation-event-input',{event:JSON.parse(JSON.stringify(event))});},
-  consume({kind,unitLifetime,datum,trackId,key,update,sourceBit,queue,item,inventory,playerSlot,parent,commandContextId,unitTagIndex,physicsInput}){
+  consume({kind,unitLifetime,datum,trackId,key,update,sourceBit,queue,item,inventory,playerSlot,parent,commandContextId,unitTagIndex,physicsInput,deadFlag}){
    const context={unitLifetime,datum,trackId,key:[...key],update,sourceBit,queue:queue??null,item:item??null};
    if(kind==='create'){
     if(units.has(unitLifetime))throw Error('Duplicate film unit lifetime');
@@ -2169,6 +2191,7 @@ function createNativeFilmAdapter(map){
    // tracks interpolate/sparsify these fields and cannot drive native bodies.
    // This is input preservation only; native apply/controller ordering owns
    // the subsequent body changes and must not promote it to accepted state.
+   if(deadFlag!==undefined)emit(context,'unit-dead-flag',{dead:deadFlag});
    if(physicsInput&&Object.keys(physicsInput).length)emit(context,'unit-physics-input',{physicsInput:JSON.parse(JSON.stringify(physicsInput))});
    //877C84 applies this before the controller block at877CB8. It is an
    // independent replicated field, not the most recent command's contextId.
@@ -2184,6 +2207,7 @@ function createNativeFilmAdapter(map){
    // advanced by the native switching task, not this desired-selection write.
    const selection=Object.fromEntries(['set','primary','secondary'].filter(k=>inventory[k]!==undefined).map(k=>[k,inventory[k]]));
    if(Object.keys(selection).length)emit(context,'unit-selection',{selection});
+   if(Array.isArray(inventory.grenades))emit(context,'unit-grenade-counts',{counts:[...inventory.grenades]});
    for(let slot=0;slot<4;slot++){
     const delta=inventory.weapons?.[slot];if(!delta)continue;
     if(delta.ordinal!==undefined){
@@ -2529,7 +2553,7 @@ async function provideVehicleMapAssets(map) {
   }
 }
 
-// Native device channel (worker-native-devices-patch.cjs).
+// Packet A native device channel (worker-native-devices-patch.cjs).
 function createNativeDeviceInputs(manifest){
  const devices=[],active=new Map(),endOrders=[],unsupported=[];
  return {
@@ -2565,6 +2589,42 @@ function createNativeDeviceInputs(manifest){
     devices,unsupported};
   }
  };
+}
+// One structured clone of a long film's whole replay overflows the serializer
+// buffer ("Data cannot be cloned, out of memory": 57 MB Shrine film, 11-27).
+// Send it as ordered parts instead: plain objects key by key, long arrays in
+// slices, and anything that still cannot be cloned split again. library.js
+// rebuilds the same tree. Each part is dropped here once posted, so the worker
+// copy shrinks while the page copy grows (both share one renderer process).
+const PART_ARRAY_SLICE = 32768;
+const isPlainObject = value => value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
+const isCloneOverflow = error => error?.name === 'DataCloneError' || /out of memory|cannot be cloned/i.test(String(error?.message || error));
+function postResultParts(id, root) {
+  const send = (path, value, start) => self.postMessage(start === undefined ? { id, part: { path, value } } : { id, part: { path, start, items: value } });
+  const shell = (path, kind, length) => self.postMessage({ id, part: { path, shell: kind, length } });
+  const sendArray = (path, array, from, to) => {
+    if (to - from > PART_ARRAY_SLICE) { for (let at = from; at < to; at += PART_ARRAY_SLICE) sendArray(path, array, at, Math.min(to, at + PART_ARRAY_SLICE)); return; }
+    try { send(path, array.slice(from, to), from); }
+    catch (error) {
+      if (!isCloneOverflow(error) || to - from < 2) throw error;
+      const middle = from + Math.floor((to - from) / 2); sendArray(path, array, from, middle); sendArray(path, array, middle, to); return;
+    }
+    for (let i = from; i < to; i++) array[i] = undefined;
+  };
+  const sendValue = (path, value, force) => {
+    if (Array.isArray(value) && value.length > PART_ARRAY_SLICE) force = true;
+    if (!force) {
+      try { send(path, value); return; }
+      catch (error) { if (!isCloneOverflow(error) || !(Array.isArray(value) || isPlainObject(value))) throw error; }
+    }
+    if (Array.isArray(value)) { shell(path, 'array', value.length); sendArray(path, value, 0, value.length); return; }
+    if (!isPlainObject(value)) { send(path, value); return; }
+    shell(path, 'object');
+    for (const key of Object.keys(value)) { sendValue([...path, key], value[key], false); value[key] = undefined; }
+  };
+  // Top-level sections always go separately; deeper levels split only when needed.
+  shell([], 'object');
+  for (const key of Object.keys(root)) { shell([key], 'object'); for (const inner of Object.keys(root[key])) { sendValue([key, inner], root[key][inner], false); root[key][inner] = undefined; } }
 }
 self.onmessage = async ({ data }) => {
   const { id, filmUrl, mapUrl, mapMetadataUrl, geometryUrl } = data || {};
@@ -2602,6 +2662,28 @@ self.onmessage = async ({ data }) => {
       limitations: ['Full-match timing and historical map revision are not validated against native playback.', 'Unknown film branches and unverified field meanings remain research work.', 'Missing events do not establish inactivity; local-player action events can be absent.'] };
     const nativeDevices = createNativeDeviceInputs(manifest);
     let nativeDeviceOrder = 0;
+    // A game restart inside one film: a gamestates_delete item (queue type 10)
+    // removes every live gamestate, the next game's entities are created again,
+    // and the game clock restarts at 0. Expand the mask into the per-entity
+    // deletions it performs, so every lifetime from the first game closes, and
+    // keep the timeline running by offsetting the new game's clock past the last
+    // tick. gameClock keeps the engine value.
+    const liveGamestates = new Map();
+    let clockBase = 0, lastGameClock = -Infinity, lastFilmClock = -Infinity, restartPending = false;
+    // Film clocks at which a restarted game begins (replay.gameRestarts): map objects are created again there, so state that
+    // follows one game's objects (hinged crates, native-hinged-objects.js) starts again.
+    const gameRestarts = [];
+    const deletionHex = (entityType, salt, index) => { const raw = Buffer.alloc(5); raw.writeUInt32BE(entityType * 2 ** 27 + salt * 2 ** 11 + index, 0); return raw.toString('hex'); };
+    function* queueItems(queue) {
+      for (const [itemIndex, item] of queue.items.entries()) {
+        if (item.type !== 10) { yield [itemIndex, item]; continue; }
+        restartPending = true;
+        for (const index of decodeQueueItem(item, map).deletedIndices) {
+          const live = liveGamestates.get(index);
+          if (live) yield [itemIndex, { type: 4, size: 5, payloadStartBit: item.payloadStartBit, hex: deletionHex(live.entityType, live.salt, index), gamestatesDelete: true }];
+        }
+      }
+    }
     async function* records() {
       for (let index = 0; index < frames.length; index++) {
         const frame = frames[index];
@@ -2609,10 +2691,19 @@ self.onmessage = async ({ data }) => {
         const r = decode(frame.payload), changes = [];
         nativeDeviceOrder++;
         if (r.update !== index) throw Error(`Unexpected update counter at record ${index}`);
-        for (const [q, queue] of r.queues.entries()) for (const [itemIndex, item] of queue.items.entries()) {
+        r.gameClock = r.clock;
+        if (r.clock < lastGameClock) {
+          if (!restartPending) throw Error(`Nonmonotonic clock at update ${r.update}`);
+          clockBase = lastFilmClock + 1 - r.clock; restartPending = false; gameRestarts.push(lastFilmClock + 1);
+        } else if (r.clock > lastGameClock) restartPending = false;
+        r.clock += clockBase; lastGameClock = r.gameClock; lastFilmClock = r.clock;
+        for (const [q, queue] of r.queues.entries()) for (const [itemIndex, item] of queueItems(queue)) {
           const d = decodeQueueItem(item, map), sourceBit = (frame.offset + 4) * 8 + item.payloadStartBit;
           for (const field of ['prefixMaskMatches', 'baseMaskMatches', 'unitPrefixMaskMatches', 'unitMaskMatches', 'entityMaskMatches', 'referenceCountMatches']) if (d[field] === false) throw Error(`${field} at update ${r.update}`);
+          if (item.type === 2 && d.gamestate) liveGamestates.set(d.gamestate.index, { entityType: d.entityType, salt: d.gamestate.salt });
+          else if (item.type === 4 && d.gamestate) liveGamestates.delete(d.gamestate.index);
           const c = { type: item.type, sourceBit, queue: q, item: itemIndex };
+          if (item.gamestatesDelete) c.gamestatesDelete = true;
           if(d.entityType<=12)c.uiEvidence={entityType:d.entityType,datum:d.gamestate?.hex,rawHex:item.hex,grammarComplete:!!d.grammarComplete,unknownRange:d.unknownRange,groups:d.gameState??null,fields:d.fields};
           if(d.entityType===11)c.shieldWarningInput=shieldWarningInput(d,sourceBit);
           if(d.entityType===11)c.playerNavpointInput=playerNavpointInput(d,sourceBit);
@@ -2648,13 +2739,15 @@ self.onmessage = async ({ data }) => {
         }
         nativeDevices.endRecord(r, nativeDeviceOrder);
         if (index % 250 === 0) progress('Decoding recorded state', Math.round(5 + index / frames.length * 85));
-        yield { clock: r.clock, update: r.update, flags:r.flags, machines:r.machines, camera:r.camera, recordOffset:frame.offset, changes, playerInputs:r.actions.map((action,i)=>({...action,sourceBit:(frame.offset+4)*8+r.actionOffsets[i].startBit})), simulationRandom:r.random };
+        yield { clock: r.clock, gameClock: r.gameClock, update: r.update, flags:r.flags, machines:r.machines, camera:r.camera, recordOffset:frame.offset, changes, playerInputs:r.actions.map((action,i)=>({...action,sourceBit:(frame.offset+4)*8+r.actionOffsets[i].startBit})), simulationRandom:r.random };
       }
     }
     const replay = await buildReplay(manifest, records());
+    replay.gameRestarts = gameRestarts;
     replay.nativeDevices = nativeDevices.finish(replay);
     progress('Preparing map view', 92);
-    self.postMessage({ id, done: true, replay, map: mesh });
+    postResultParts(id, { replay, map: mesh });
+    self.postMessage({ id, done: true, parts: true });
   } catch (error) {
     self.postMessage({ id, error: error.message || String(error) });
   } finally { memoryFiles.clear(); busy = false; }

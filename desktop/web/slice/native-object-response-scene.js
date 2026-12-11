@@ -28,10 +28,20 @@ export class NativeObjectResponseScene extends NativeImpactScene{
   const definitions=new Map(this.dispatch.definitions.map(d=>[d.tagIndex,d]));
   const {records,rejected}=objectResponseEffectRecords({events,lifetimes:recordedObjectLifetimes(this.replay),table:objectResponseTable(this.dispatch),definitions,poseAt:this.poseAt});
   for(const record of records){const definition=definitions.get(record.effectTag.id);record.definitionAvailable=!!definition;record.nativeParticleLayers=definition?.nativeParticles?.length??0;record.retirement=effectEventSpan(definition,record.rngKey);}
+  // Records whose effect has a lens part (dynamic-lens-flares.js), by creation tick and owner: lets a check find them (state.lensRecords).
+  this.lensRecords=records.filter(r=>definitions.get(r.effectTag.id)?.events?.some(e=>e.parts?.some(p=>p.group==='lens'))).map(r=>({clock:r.key[0],effect:r.effectTag.id,datum:r.datum??null,object:r.tagIndex??null}));
   this.lightPlans=new Map();this.soundSchedule=null;
   return {records,rejected,unresolved:{}};
  }
  areaScreenEffects(){return {datums:[],unsupported:[]};}
+ // Lens parts of response effects (dynamic-lens-flares.js effectLensSubmissions place, 11-28): the part's location resolved as the
+ // particle layers resolve theirs (responseLocation, this frame's poses); e.g. bubble shield fx\detonation 2069 -> lens 2070, the
+ // bubbleshield.model damage section response that plays with human_explosion_small when the bubble is destroyed.
+ lensPlace(record,definition,part){
+  const at=responseLocation(record,definition.locations?.[part.location],this.framePoseAt??this.poseAt,this.updateKey??[record.key[0],record.key[1]]);
+  if(at.unsupported)return null;const basis=at.basis||nativeSurfaceBasis(at.direction);if(!basis)return null;
+  return [{position:Array.from(at.position),forward:Array.from(basis[0]),firstPerson:false}];
+ }
  recordSupported(){return true;}
  resolveLayer(record,definition,layerIndex,e,context){
   const [cameraMode=0,environment=0]=definition.layerRestrictions?.[layerIndex]??[];
@@ -47,7 +57,7 @@ export class NativeObjectResponseScene extends NativeImpactScene{
   const key=this.updateKey=[clock,order],poseAt=this.poseAt,poses=new Map();
   this.framePoseAt=(datum,at)=>{if(at!==key)return poseAt?.(datum,at)??null;if(!poses.has(datum))poses.set(datum,poseAt?.(datum,at)??null);return poses.get(datum);};
   const state=super.update(clock,order,context);
-  return this.state={...state,source:'damage_section_response + impact-dispatch objectResponseEffects',parity:false};
+  return this.state={...state,source:'damage_section_response + impact-dispatch objectResponseEffects',parity:false,lensRecords:this.lensRecords?.length??0,lensRecordClocks:this.lensRecords?.slice(0,12)??[]};
  }
  // Light parts of a record and the last tick any of them can live (definition lifetimes).
  lightPlan(record,lights){

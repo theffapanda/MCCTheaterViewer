@@ -4,12 +4,6 @@ const f=Math.fround;
 const zoomDll='B209D8454B12DC77E54CCD2C9924EC8D44B8619D21CF98E36FFAF601E67EFB63';
 //E5ECC. Multiplayer appearance0/1 uses representation2/3. Campaign role and
 //editor tests precede that mapping and must come from native player context.
-export function nativePlayerRepresentation({appearanceModel,campaignPlayer,gameType,campaignRole,editorPlayer}){
- if(!Number.isInteger(appearanceModel)||typeof campaignPlayer!=='boolean'||!Number.isInteger(gameType))throw Error('Native player representation context required');
- if(campaignPlayer&&gameType===1){if(!Number.isInteger(campaignRole))throw Error('Native campaign role required');return campaignRole===0?0:campaignRole===1?1:4;}
- if(typeof editorPlayer!=='boolean')throw Error('Native editor player context required');
- return editorPlayer?5:appearanceModel===1?3:2;
-}
 //34F243..34F3D0. Normal accepted-state changes dispatch through157974,
 // unlike forced352978 which enumerates local views and checks reload state.
 export function nativeAcceptedZoomDispatch({fromLevel,toLevel,weapon,representationIndex,globals}){
@@ -75,7 +69,7 @@ export function nativeForcedUnzoom({weapon,preserveWeaponZoom,oldLevel,localView
 }
 // 3638A8. An active magazine preserves the input level; callers querying -1
 // therefore see no weapon zoom route during reload, even on scoped weapons.
-export function nativeWeaponNextZoomLevel({levels,magazineStates,currentLevel}){
+function nativeWeaponNextZoomLevel({levels,magazineStates,currentLevel}){
  if(!Number.isInteger(levels)||!Number.isInteger(currentLevel)||!Array.isArray(magazineStates)||magazineStates.some(s=>!Number.isInteger(s)))throw Error('Native zoom cycle inputs required');
  const current=(currentLevel<<16)>>16,count=(levels<<16)>>16;
  if(magazineStates.some(s=>s>=1&&s<=6))return current;
@@ -84,12 +78,6 @@ export function nativeWeaponNextZoomLevel({levels,magazineStates,currentLevel}){
 }
 // 352BEC binocular branch. A single level uses the UPPER bound, unlike the
 // weapon geometric branch. Do not clamp or invent a weapon scope definition.
-export function nativeBinocularMagnification({levels,range},level){
- if(!Number.isInteger(levels)||!Number.isInteger(level)||!Array.isArray(range)||range.length!==2||!range.every(Number.isFinite))throw Error('Authored native binocular definition required');
- const current=(level<<16)>>16;if(current===-1)return 1;
- const fraction=levels===1?1:f(current/(levels-1)),low=f(range[0]),high=f(range[1]);
- return f(f(f(high-low)*fraction)+low);
-}
 // F786C copies the recorded control's signed16 +4A to per-view +53A;
 // F8B04 reads it. Render passes2835D4/2839AC return early unless it is -1.
 // This is distinct from accepted unit+298, which drives camera FOV and CHUD.
@@ -107,7 +95,8 @@ export function createRecordedZoomControls(replay,roster){
    const owner=roster.atSlot(input.player,frame.key);if(!owner)continue;
    const matches=replay.tracks.filter(t=>t.slot===input.player&&t.playerId===owner.identifier&&cmp(t.start,frame.key)<=0&&(!t.end||cmp(frame.key,t.end)<0));
    if(matches.length!==1)continue;const track=matches[0],list=rows.get(track.id)||[];
-   const previous=list.at(-1),row={key:[...frame.key],level:input.zoom,previousLevel:previous?.level??-1,previousKey:previous?[...previous.key]:null,trackId:track.id,lifetime:track.lifetime,playerId:owner.identifier,playerSlot:input.player,epoch:[...owner.epoch],sourceBit:input.sourceBit,update:frame.update,provenance:'recorded-view-control'};
+   // The level a change came from is kept for as long as the new level is held: the camera blend runs for zoomTimeSeconds after the change.
+   const previous=list.at(-1),held=!!previous&&previous.level===input.zoom&&cmp(previous.epoch,owner.epoch)===0,row={key:[...frame.key],level:input.zoom,previousLevel:held?previous.previousLevel:previous?.level??-1,previousKey:held?previous.previousKey:previous?[...previous.key]:null,trackId:track.id,lifetime:track.lifetime,playerId:owner.identifier,playerSlot:input.player,epoch:[...owner.epoch],sourceBit:input.sourceBit,update:frame.update,provenance:'recorded-view-control'};
    row.levelKey=[...(list.at(-1)?.level===row.level&&cmp(list.at(-1).epoch,row.epoch)===0?list.at(-1).levelKey:row.key)];
    if(list.length&&cmp(list.at(-1).key,row.key)>0)throw Error('Recorded view controls are not ordered');
    list.push(row);rows.set(track.id,list);
@@ -154,7 +143,7 @@ export function nativeZoomScalarStep({currentFov,targetFov,remainingSeconds,velo
 }
 // Observer 17F294, scalar FOV channel4/component9. Coefficients operate on
 // remaining time, carrying current velocity/acceleration across interruptions.
-export function nativeZoomObserverCoefficients({remainingSeconds,delta,velocity,acceleration}){
+function nativeZoomObserverCoefficients({remainingSeconds,delta,velocity,acceleration}){
  if(![remainingSeconds,delta,velocity,acceleration].every(Number.isFinite)||remainingSeconds<=0)throw Error('Native observer checkpoint required');
  const t=f(remainingSeconds),d=f(delta),v=f(velocity),a=f(acceleration);
  const i=f(1/t),i2=f(i*i),i3=f(i2*i),i4=f(i3*i),i5=f(i4*i);
@@ -166,7 +155,7 @@ export function nativeZoomObserverCoefficients({remainingSeconds,delta,velocity,
 const zoomBlockingTasks=new Set([0x2b,0x3c,0x38,0x39,0x36,0x37,0x3d,0x3e,0x3f,0x40]);
 // 3527D0 + 379CFC + 356AE0/366354. Requires a native state snapshot;
 // event labels or absent film fields are not substitutes for these inputs.
-export function nativeZoomEligibility({playerDatum,parentDatum,seatIndex,seatFlags,tasks,equippedMagazineStates}){
+function nativeZoomEligibility({playerDatum,parentDatum,seatIndex,seatFlags,tasks,equippedMagazineStates}){
  if(![playerDatum,parentDatum,seatIndex].every(Number.isInteger))throw Error('Native unit ownership/seat snapshot required');
  if(playerDatum===-1||playerDatum===0xffffffff)return false;
  if(parentDatum!==-1&&parentDatum!==0xffffffff&&seatIndex!==-1){
@@ -190,13 +179,13 @@ export function nativeZoomMagnification(definition,level){
  const fraction=definition.levels>1?f(level/(definition.levels-1)):0;
  return f(f(Math.pow(f(high/low),fraction))*low);
 }
-export function nativeZoomFov(baseFovRadians,magnification){
+function nativeZoomFov(baseFovRadians,magnification){
  if(!Number.isFinite(baseFovRadians)||!Number.isFinite(magnification)||magnification<=0)throw Error('Invalid native camera inputs');
  const base=f(baseFovRadians),m=f(magnification),candidate=f(base/m);
  // Native strict limits; this divides the angle, not tan(fov/2).
  return m!==1&&candidate>f(0.03141592815518379)&&candidate<f(3.1101768016815186)?candidate:base;
 }
-export function nativeZoomDuration(definition){
+function nativeZoomDuration(definition){
  const value=definition?.zoomTimeSeconds;
  return Number.isFinite(value)&&value>0?f(value):f(0.18000000715255737);
 }
@@ -206,13 +195,10 @@ export function nativeZoomCameraFov({definition,level,fromLevel,hudElapsedMs,bas
  const startFovRadians=nativeZoomFov(baseFovRadians,nativeZoomMagnification(definition,startLevel));
  const durationSeconds=nativeZoomDuration(definition),elapsed=Number.isFinite(hudElapsedMs)?Math.max(0,hudElapsedMs/1000):durationSeconds;
  const transitionProgress=Math.max(0,Math.min(1,elapsed/durationSeconds));
- return {fromLevel:startLevel,targetFovRadians,cameraFovRadians:startFovRadians+(targetFovRadians-startFovRadians)*transitionProgress,transitionProgress,durationSeconds};
-}
-export function nextNativeZoomLevel(level,levels,blocked=false){
- if(!Number.isInteger(level)||!Number.isInteger(levels)||levels<0)throw Error('Invalid native zoom cycle');
- if(blocked)return level;
- if(level>=0&&level<levels-1)return level+1;
- return level===levels-1?-1:0;
+ // halo3.dll camera FOV per tick through ten zoom changes (film 6eef7f40, ticks 2413..3234, 95 <-> 47.5 deg):
+ // 95, 94.76, 93.31, 90.08, 85.03, 78.54, 71.25, ... = start + (target - start) * (6t^5 - 15t^4 + 10t^3), t = k/12.
+ const t=transitionProgress,ease=t*t*t*(t*(t*6-15)+10);
+ return {fromLevel:startLevel,targetFovRadians,cameraFovRadians:startFovRadians+(targetFovRadians-startFovRadians)*ease,transitionProgress,transitionEase:ease,durationSeconds};
 }
 // Distinct provenance is required so review controls cannot masquerade as film.
 export function resolveNativeZoom({definition,level,fromLevel,hudElapsedMs,baseFovRadians,provenance}){

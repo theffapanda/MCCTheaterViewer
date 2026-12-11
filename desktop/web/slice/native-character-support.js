@@ -10,7 +10,7 @@ const cross=(a,b)=>[f(f(a[1]*b[2])-f(a[2]*b[1])),f(f(a[2]*b[0])-f(a[0]*b[2])),f(
 function normalize(v,fallback){const length=f(Math.sqrt(dot(v,v)));return Math.abs(length)<epsilon?(fallback?[...fallback]:v):v.map(x=>f(x*f(1/length)));}
 // 21A56C: normal combination for the one/two/three selected constraints.
 // The caller resolves native filtering/transforms before passing normals.
-export function nativeCharacterSupportNormal(reference,normals){
+function nativeCharacterSupportNormal(reference,normals){
  if(!vector(reference)||!Array.isArray(normals)||normals.length>3||!normals.every(vector))throw Error('Native support reference and at most three contact normals required');
  const ns=normals.map(n=>n.map(f));let negative=-1,lowest=0;
  for(let i=0;i<ns.length;i++)if(ns[i][2]<lowest&&ns[i][2]>f(-.999)){lowest=ns[i][2];negative=i;}
@@ -25,7 +25,7 @@ export function nativeCharacterSupportNormal(reference,normals){
 }
 // 219F1D..21A375: project the native support query onto at most three
 // constraints. Eligibility and any rotated basis are supplied by the caller.
-export function nativeCharacterSupportConstraints(direction,contacts,{specialMode=false}={}){
+function nativeCharacterSupportConstraints(direction,contacts,{specialMode=false}={}){
  if(!vector(direction)||!contacts.every(c=>vector(c.normal)&&typeof c.eligible==='boolean'))throw Error('Native constraint query inputs required');
  let reference=normalize(direction.map(f)),projected=[...reference];const selected=[];
  if(dot(reference,reference)!==0)for(let pass=0;pass<3;pass++){
@@ -49,7 +49,7 @@ export function nativeCharacterSupportConstraints(direction,contacts,{specialMod
 // 2199C4's unrotated, static-body path. Dynamic previous-body constraints,
 // material40 slope overrides, and object filtering must be resolved before
 // this entry point can be used. They are not silently treated as static.
-export function nativeStaticCharacterSupport({flags,contextField0C,bodyMotion,controllerVelocity,previousNormal,throttle,minimumNormalZ,moving,contacts}){
+function nativeStaticCharacterSupport({flags,contextField0C,bodyMotion,controllerVelocity,previousNormal,throttle,minimumNormalZ,moving,contacts}){
  if(!Number.isInteger(flags)||(flags&0x40)||!Number.isInteger(contextField0C)||![bodyMotion,controllerVelocity,previousNormal,throttle].every(vector)||!Number.isFinite(minimumNormalZ)||typeof moving!=='boolean'||!contacts.every(c=>vector(c.normal)&&c.object===-1&&c.body===-1&&!(c.flags&0x40)))throw Error('Explicit unrotated native static support context required');
  if(!moving&&contextField0C!==-1&&(flags&0x80))throw Error('Native parent-relative motion required');
  let direction=bodyMotion.map(f);
@@ -63,7 +63,7 @@ export function nativeStaticCharacterSupport({flags,contextField0C,bodyMotion,co
  const result=nativeCharacterSupportConstraints(direction,contacts.map(c=>({normal:c.normal,eligible:true})),{specialMode:!!(flags&0x20)});
  return {...result,supported:result.selected.length>0&&(!!(flags&0x20)||result.normal[2]>f(minimumNormalZ))};
 }
-export function nativeCharacterSupportCandidates({flags,up,motion,motionScale,bodyMotion,minimumNormalZ,specialEnabled,contacts}){
+function nativeCharacterSupportCandidates({flags,up,motion,motionScale,bodyMotion,minimumNormalZ,specialEnabled,contacts}){
  if(!Number.isInteger(flags)||![up,motion,bodyMotion].every(vector)||![motionScale,minimumNormalZ].every(Number.isFinite)||typeof specialEnabled!=='boolean'||!Array.isArray(contacts))throw Error('Explicit native character-contact inputs required');
  // Early bypass at 219085..2190A7; the outer routine handles its flags.
  if((flags&4)||(flags&3)===1||(flags&0x18))return {bypass:true};

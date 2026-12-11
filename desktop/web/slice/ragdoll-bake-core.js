@@ -35,11 +35,6 @@ export function createBakeSimulation(payload,collision,configure=true){
 export function writeBakeState(ragdoll,states,index){
  let offset=index*ragdoll.bodies.length*14;for(const b of ragdoll.bodies){b.position.toArray(states,offset);offset+=3;b.previous.toArray(states,offset);offset+=3;b.rotation.toArray(states,offset);offset+=4;b.previousRotation.toArray(states,offset);offset+=4;}
 }
-export function sampledBakeState(result,index){
- if(!Number.isInteger(index)||index<0||index>=result.samples)throw Error('Corpse cache tick outside prepared interval');
- const bodies=[];let o=index*result.bodyCount*14;for(let i=0;i<result.bodyCount;i++){bodies.push({position:Array.from(result.states.subarray(o,o+3)),previous:Array.from(result.states.subarray(o+3,o+6)),rotation:Array.from(result.states.subarray(o+6,o+10)),previousRotation:Array.from(result.states.subarray(o+10,o+14))});o+=14;}
- return {tick:result.startTick+index,bodies};
-}
 export function restoreBakedTick(ragdoll,anchor,result,index){
  if(!Number.isInteger(index)||index<0||index>=result.samples)throw Error('Corpse cache tick outside prepared interval');
  ragdoll.endPresentation();ragdoll.tick=result.startTick+index;

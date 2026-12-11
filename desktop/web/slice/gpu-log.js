@@ -89,6 +89,3 @@ gpuLog.reset = function () {
   updateSummary();
 };
 
-export function getGpuLogCounts() {
-  return { ...counts, total: totalLogged };
-}

@@ -2,17 +2,18 @@ import * as T from './three.module.js';
 import {updateEffectGeometry} from './dynamic-effect-geometry.js';
 import './native-particle-functions.js';
 import {contrailBasis,contrailUv} from './native-contrail-geometry.js';
+import {EFFECT_KIND,EFFECT_CONTRACT,viewEffects} from './native-effect-meshes.js';
 const Native=globalThis.HaloNativeFunctions;
 
 // beam_update/beam.fx implementation reference. The producer owns accepted
 // lifecycle, both location transforms, cap, density and camera restrictions.
-export function nativeBeamGeometry(layer,state){
+function nativeBeamGeometry(layer,state){
  const {origin,direction,eye,cappedLength,offset,numProfiles,percentileStep,capPercentage,inputs,gameTime,exposure}=state;
  if(![origin,direction,eye].every(v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite))||!Array.isArray(inputs)||inputs.length<12||!inputs.every(Number.isFinite)||![cappedLength,offset,percentileStep,capPercentage,gameTime,exposure].every(Number.isFinite)||!Number.isInteger(numProfiles)||numProfiles<2||numProfiles>128||cappedLength<0)throw Error('Incomplete native beam producer state');
  const d=new T.Vector3(...direction);if(Math.abs(d.length()-1)>1e-5)throw Error('Native beam direction must be normalized');
  const native=layer.native,shape=native.ProfileShape,strips=shape==='AlignedRibbon'?1:shape==='Cross'?2:shape==='Ngon'?native.NumberOfNgonSides:0;
  if(!strips||strips>64)throw Error('Unsupported native beam profile '+shape);
- const positions=[],colors=[],uvs=[],palettes=[],blackPoints=[],profiles=[];
+ const positions=[],colors=[],uvs=[],palettes=[],blackPoints=[],profiles=[],centers=[],dirs=[],ks=[],hostView=viewEffects.host===true;
  for(let i=0;i<numProfiles;i++){
   const p=i===numProfiles-1?1:i*percentileStep,vars=inputs.slice();vars[0]=p;vars[1]=p*capPercentage;
   const value=j=>Native.evaluateProperty(layer.gpu,j,vars),center=new T.Vector3(...origin).addScaledVector(d,offset+cappedLength*p),basis=contrailBasis(center,d,new T.Vector3(...eye),shape==='AlignedRibbon'),turns=value(1)*2*Math.PI,c=Math.cos(turns),s=Math.sin(turns),a=basis[0].clone().multiplyScalar(c).addScaledVector(basis[1],s),b=basis[0].clone().multiplyScalar(-s).addScaledVector(basis[1],c);
@@ -24,17 +25,17 @@ export function nativeBeamGeometry(layer,state){
   // weapon. Keep its authored width nearby and a readable projected width
   // along the outgoing ray; third-person beam dimensions stay authored.
   const minWidth=(state.minViewWidthPerDistance||0)*center.distanceTo(new T.Vector3(...eye));
-  profiles.push({p,center,a,b,width:Math.max(value(2),minWidth),color,palette:value(6),blackPoint:value(5)});
+  profiles.push({p,center,a,b,c,s,width:Math.max(value(2),minWidth),color,palette:value(6),blackPoint:value(5)});
  }
  function vertex(profile,strip,side){
   const cross=shape==='Ngon'?[.5*Math.cos(2*Math.PI*(strip+side)/strips),-.5*Math.sin(2*Math.PI*(strip+side)/strips)]:strip===0?[side-.5,0]:[0,side-.5];
   const position=profile.center.clone().addScaledVector(profile.a,cross[0]*profile.width).addScaledVector(profile.b,cross[1]*profile.width),color=profile.color.slice();
   if(native.AppearanceFlags.includes('OriginFaded'))color[3]*=Native.clamp((position.distanceTo(new T.Vector3(...origin))-native.OriginFadeCutoff)/Math.max(native.OriginFadeRange,1e-5));
-  if(native.AppearanceFlags.includes('EdgeFaded')){const normal=new T.Vector3().crossVectors(profile.a,profile.b).normalize(),ray=position.clone().sub(new T.Vector3(...eye)).normalize(),angle=Math.acos(Math.min(1,Math.abs(ray.dot(normal))))*180/Math.PI;color[3]*=Native.clamp((angle-native.EdgeFadeCutoff)/Math.max(native.EdgeFadeRange,1e-5));}
-  positions.push(...position);colors.push(...color);uvs.push(...contrailUv(Math.abs(profile.p*cappedLength),shape==='Ngon'?(strip+side)/strips:side,native.UvTiling,native.UvScrolling,gameTime));palettes.push(profile.palette);blackPoints.push(profile.blackPoint);
+  if(!hostView&&native.AppearanceFlags.includes('EdgeFaded')){const normal=new T.Vector3().crossVectors(profile.a,profile.b).normalize(),ray=position.clone().sub(new T.Vector3(...eye)).normalize(),angle=Math.acos(Math.min(1,Math.abs(ray.dot(normal))))*180/Math.PI;color[3]*=Native.clamp((angle-native.EdgeFadeCutoff)/Math.max(native.EdgeFadeRange,1e-5));}
+  positions.push(...position);colors.push(...color);uvs.push(...contrailUv(Math.abs(profile.p*cappedLength),shape==='Ngon'?(strip+side)/strips:side,native.UvTiling,native.UvScrolling,gameTime));palettes.push(profile.palette);blackPoints.push(profile.blackPoint);if(hostView){const x=cross[0]*profile.width,y=cross[1]*profile.width;centers.push(profile.center.x,profile.center.y,profile.center.z);dirs.push(d.x,d.y,d.z);ks.push(x*profile.c-y*profile.s,x*profile.s+y*profile.c);}
  }
  for(let strip=0;strip<strips;strip++)for(let i=0;i<numProfiles-1;i++)for(const [row,side]of [[0,0],[0,1],[1,0],[1,0],[0,1],[1,1]])vertex(profiles[i+row],strip,side);
- return {positions,colors,uvs,palettes,blackPoints};
+ return {positions,colors,uvs,palettes,blackPoints,centers,dirs,ks,hostView,ribbon:shape==='AlignedRibbon',edgeFade:native.AppearanceFlags.includes('EdgeFaded')?[native.EdgeFadeCutoff,Math.max(native.EdgeFadeRange,1e-5),2]:null};
 }
 
 export class NativeBeamEffects {
@@ -66,6 +67,9 @@ ${albedo===2?'nativeTexel.a=texture2D(nativeBeamAlpha,vMapUv).a;':''}
 ${layer.shaderOptions[2]?'float bp=min(.99999,max(0.,vBeamBlackPoint)),mp=(bp+1.)*.5;nativeTexel.a=mp*clamp((nativeTexel.a-bp)/(mp-bp),0.,1.)+clamp(nativeTexel.a-mp,0.,1.);':''}
 diffuseColor*=nativeTexel;`);
     };material.customProgramCacheKey=()=>`native-beam-${albedo}-${layer.shaderOptions[2]}`;
+  // The host's reading (native-effect-meshes.js): scene radiance 'surface' (the default contract: no contrail source), palette v
+  // and black point per vertex, three's two-pass double-sided transparent when DoubleSide.
+  material.userData.nativeEffect={kind:EFFECT_KIND.beam,albedo,base:this.textures[layer.texture],palette:this.textures[bindings[1]?.file]||this.textures[layer.texture],alpha:this.textures[bindings[2]?.file]||this.textures[layer.texture],blackPoint:!!layer.shaderOptions[2],premultiplied:false,side:material.side,twoPass:material.side===T.DoubleSide,src:material.blendSrc,dst:material.blendDst,srcAlpha:null,dstAlpha:null,contract:EFFECT_CONTRACT.surface,fadeMode:0};
   this.materials.set(layer,material);return material;
  }
  update(context){
@@ -79,7 +83,7 @@ diffuseColor*=nativeTexel;`);
     const geometry=new T.BufferGeometry(),material=this.materialFor(layer);
     const mesh=new T.Mesh(geometry,material);mesh.frustumCulled=false;item={layer,geometry,material,mesh};this.instances.set(key,item);this.group.add(mesh);
    }
-   updateEffectGeometry(item.geometry,[['position',vertices.positions,3],['color',vertices.colors,4],['uv',vertices.uvs,2],['beamPalette',vertices.palettes,1],['beamBlackPoint',vertices.blackPoints,1]]);
+   const effect=item.material.userData.nativeEffect;if(effect){effect.viewRibbon=vertices.hostView&&vertices.ribbon;effect.edgeFade=vertices.hostView?vertices.edgeFade:null;}updateEffectGeometry(item.geometry,[['position',vertices.positions,3],['color',vertices.colors,4],['uv',vertices.uvs,2],['beamPalette',vertices.palettes,1],['beamBlackPoint',vertices.blackPoints,1],...(vertices.hostView?[['decalCenter',vertices.centers,3],['decalLight',vertices.dirs,3],['ribbonK',vertices.ks,2]]:[])]);
   }
   for(const [key,item]of this.instances)if(!active.has(key))this.remove(key,item);
   return {nativeBeams:this.reconstructed?0:active.size,reconstructedBeams:this.reconstructed?active.size:0,unresolvedNativeBeamStates:unresolved,nativeBeamStateProviderResolved:!!this.provider&&!this.reconstructed};

@@ -14,8 +14,9 @@
 //   compare it to chud_screen_flash*_data.xy.
 // So the blob centre lands at virtual data.xy + (W/2, H/2): Texcoord = virtual - anchor.
 import {chudConeClamp,directionalDamageSlots,transitionEvaluate} from './directional-damage-arrows.js';
+import {chudCompositor} from './chud-pass.js';
 
-export const DIRECTIONAL_DAMAGE_BLOB={
+const DIRECTIONAL_DAMAGE_BLOB={
  coneAngle:1.3089969158172607,   // 75 deg, 141287408 passed to 9A8AA0 by 9ACA40
  ellipse:1.25,                   // 14106D9A8 (halo3.dll 180846F3C) passed to 9ACA40
  epsilon:1e-4,                   // 13CE784
@@ -32,14 +33,14 @@ const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
 const PI=3.1415927410125732;
 
 // 2E7210: acos(clamp(2 d^2 / (|a|^2 |b|^2) - 1)) / 2, mirrored (pi - angle) when d < 0.
-export function chudAngleBetween(a,b){
+function chudAngleBetween(a,b){
  const aa=dot(a,a)*dot(b,b);if(aa===0)return 0;
  const d=dot(a,b),v=Math.max(-1,Math.min(1,2*d*d/aa-1)),angle=Math.acos(v)*.5;
  return d<0?PI-angle:angle;
 }
 // 9AC600 (halo3.dll 1802ECC64): screen pixel -> curved CHUD (u, v). `frame` is
 // HaloHudProjection.frame(width, height): corners c0..c3, f60, f68, f6C, CHUD rect.
-export function screenToChud(frame,x,y){
+function screenToChud(frame,x,y){
  const px=(x-(frame.halfWidth+frame.left))/frame.halfWidth/frame.f68,py=(y-(frame.halfHeight+frame.top))/frame.halfHeight/frame.f6C;
  const f60=frame.f60,a=px*px+py*py+1,b=-2*f60,disc=b*b-4*a*(f60*f60-1);
  if(!(disc>0))return {u:0,v:0};
@@ -53,7 +54,7 @@ export function screenToChud(frame,x,y){
 // 9ACA40 (halo3.dll 1802F2424) for one slot: cone clamp of (slot point - camera) = -direction,
 // render-camera projection, then the r = 1.25 viewport ellipse. `projection` is a column-major
 // 4x4 (THREE camera.projectionMatrix.elements); the view basis is camera right/up/forward.
-export function projectDirectionalSlot({direction,forward,up,right,projection,viewport,desiredAngles=null,side=0}){
+function projectDirectionalSlot({direction,forward,up,right,projection,viewport,desiredAngles=null,side=0}){
  const v=direction.map(c=>-c);
  const {vector:o,side:nextSide}=chudConeClamp(v,forward,desiredAngles,DIRECTIONAL_DAMAGE_BLOB.coneAngle,side);
  const behind=0>dot(v,forward);
@@ -96,19 +97,8 @@ export function sampleDirectionalBlobs({starts,table,now,order=Infinity,forward,
 }
 
 // Compiled chud_directional_damage PS (premultiplied output written to aux_chud).
-export function blobPixel(texcoord,flashes){
- let r=0,g=0,b=0,a=0;
- for(const {color,data} of flashes){
-  if(!(data[2]>0))continue;
-  const dist=Math.hypot(texcoord[0]-data[0],texcoord[1]-data[1]),tc=Math.max(0,1-dist/data[2]);
-  const blend=Math.cos(tc*3.141592)*-.5+.5,alpha=blend*color[3]+(1-blend)*data[3];
-  r+=color[0]*alpha;g+=color[1]*alpha;b+=color[2]*alpha;a+=alpha;
- }
- const k=Math.min(a,DIRECTIONAL_DAMAGE_BLOB.maxAlpha)/Math.max(a,1e-4);
- return [r*k,g*k,b*k,a*k];
-}
 // 9A8350 quad cells for the blob/apply rect: local corners (== uvs) per cell.
-export function blobQuadCells(){
+function blobQuadCells(){
  const {width:W,height:H}=DIRECTIONAL_DAMAGE_BLOB.virtual,s=DIRECTIONAL_DAMAGE_BLOB.quadScale,t=DIRECTIONAL_DAMAGE_BLOB.tessellation;
  const x0=-s*W,x1=s*W,y0=-s*H,y1=s*H;
  const nx=Math.trunc(Math.min(t.maxX,Math.max(1,Math.trunc(x1-x0)/t.cellSize))),ny=Math.trunc(Math.min(t.maxY,Math.max(1,Math.trunc(y1-y0)/t.cellSize)));
@@ -121,7 +111,23 @@ export function blobQuadCells(){
  }
  return {nx,ny,cells};
 }
-export function auxSize(width,height){const d=DIRECTIONAL_DAMAGE_BLOB.auxDivisor;return {width:Math.max(1,Math.floor(width/d+.5)),height:Math.max(1,Math.floor(height/d+.5))};}
+function auxSize(width,height){const d=DIRECTIONAL_DAMAGE_BLOB.auxDivisor;return {width:Math.max(1,Math.floor(width/d+.5)),height:Math.max(1,Math.floor(height/d+.5))};}
+
+// Native-only mode (docs/native-renderer.md "Directional damage blobs on the host"): the frame's blob constants go to the host
+// as a compositor layer instead of a browser draw. Layer 'damage-blobs' (kind 'blobs', order 9: under the CHUD layer) holds
+// the four slots' colour and data words (16 + 16 floats, dead slots zero) and the microtexture; native-view-hud.js writes it
+// as HUD layer kind 2 and NativeRenderer.cs DrawDamageBlobs runs the blob and apply passes. A dead sample or a missing
+// microtexture drops the layer.
+export const DAMAGE_BLOB_LAYER='damage-blobs';
+export function recordDamageBlobs(holder,sample,{microImage,microScale=1,ldrAlpha=1}={},compositor=chudCompositor()){
+ if(!sample?.live||!microImage){compositor.setLayer(DAMAGE_BLOB_LAYER,null);return false;}
+ const layer=holder.damageBlobLayer??={name:DAMAGE_BLOB_LAYER,order:9,kind:'blobs',visible:true,blobs:{colors:new Float32Array(16),data:new Float32Array(16),micro:null,microScale:1,ldrAlpha:1}};
+ const b=layer.blobs;b.colors.fill(0);b.data.fill(0);
+ (sample.flashes??[]).slice(0,4).forEach((flash,k)=>{b.colors.set(flash.color,k*4);b.data.set(flash.data,k*4);});
+ b.micro=microImage;b.microScale=microScale;b.ldrAlpha=ldrAlpha;
+ compositor.setLayer(DAMAGE_BLOB_LAYER,layer);
+ return true;
+}
 
 // WebGL renderer: blob pass into an aux-resolution target, then the apply quad onto a
 // transparent canvas (ONE, ONE_MINUS_SRC_ALPHA; the page composites it premultiplied).
@@ -138,7 +144,7 @@ export class DirectionalDamageBlobRenderer{
    'float m=min(r.a,.3);gl_FragColor=r*m/max(r.a,.0001);}');
   this.apply=program(vs,'precision highp float;varying vec2 v;uniform sampler2D micro;uniform sampler2D aux;uniform vec2 size;uniform float ldrAlpha;'+
    'void main(){vec4 f=texture2D(aux,vec2(gl_FragCoord.x/size.x,gl_FragCoord.y/size.y));vec4 m=texture2D(micro,v);gl_FragColor=vec4(f.rgb*m.rgb,m.a*f.a*ldrAlpha);}');
-  this.buffer=gl.createBuffer();this.auxTexture=gl.createTexture();this.framebuffer=gl.createFramebuffer();this.microTextures=new Map();this.key='';this.count=0;
+  this.buffer=gl.createBuffer();this.auxTexture=gl.createTexture();this.framebuffer=gl.createFramebuffer();this.microTextures=new Map();this.microImages=new Map();this.key='';this.count=0;
  }
  setMicrotexture(name,image){
   const gl=this.gl,t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);
@@ -147,7 +153,7 @@ export class DirectionalDamageBlobRenderer{
   // Apply-pass basemap: geometry +0x30 = 0 -> address mode 0 (wrap), 1409A9B5B.
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.REPEAT);
-  this.microTextures.set(name,t);
+  this.microTextures.set(name,t);this.microImages.set(name,image);
  }
  mesh(width,height,microScale){
   const key=[width,height,microScale].join(':');if(key===this.key)return;this.key=key;
@@ -174,6 +180,9 @@ export class DirectionalDamageBlobRenderer{
   const gl=this.gl,canvas=this.canvas;
   canvas.style.width=width+'px';canvas.style.height=height+'px';
   const dw=Math.round(width*dpr),dh=Math.round(height*dpr);if(canvas.width!==dw||canvas.height!==dh){canvas.width=dw;canvas.height=dh;}
+  const p=globalThis.HaloPrototype;
+  if(p?.nativeView===true&&p?.nativeViewMirror!==true){this.clear();return recordDamageBlobs(this,sample,{microImage:this.microImages.get(microtexture),microScale,ldrAlpha});}
+  chudCompositor().setLayer(DAMAGE_BLOB_LAYER,null);
   if(!sample?.live||!this.microTextures.has(microtexture)){this.clear();return false;}
   this.mesh(width,height,microScale);
   // Blob pass: blend mode 0 into aux_chud (one quad covers the target; cleared for coverage gaps).

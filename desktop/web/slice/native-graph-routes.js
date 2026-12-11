@@ -2,7 +2,7 @@ const any=0xd2;
 const normalize=id=>id===-1||id===0xffffffff?any:id;
 // 26F250: specific type before any type, then any class, then any mode.
 // This is route fallback within a graph, not parent graph inheritance.
-export function* nativeGraphRoutes(graph,{mode,weaponClass,weaponType}){
+function* nativeGraphRoutes(graph,{mode,weaponClass,weaponType}){
  const ids=[mode,weaponClass,weaponType].map(normalize);
  if(!ids.every(Number.isInteger)||!Array.isArray(graph.modes))throw Error('Native graph route identifiers required');
  for(let mask=0;mask<8;mask++){
@@ -101,27 +101,4 @@ export function resolveNativeGraphAnimation(definitions,graphTag,{graphIndex,ani
  const animation=target.animations[animationId];
  if(!animation)throw Error('Native animation index outside authored graph');
  return {...animation,graphTag:target.tagIndex};
-}
-export function createNativeGraphContext(definitions,mapSha256){
- if(definitions.mapSha256!==mapSha256)throw Error('Native graph context map mismatch');
- return {
-  unitGraph(unitTag){
-   const unit=definitions.units[unitTag];if(!unit)throw Error('Native unit tag unavailable');
-   return unit.graph?definitions.graphs[unit.graph.id]??null:null;
-  },
-  // 3A6180 selects entry1 for representations1,3,4, then falls back to0
-  // only when the selected index is outside the authored entry count.
-  firstPersonGraph(weaponTag,representationIndex){
-   if(!Number.isInteger(representationIndex))throw Error('Resolved native representation required');
-   const weapon=definitions.weapons[weaponTag];if(!weapon)throw Error('Native weapon tag unavailable');
-   if(!weapon.firstPerson.length)return null;
-   let index=[1,3,4].includes(representationIndex)?1:0;if(index>=weapon.firstPerson.length)index=0;
-   const ref=weapon.firstPerson[index].graph;return ref?definitions.graphs[ref.id]??null:null;
-  },
-  resolveOverlay(graphTag,manager,request){
-   const graph=definitions.graphs[graphTag];if(!graph)throw Error('Native graph definition unavailable');
-   const pair=resolveNativeManagerOverlay(graph,manager,request);
-   return {pair,animation:resolveNativeGraphAnimation(definitions,graphTag,pair)};
-  }
- };
 }

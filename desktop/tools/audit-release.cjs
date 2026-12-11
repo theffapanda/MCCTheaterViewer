@@ -70,6 +70,28 @@ function checkSums(checksumFile, expectedNames) {
   for (const name of expected) if (!seen.has(name)) errors.push('Missing checksum entry: ' + name);
 }
 checkSums('SHA256SUMS.txt', [archive, manifestName]);
+// No assistant/tool traces ship: no tool folders, session notes, log files or co-author
+// trailers in the repository files, the packed archive, or unpushed commit messages.
+// Terms are split so this file does not match itself.
+const traceTerms = ['cl' + 'aude', 'anth' + 'ropic', 'co-authored' + '-by', 'co' + 'dex'];
+const traceText = new RegExp(`\\b(${traceTerms.join('|')})\\b`, 'i'); // word-bounded: base64 mesh data can spell anything
+const traceName = new RegExp(`(^|/)(\\.(${traceTerms[0]}|${traceTerms[3]})/|(${traceTerms[0]}|agents)\\.md$)|\\.log$`, 'i');
+const textName = /\.(cs|js|mjs|cjs|css|html|json|md|txt|csproj|ps1|xml)$/i; // not .gitignore: it names these paths to exclude them
+const traceHit = (where, text) => { const m = traceText.exec(text); if (m) errors.push(`Assistant/tool trace in ${where}: "${text.slice(Math.max(0, m.index - 40), m.index + 40).replace(/\s+/g, ' ')}"`); };
+for (const name of candidates) {
+  if (traceName.test(name)) errors.push('Assistant/tool or log file in repository candidates: ' + name);
+  else if (textName.test(name) && exists(name) && fs.statSync(path.join(root, name)).size < 64 << 20) traceHit(name, fs.readFileSync(path.join(root, name), 'utf8'));
+}
+for (const message of git(['log', '-z', '--format=%B', 'HEAD', '--not', '--remotes'], undefined, [0, 128])) traceHit('unpushed commit message', message);
+if (exists(archive) && !errors.some(error => error.startsWith('Hydrate Git LFS'))) {
+  const packed = require('./asset-archive.cjs').openArchive(path.join(root, archive));
+  try {
+    for (const [name, entry] of packed.entries) {
+      if (traceName.test(name)) errors.push('Assistant/tool or log file in ' + archive + ': ' + name);
+      else if (textName.test(name) && entry.bytes < 64 << 20) traceHit(archive + ':' + name, packed.read(name).toString('utf8'));
+    }
+  } finally { packed.close(); }
+}
 if (checkRelease) {
   for (const name of policy.githubReleaseFiles) if (!exists(name)) errors.push('Missing release download: ' + name);
   checkSums('desktop/dist/SHA256SUMS.txt', ['MCCTheaterViewer.Beta.exe']);

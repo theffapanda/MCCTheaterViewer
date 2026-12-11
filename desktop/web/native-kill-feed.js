@@ -19,8 +19,17 @@
  // H3EK 14035D84F..14035D87A truncates the rendered glyph bounds; the
  // notification renderer 1409A9F26..1409AA035 centers that rectangle at
  // (row + .5) * message_height. The anchor is not a font baseline.
+ // The kerning table and each text's layout are built once (11-24 profile: rebuilding the kerning map per message per tick
+ // was ~9% of the page's time with the multi-view grid's per-tile feeds). Results are shared: callers only read them.
+ let kernTable=null,kernSource=null;const geometryCache=new Map();
  function textGeometry(text,scale=1){
-  const kern=new Map(D.kerning.map(k=>[k.FirstCharacter+':'+k.SecondCharacter,k.Offset]));
+  const cacheKey=text+'\u0000'+scale,cached=geometryCache.get(cacheKey);if(cached&&kernSource===D.kerning)return cached;
+  if(kernSource!==D.kerning){kernSource=D.kerning;kernTable=new Map(D.kerning.map(k=>[k.FirstCharacter+':'+k.SecondCharacter,k.Offset]));geometryCache.clear();}
+  const result=layoutText(text,scale,kernTable);
+  if(geometryCache.size>=512)geometryCache.delete(geometryCache.keys().next().value);
+  geometryCache.set(cacheKey,result);return result;
+ }
+ function layoutText(text,scale,kern){
   const baseline=D.ascent/D.fontScale,quads=[];let pen=0,previous=null,missing=0;
   const bounds=[Infinity,Infinity,-Infinity,-Infinity];
   for(const ch of text){const code=ch.codePointAt(0),g=D.glyphs[code]||D.glyphs[63];if(!D.glyphs[code])missing++;
@@ -53,7 +62,7 @@
  function slots(messages,clock,order,rate,countDelta=D.layout.countDelta??0,resets=[]){
   const posted=messages.filter(m=>root.HaloPlayback.beforeOrAt(m.key,clock,order)).sort((a,b)=>a.key[0]-b.key[0]||a.key[1]-b.key[1]);
   if(!posted.length)return [];
-  const ticks=s=>Math.round(s*rate),step=1/(rate*.25),cap=countDelta+4,lastRow=countDelta+2;
+  const ticks=s=>Math.round(s*rate),step=1/(rate*.25),cap=countDelta+4,lastRow=countDelta+2,introTicks=ticks(.15),holdTicks=ticks(3.5);
   const state=Array.from({length:VISIBLE_ROWS},()=>({visible:false,active:false})),out=new Map();
   const cleared=new Set((resets||[]).filter(k=>k[0]>=posted[0].key[0]&&root.HaloPlayback.beforeOrAt(k,clock,order)).map(k=>k[0]));
   let next=0;
@@ -64,20 +73,21 @@
     state[index]={visible:true,active:false,message:posted[next],postTime:t,target:0,row:0};
    }
    if(cleared.has(t)){for(const s of state)s.visible=false;continue;}
-   const pending=state.map((s,i)=>s.visible&&!s.active?i:-1).filter(i=>i>=0).at(-1);
-   if(pending!==undefined){
+   // The highest-index pending slot (no per-tick arrays: this runs per tick of the window, per feed, per presentation).
+   let pending=-1;for(let i=state.length-1;i>=0;i--)if(state[i].visible&&!state[i].active){pending=i;break;}
+   if(pending>=0){
     for(const s of state)if(s.visible&&s.active)s.target++;
-    Object.assign(state[pending],{active:true,shownTime:t});
+    state[pending].active=true;state[pending].shownTime=t;
    }
    for(const s of state){
     if(!s.visible||!s.active)continue;
     if(s.target>s.row)s.row=Math.min(cap,Math.min(s.target,s.row+step));
     const whole=Math.floor(s.row),frac=s.row-whole,age=t-s.shownTime;
     let alpha=whole===lastRow?1-frac:whole>lastRow?0:1;
-    const intro=Math.min(1,age/ticks(.15));
+    const intro=Math.min(1,age/introTicks);
     alpha*=.2+.8*Math.sqrt(intro);
-    alpha*=1-Math.max(0,Math.min(1,(age-ticks(3.5))/(1.5*rate)));
-    Object.assign(s,{display:whole+Math.pow(frac,.5),alpha,scale:.2+.8*intro});
+    alpha*=1-Math.max(0,Math.min(1,(age-holdTicks)/(1.5*rate)));
+    s.display=whole+Math.pow(frac,.5);s.alpha=alpha;s.scale=.2+.8*intro;
     if(alpha<.0001)s.visible=false;
    }
   }
@@ -144,6 +154,19 @@
   return {playerId:death.playerId,seconds,deathKey:death.start,respawnKey:death.respawn,timerZero:zero,source:zero===null?'approximate-respawn-key':'native-derived',
    text:D.strings.state_respawning_soon.replace('#local_spawn_time',String(seconds))};
  }
+ // The other state message the frames show: "Welcome!" (state_recently_started). halo3.dll 1800FF054 (player game-engine
+ // status): an engine-specific override first (vtable +0x1C0, -1 = none), then a dead player is out of lives (4), sitting
+ // out (3) or respawning soon (2), and a living one is "player recently started" (0x13) while game time - the round start
+ // (engine globals +0xE11C, stamped on the round-state change; match-ui.js epoch) < 3 x ticks per second (1800FF177..
+ // 1800FF19C), else playing / game over. 1800FD418 posts the status's "state responses" message (multiplayer_globals:
+ // state_recently_started, ffa and team alike) and the chud state reader 1801D9FB4 drops the playing (5-7, 26-28) ones.
+ // Standoff bffc84a3: shown at ticks 60 and 120, gone at 180. The override's CTF / oddball states are not handled here.
+ const RECENTLY_STARTED_SECONDS=3;
+ function recentlyStarted(roundStart,alive,clock,order=Infinity,rate=60){
+  if(!alive||!Array.isArray(roundStart)||!root.HaloPlayback.beforeOrAt(roundStart,clock,order))return null;
+  if(Math.max(0,Math.floor(clock)-roundStart[0])>=RECENTLY_STARTED_SECONDS*rate)return null;
+  return {status:0x13,roundStart,source:'native-derived',text:D.strings.state_recently_started};
+ }
  // Native message rows blend glyph coverage in linear light (1802F3D80 -> 1802F18E8 into the sRGB
  // display RTV, blend mode 3; see slice/chud-pass.js). This parent-page canvas is composited by the
  // browser in display space, which no layer-side value can undo for an unknown background: native
@@ -155,22 +178,14 @@
   const projection=root.HaloHudProjection.create(canvas);
   const image=new Image();let ready=false,latest=null,tinted=null;
   const flashCanvas=document.createElement('canvas'),flashContext=flashCanvas.getContext('2d');
-  image.onload=()=>{tinted=document.createElement('canvas');tinted.width=image.width;tinted.height=image.height;const c=tinted.getContext('2d');c.drawImage(image,0,0);c.globalCompositeOperation='source-in';c.fillStyle='#9bdcff';c.fillRect(0,0,image.width,image.height);ready=true;invalidate();};image.src=D.atlas;
-  let drawKey=null;
-  function update(entries,stage,animated,countdown=null,skin='default'){
-   latest=entries;host.hidden=!entries.length&&!countdown;accessible.textContent=entries.map(e=>e.text).concat(countdown?[countdown.text]:[]).join('\n');
-   host.dataset.respawn=countdown?JSON.stringify(countdown):'';
-   const top=0; // Same full render viewport in map, First Person and Follow Camera.
-   const width=stage.clientWidth,height=stage.clientHeight-top,dpr=Math.min(devicePixelRatio||1,2),L=layout(width,height);
-   // Hidden or unchanged notices need no 19 MB canvas texture upload.
-   // Include readiness and viewport so asset loading and resize still redraw.
-   const key=JSON.stringify([entries,countdown,width,height,dpr,ready,skin]);
-   projection.prepare(width,height,dpr);
-   if(host.hidden){drawKey=null;return;}
-   if(key===drawKey)return;drawKey=key;
-   host.style.top=top+'px';host.style.height=height+'px';
-   const c=projection.begin(width,height,dpr);
-   if(!ready){projection.end();return;}
+  image.onload=()=>{tinted=document.createElement('canvas');tinted.width=image.width;tinted.height=image.height;const c=tinted.getContext('2d');c.drawImage(image,0,0);c.globalCompositeOperation='source-in';c.fillStyle='#9bdcff';c.fillRect(0,0,image.width,image.height);tinted.chudTint={source:image,color:'#9bdcff'};ready=true;invalidate();};image.src=D.atlas;
+  let drawKey=null,drawnSink=null;
+  // Native-only 3D view (native-page-hud.js): the notices are recorded as a CHUD layer ('glyph' quads in the authored space,
+  // tinted on the run) that the host draws; the projection canvas under the host's window is left alone.
+  const sinkLayer={order:40,primitive:'glyph'};
+  // The notices' glyph quads into a canvas context or a page HUD recorder (c), the flashing ones tinted on the run with a sink;
+  // shared by the page's feed (update) and the multi-view tiles' (updateTile).
+  function painter(c,sink){
    let missing=0;const bounds=[Infinity,Infinity,-Infinity,-Infinity];
    function drawText(text,anchorX,anchorY,scale,center=false,rgb=null){
     const geometry=textGeometry(text,scale),b=geometry.bounds;missing+=geometry.missing;
@@ -179,7 +194,7 @@
     const originX=center?(b[0]+b[2])*.5:b[0],originY=center?b[1]:(b[1]+b[3])*.5;
     const quads=geometry.quads.map(q=>({g:q.g,x:anchorX+(q.x-originX)*scale,y:anchorY+(q.y-originY)*scale,w:q.w*scale,h:q.h*scale}));
     for(const q of quads){bounds[0]=Math.min(bounds[0],q.x);bounds[1]=Math.min(bounds[1],q.y);bounds[2]=Math.max(bounds[2],q.x+q.w);bounds[3]=Math.max(bounds[3],q.y+q.h);}
-    if(!rgb){for(const q of quads)c.drawImage(tinted,q.g.x,q.g.y,q.g.w,q.g.h,q.x,q.y,q.w,q.h);return;}
+    if(!rgb||sink){const source=rgb?sink.tintProxy(image,'rgb('+rgb.join(',')+')'):tinted;for(const q of quads)c.drawImage(source,q.g.x,q.g.y,q.g.w,q.g.h,q.x,q.y,q.w,q.h);return;}
     // A flashing message is tinted on its own, at the projection canvas's 2 pixels per authored unit.
     const x0=Math.floor(Math.min(...quads.map(q=>q.x))),y0=Math.floor(Math.min(...quads.map(q=>q.y))),x1=Math.ceil(Math.max(...quads.map(q=>q.x+q.w))),y1=Math.ceil(Math.max(...quads.map(q=>q.y+q.h)));
     if(!(x1>x0&&y1>y0))return;
@@ -188,13 +203,44 @@
     flashContext.setTransform(1,0,0,1,0,0);flashContext.globalCompositeOperation='source-in';flashContext.fillStyle='rgb('+rgb.join(',')+')';flashContext.fillRect(0,0,flashCanvas.width,flashCanvas.height);
     c.drawImage(flashCanvas,x0,y0,x1-x0,y1-y0);
    }
-   // H3EK 1409A9FE4..1409AA035: y=(row+.5)*message_height, scale=message_scale*intro.
-   entries.forEach((entry,index)=>{c.globalAlpha=entry.opacity;drawText(entry.text,L.x,L.y+((entry.row??index)+.5)*D.layout.lineHeight,D.layout.scale*(entry.scale??1),false,entry.flash?flashColor(entry.flash,entry.flashProgress??1,skin):null);
-   });
-   if(countdown){c.globalAlpha=1;drawText(countdown.text,D.layout.width/2,D.layout.height*D.layout.stateAnchorY,D.layout.stateScale,true);}
-   projection.end(bounds.every(Number.isFinite)?bounds:undefined);host.dataset.font=D.font;host.dataset.missingGlyphs=String(missing);host.dataset.anchor=JSON.stringify({x:L.screenX,y:top+L.screenY,projection:"native-chud"});
+   return {drawText,bounds,get missing(){return missing;}};
   }
-  return {update,get ready(){return ready;}};
+  function update(entries,stage,animated,countdown=null,skin='default'){
+   latest=entries;host.hidden=!entries.length&&!countdown;accessible.textContent=entries.map(e=>e.text).concat(countdown?[countdown.text]:[]).join('\n');
+   host.dataset.respawn=countdown?JSON.stringify(countdown):'';
+   const top=0; // Same full render viewport in map, First Person and Follow Camera.
+   const width=stage.clientWidth,height=stage.clientHeight-top,dpr=Math.min(devicePixelRatio||1,2),L=layout(width,height);
+   // Hidden or unchanged notices need no 19 MB canvas texture upload.
+   // Include readiness and viewport so asset loading and resize still redraw.
+   const key=JSON.stringify([entries,countdown,width,height,dpr,ready,skin]);
+   const pageHud=root.HaloNativePageHud,sink=pageHud?.active()?pageHud:null;
+   projection.prepare(width,height,dpr);
+   if(host.hidden){drawKey=null;if(sink)sink.begin('kill-feed',sinkLayer);return;}
+   if(key===drawKey&&sink===drawnSink)return;drawKey=key;drawnSink=sink;
+   host.style.top=top+'px';host.style.height=height+'px';
+   const c=sink?sink.begin('kill-feed',sinkLayer):projection.begin(width,height,dpr);
+   if(!ready){if(!sink)projection.end();return;}
+   const paint=painter(c,sink);
+   // H3EK 1409A9FE4..1409AA035: y=(row+.5)*message_height, scale=message_scale*intro.
+   entries.forEach((entry,index)=>{c.globalAlpha=entry.opacity;paint.drawText(entry.text,L.x,L.y+((entry.row??index)+.5)*D.layout.lineHeight,D.layout.scale*(entry.scale??1),false,entry.flash?flashColor(entry.flash,entry.flashProgress??1,skin):null);
+   });
+   if(countdown){c.globalAlpha=countdown.opacity??1;paint.drawText(countdown.text,D.layout.width/2,D.layout.height*D.layout.stateAnchorY,D.layout.stateScale,true);}
+   if(!sink)projection.end(paint.bounds.every(Number.isFinite)?paint.bounds:undefined);host.dataset.font=D.font;host.dataset.missingGlyphs=String(paint.missing);host.dataset.anchor=JSON.stringify({x:L.screenX,y:top+L.screenY,projection:"native-chud"});
+  }
+  // A multi-view tile's feed (app.js updateTileHuds, native tiles): that player's notices as a page HUD layer of the player
+  // (native-page-hud.js layer groups), drawn by the host in the player's cell; nothing on the page. Redrawn on change, as update().
+  const tileKeys=new Map();
+  function updateTile(playerId,entries,countdown=null,skin='default'){
+   const pageHud=root.HaloNativePageHud,sink=pageHud?.active()?pageHud:null;if(!sink)return;
+   const name='kill-feed:'+playerId,layer={...sinkLayer,player:String(playerId)};
+   if(!entries.length&&!countdown){if(tileKeys.delete(playerId))sink.begin(name,layer);return;}
+   const key=JSON.stringify([entries,countdown,ready,skin]);if(key===tileKeys.get(playerId))return;tileKeys.set(playerId,key);
+   const c=sink.begin(name,layer);if(!ready)return;
+   const L=layout(1280,720),paint=painter(c,sink);
+   entries.forEach((entry,index)=>{c.globalAlpha=entry.opacity;paint.drawText(entry.text,L.x,L.y+((entry.row??index)+.5)*D.layout.lineHeight,D.layout.scale*(entry.scale??1),false,entry.flash?flashColor(entry.flash,entry.flashProgress??1,skin):null);});
+   if(countdown){c.globalAlpha=countdown.opacity??1;paint.drawText(countdown.text,D.layout.width/2,D.layout.height*D.layout.stateAnchorY,D.layout.stateScale,true);}
+  }
+  return {update,updateTile,get ready(){return ready;}};
  }
  function equipmentPickups(replay,selected,clock,order,rate=60){
   const strings=root.HaloEquipmentPickupMessages?.maps?.[replay.map.sha256];if(!strings)return [];
@@ -203,5 +249,41 @@
   return (replay.equipment?.events||[]).filter(e=>e.kind==='pickup'&&e.owner?.playerId===selected&&root.HaloPlayback.beforeOrAt(e.key,clock,order)&&clock-e.key[0]<8*rate&&strings[e.tagIndex])
    .map(e=>({key:e.key,text:strings[e.tagIndex].text,opacity:1,source:'recorded-pickup/authored-message',stringId:strings[e.tagIndex].stringId}));
  }
- root.HaloNativeKillFeed={attach,layout,textGeometry,message,deathNotice,pinDeath,respawn,respawnTimerZero,equipmentPickups,slots,flashColor,maxVisible:VISIBLE_ROWS};
+ // Weapon pickups. The film records a unit_pickup simulation event (type 9) for the watched
+  // unit with the item definition and a pickup type. Checked against native frames of film
+  // bffc84a3 (Standoff): type 0 (a new weapon; Needler at tick 1140) prints the item's authored
+  // PickedUpMessage and flashes green on entry; type 1 (ammunition from a weapon already held;
+  // Battle Rifle at tick 245) prints nothing. Type 3 (equipment, powerups) is equipmentPickups
+  // above; type 2 (grenades) and objective weapons have no PickedUpMessage in the table.
+  // The two green skin colours (self, friend) cannot be told apart in a frame; "self" is used
+  // because the message is about the watched player's own action.
+  // The page's render loop asks for the watched player's pickups every page frame; filtering every film event
+  // each time (tens of thousands, megamorphic payload shapes) deoptimized 41 times a second and held the page's
+  // thread (2026-11-19 trace). The candidate events (type-0 unit_pickup with an authored message) are listed once
+  // per film and message table, in film order, which the decoder emits by (clock, order); a frame then scans the
+  // eight-second window only. An event list that is not in clock order is scanned whole, as before.
+  const pickupIndex=new WeakMap();
+  function pickupCandidates(events,strings){
+   let entry=pickupIndex.get(events);
+   if(entry&&entry.strings===strings)return entry;
+   const list=[];let sorted=true,last=-Infinity;
+   for(let i=0;i<events.length;i++){const e=events[i];if(e.name!=='unit_pickup'||e.payload?.pickupType!==0||!strings[e.payload.itemDefinition?.tagIndex])continue;if(e.clock<last)sorted=false;last=e.clock;list.push(e);}
+   entry={strings,list,sorted};pickupIndex.set(events,entry);return entry;
+  }
+  function weaponPickups(replay,selected,clock,order,rate=60){
+   const strings=root.HaloEquipmentPickupMessages?.maps?.[replay.map.sha256];if(!strings)return [];
+   const atOrBefore=(a,b)=>a[0]<b[0]||a[0]===b[0]&&a[1]<=b[1];
+   const {list,sorted}=pickupCandidates(replay.events||[],strings),span=8*rate,tracks=replay.tracks||[],out=[];
+   // First candidate inside the window (clock-e.clock<span); the scan stops past the clock.
+   let i=0;if(sorted){let lo=0,hi=list.length;const floor=clock-span;while(lo<hi){const mid=(lo+hi)>>1;if(list[mid].clock<=floor)lo=mid+1;else hi=mid;}i=lo;}
+   for(;i<list.length;i++){
+    const e=list[i];if(sorted&&e.clock>clock)break;
+    const key=[e.clock,e.order];if(!root.HaloPlayback.beforeOrAt(key,clock,order)||!(clock-e.clock<span))continue;
+    const datum=e.participants?.[0]?.datum;
+    if(!tracks.some(t=>t.playerId===selected&&t.datum===datum&&atOrBefore(t.start,key)&&(!t.end||!atOrBefore(t.end,key))))continue;
+    const s=strings[e.payload.itemDefinition.tagIndex];out.push({key,text:s.text,opacity:1,flash:'self',source:'recorded-unit-pickup/authored-message',stringId:s.stringId});
+   }
+   return out;
+  }
+ root.HaloNativeKillFeed={attach,layout,textGeometry,message,deathNotice,pinDeath,respawn,respawnTimerZero,recentlyStarted,equipmentPickups,weaponPickups,slots,flashColor,maxVisible:VISIBLE_ROWS};
 })(window);

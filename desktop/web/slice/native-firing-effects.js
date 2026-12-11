@@ -26,7 +26,7 @@ function weaponIndex(source){
   firingRoutes:b.firingEffects.map(f=>({shotCount:{Lower:f.shotCount[0],Upper:f.shotCount[1]},primary:f.firing,misfire:f.misfire,empty:f.empty,secondary:f.secondary}))}))});return m;}
  for(const [path,w]of Object.entries(source?.weapons||{}))m.set(w.weaponTagIndex,{path,...w});return m;
 }
-export function firingEffectCreations(event,weapons){
+function firingEffectCreations(event,weapons){
  const p=event?.payload;if(event?.type!==14||!p)return {status:'ignored',records:[],unresolved:[]};
  const weapon=weapons.get(p.weaponDefinition?.tagIndex),barrel=weapon?.barrels?.[p.barrel];
  if(!barrel)return {status:'rejected',reason:'barrel-not-in-shot-assets',records:[],unresolved:[]};
@@ -65,6 +65,8 @@ export function firingEffectTimeline(events,shotAssets,recorderShots=null){
   if(e.recorderShot)for(const record of r.records){
    const shot=e.recorderShot,id='recorder-fire:'+JSON.stringify([shot.lifetime,shot.clock,shot.order,shot.weaponSlot,shot.weaponTagIndex,shot.barrel??0]);
    Object.assign(record,{id,rngKey:id,source:'recorder-fire-simulation',recorderFire:true,approximate:true});
+   // Staggered markers: the simulated barrel state +0x1DE after this fire (recorder-fire-simulation.js newBarrel).
+   if(record.attach.markerIndex!==null&&Number.isInteger(shot.markerCounter))record.markerCounter=shot.markerCounter;
   }
   for(const u of r.unresolved)unresolved.set(u,(unresolved.get(u)||0)+1);records.push(...r.records);}
  records.sort((a,b)=>a.key[0]-b.key[0]||a.key[1]-b.key[1]);

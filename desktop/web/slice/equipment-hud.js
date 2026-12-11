@@ -4,7 +4,7 @@ import {equipmentInventoryAt} from './equipment-state.js';
 // widget placement and bitmap sequence, and the bitmap's sprites. Only the equipment
 // anchor offsets come from the packaged profile (assets/equipment-hud.json).
 const xy=v=>({X:v[0],Y:v[1]});
-export function equipmentProfileFromChud(chud,mapHash){
+function equipmentProfileFromChud(chud,mapHash){
  if(chud?.schema!=='halo3-chud-equipment/v1'||chud.sourceMapHash!==mapHash)return null;
  const equipment={},widgets={},bitmaps={};
  for(const [tagIndex,e]of Object.entries(chud.equipment||{})){

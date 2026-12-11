@@ -13,12 +13,16 @@ function slerp(a,b,t){
  const theta=Math.acos(Math.max(-1,Math.min(1,dot))),sin=Math.sin(theta);
  return normalized(a.map((v,i)=>v*Math.sin((1-t)*theta)/sin+b[i]*Math.sin(t*theta)/sin));
 }
+// A node's row among the static / animated channels = the set flags before it. Counted once per flags array (11-28: per
+// node per sample this was O(nodes) each, the bulk of seatClip's cost); the decoded clip arrays are not modified.
+const flagRows=new WeakMap();
+function flagRow(flags,node){let rows=flagRows.get(flags);if(!rows){rows=new Int32Array(flags.length);let n=0;for(let i=0;i<flags.length;i++){rows[i]=n;if(flags[i])n++;}flagRows.set(flags,rows);}return rows[node];}
 function sourceComponents(data,kind,node){
  const [field,keyField]=components[kind],staticFlags=data.staticFlags?.[kind],animatedFlags=data.animatedFlags?.[kind];
  if(!Array.isArray(staticFlags)||!Array.isArray(animatedFlags)||staticFlags.length!==data.nodes||animatedFlags.length!==data.nodes)throw Error('Invalid vehicle clip flags');
  if(staticFlags[node]&&animatedFlags[node])throw Error('Conflicting vehicle clip flags');
- if(staticFlags[node]){const index=staticFlags.slice(0,node).filter(Boolean).length;return {keys:[0],values:data.staticData?.[field]?.[index]};}
- if(animatedFlags[node]){const index=animatedFlags.slice(0,node).filter(Boolean).length;return {keys:data.animationData?.[keyField]?.[index],values:data.animationData?.[field]?.[index]};}
+ if(staticFlags[node]){const index=flagRow(staticFlags,node);return {keys:[0],values:data.staticData?.[field]?.[index]};}
+ if(animatedFlags[node]){const index=flagRow(animatedFlags,node);return {keys:data.animationData?.[keyField]?.[index],values:data.animationData?.[field]?.[index]};}
  return null;
 }
 function sampleComponent(data,kind,node,frame){
@@ -33,7 +37,14 @@ function sampleComponent(data,kind,node,frame){
  return first+(second-first)*t;
 }
 function modelNodes(model){return model?.render?.nodes??model?.nodes??null;}
+// The bind check per (model nodes, default nodes) pair: both are loaded data that nothing modifies.
+const bindChecks=new WeakMap();
 function exactModelBind(nodes,defaults){
+ if(!Array.isArray(nodes)||!Array.isArray(defaults))return exactModelBindCheck(nodes,defaults);
+ let byDefaults=bindChecks.get(nodes);if(!byDefaults){byDefaults=new WeakMap();bindChecks.set(nodes,byDefaults);}
+ let ok=byDefaults.get(defaults);if(ok===undefined){ok=exactModelBindCheck(nodes,defaults);byDefaults.set(defaults,ok);}return ok;
+}
+function exactModelBindCheck(nodes,defaults){
  return Array.isArray(nodes)&&nodes.length===defaults.length&&nodes.every((node,i)=>{
   const base=defaults[i],rawName=node.Name??node.name,name=typeof rawName==='string'?rawName:rawName?.key,parent=node.ParentNode??node.parent;
   const p=node.DefaultTranslation??node.defaultTranslation??node.translation;
@@ -70,7 +81,18 @@ function create(catalog){
   return {schema:'halo3-visible-vehicle-clip-pose/v1',mapSha256:catalog.mapSha256,definitionId,renderModelTagId,graphId:route.entry.graphId,clip:clip.name,frame,frameCount:clip.frames,nodes,
    provenance:{source:'extracted-decoded-jmad',graphFile:route.entry.graphFile,graphSha256:route.entry.graphSha256,resourceFile:clip.sourceFile,resourceSha256:clip.resourceSha256,bind:'exact-map-render-model-default-nodes',timing:'caller-supplied-reconstruction',nativeVerified:false}};
  }
- return {mapSha256:catalog.mapSha256,sample,entryFor:definitionId=>bindings.get(definitionId)?.entry??null,bindings:[...bindings.keys()]};
+ // The clip's frame count where sample(..., frame 0) gives a pose, else null (seat clips need only the lengths of both clips).
+ function frameCount({definitionId,renderModelTagId,model,action}){
+  const route=bindings.get(definitionId);if(!route||route.binding.renderModelTagId!==renderModelTagId)return null;
+  if(!exactModelBind(modelNodes(model),route.entry.defaultNodes))return null;
+  if(action!=='opening'&&action!=='closing')return null;
+  const clip=route.entry.clips.find(c=>c.name.endsWith(':'+action));if(!clip)return null;
+  if(!finite(0)||0>clip.frames-1)return null;
+  const data=clip.data,defaults=route.entry.defaultNodes;
+  if(data?.schema!=='installed-animation-decoded/v1'||data.animationType!=='Base'||data.nodes!==defaults.length||data.frames!==clip.frames||data.index!==clip.index||data.name!==clip.name)throw Error('Vehicle decoded clip does not match source record');
+  return clip.frames;
+ }
+ return {mapSha256:catalog.mapSha256,sample,frameCount,entryFor:definitionId=>bindings.get(definitionId)?.entry??null,bindings:[...bindings.keys()]};
 }
 const api={create,exactModelBind};if(typeof module!=='undefined'&&module.exports)module.exports=api;root.HaloVehicleAnimations=api;
 })(globalThis);

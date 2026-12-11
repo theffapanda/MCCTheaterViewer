@@ -4,7 +4,7 @@ const f=Math.fround,valid=c=>!!c.initialized&&c.graphHandle!==-1&&c.graphHandle!
 const pair=c=>({graphIndex:c.animationGraphId,animationId:c.animationId});
 const equal=(a,b)=>a.graphIndex===b.graphIndex&&a.animationId===b.animationId;
 const count=a=>{if(!Number.isInteger(a.frameCount)||a.frameCount<1)throw Error('Native channel frame count required');return a.frameCount;};
-export function nativeDominantChannelPair(c){
+function nativeDominantChannelPair(c){
  let selected=pair(c),best=0,remaining=8192;
  if(!Array.isArray(c.additionalIds)||!Array.isArray(c.additionalGraphIds)||!Array.isArray(c.additionalWeights))throw Error('Native additional channel components required');
  for(let i=0;i<2;i++){
