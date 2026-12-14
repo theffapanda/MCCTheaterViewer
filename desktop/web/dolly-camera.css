@@ -41,7 +41,5 @@
 #dollyTimeline>div{position:relative;height:24px;margin:0 7px}
 #dollyTimeline button{position:absolute;transform:translateX(-50%);padding:2px;border:0;background:transparent;color:var(--accent);font-size:13px}
 #dollyTimeline button.disabled{color:var(--muted);opacity:.6}
-.theater-mode.dolly-open .inspector.dolly-editing{display:block!important;position:fixed;top:56px;right:12px;bottom:180px;width:280px;z-index:40;border:1px solid var(--line);border-radius:10px;overflow:auto}
-.theater-mode.dolly-open #dollyOverview{right:306px}
 @media(max-width:1150px){.dolly-open .inspector.dolly-editing{display:block!important;position:fixed;right:12px;top:110px;width:274px;max-height:calc(100vh - 270px);overflow:auto;z-index:40;border:1px solid var(--line);border-radius:10px}.dolly-open #dollyOverview{right:300px;width:180px}.dolly-open #dollyOverview canvas{height:115px}}
 @media(max-width:650px){.dolly-open .inspector.dolly-editing{width:240px;top:150px;max-height:calc(100vh - 310px)}.dolly-open #dollyOverview{right:auto;left:8px;bottom:38px;width:125px}.dolly-open #dollyOverview canvas{height:90px}#dollyPanel{padding:10px}#dollyOverview{width:160px}#dollyOverview canvas{height:110px}}

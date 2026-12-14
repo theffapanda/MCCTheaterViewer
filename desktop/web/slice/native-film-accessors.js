@@ -62,7 +62,7 @@ export function createNativeFilmAccessors(replay,{checkpointInterval=600,deviceA
  }
  for(const v of replay.vehicles?.vehicles??[])lifetimes.push({objectId:v.datum,lifetimeId:v.id,kind:'vehicle',tagIndex:v.tagIndex,start:v.creation?.key??v.start,end:v.end,source:'film-replicated'});
  for(const d of devicesData?.devices??[])lifetimes.push({objectId:d.datum,lifetimeId:d.id,kind:'device',tagIndex:d.tagIndex,start:d.start,end:d.end,source:'film-replicated'});
- for(const o of replay.environment?.objects??[])lifetimes.push({objectId:o.datum,lifetimeId:o.id,kind:'environment-'+o.entityType,tagIndex:o.tagIndex,start:o.start,end:o.end,source:'film-replicated'});
+ for(const o of [...replay.environment?.objects??[],...replay.environment?.wreckage??[]])lifetimes.push({objectId:o.datum,lifetimeId:o.id,kind:'environment-'+o.entityType,tagIndex:o.tagIndex,start:o.start,end:o.end,source:'film-replicated'});
  lifetimes.sort((a,b)=>a.start[0]-b.start[0]||a.start[1]-b.start[1]);
  const live=(l,key)=>before(l.start,key)&&!(l.end&&before(l.end,key));
  function liveObjects(tick,order=Infinity){const key=[tick,order];return lifetimes.filter(l=>live(l,key)).map(l=>({...l}));}

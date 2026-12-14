@@ -36,6 +36,14 @@ export function particleLightingDc(position){
 // GrenadeEffects initial-colour provider: only bit-3 layers are tinted; other layers keep (1,1,1,0).
 // One record per particle location (the effect's), so the event position keys it, not each particle's birth point.
 const eventTint=new WeakMap();
+// The same rule for the numeric layers of the shared evaluator (equipment-particles.js; appearance flags bit 3): the factor of every
+// particle colour of one effect, or null for a layer without it. `owner` is the effect's creation record: one location, one record.
+export function layerLightmapTint(owner,layer,position){
+ if(!(layer.appearanceFlags&8))return null;
+ const hit=eventTint.get(owner);let tint=hit&&hit.source===source?hit.tint:null;
+ if(!tint){tint=nativeLightmapTint(particleLightingDc(position));if(!tint)return null;eventTint.set(owner,{source,tint});}
+ const gain=2**tint[3];return [tint[0]*gain,tint[1]*gain,tint[2]*gain];
+}
 export function particleInitialColor({layer,event,position}){
  if(!layer?.appearanceFlags?.includes('TintFromLightmap'))return [1,1,1,0];
  const at=Array.isArray(event?.position)?event.position:position;

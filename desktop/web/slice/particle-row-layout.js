@@ -17,10 +17,19 @@ export function writeSpriteRow(out,base,object,material,mv){
 // layer, without a Sprite or a material: the values the sprite path would have written into them.
 // The view position (fields 0..2) is filled per camera by particle-rows.js; the world point goes
 // to `world` (doubles, as a sprite's matrixWorld translation is a double).
+// Billboard types (H3EK particle_render_hlsl billboard_basis) whose plane the host builds per view from an axis (NativeRenderer
+// ParticleSource spritePlane): 2 along the velocity, 3 across it, 4 world vertical. Every other sprite type is drawn facing the screen.
+// 6 (local vertical) is type 2's plane about the emitter's up axis (equipment-particles.js supplies it as the row's axis).
+export const billboardStyle=e=>e.model?0:e.style===6?2:e.style===2||e.style===3||e.style===4?e.style:0;
+// The world axis of such a row, scaled to the column's length (the browser's shader reads only that length), else screen x.
+const VERTICAL=[0,0,1];
+function billboardAxis(p,e){const style=billboardStyle(e),a=style===4?VERTICAL:style?p.axis:null;if(!a)return null;const l=Math.hypot(a[0],a[1],a[2]);return l>0&&Number.isFinite(l)?[a[0]/l,a[1]/l,a[2]/l]:null;}
 export function writeSampleRow(out,base,world,at,p,e,clock){
  const bounds=e.spriteBounds?.[0]||[-1,-1,2,2],frame=e.frames[p.frameIndex]||[0,0,1,1],next=e.frames[(p.frameIndex+1)%e.frames.length]||frame;
  world[at]=p.position[0];world[at+1]=p.position[1];world[at+2]=p.position[2];
- out[base+3]=p.size*bounds[2]*p.aspect;out[base+4]=0;out[base+5]=0;out[base+6]=p.rotation;out[base+7]=0;out[base+8]=p.size*bounds[3];out[base+9]=0;
+ const wide=p.size*bounds[2]*p.aspect,axis=billboardAxis(p,e);if(axis){out[base+3]=axis[0]*wide;out[base+4]=axis[1]*wide;out[base+5]=axis[2]*wide;}else{out[base+3]=wide;out[base+4]=0;out[base+5]=0;}
+ // Appearance bit 5 (source bitmap vertical): a quarter turn more.
+ out[base+6]=p.rotation+(e.appearanceFlags&32?Math.PI/2:0);out[base+7]=0;out[base+8]=p.size*bounds[3];out[base+9]=0;
  out[base+10]=-bounds[0]/bounds[2];out[base+11]=-bounds[1]/bounds[3];
  out[base+12]=p.color[0];out[base+13]=p.color[1];out[base+14]=p.color[2];out[base+15]=Math.max(0,p.alpha); // particle_render_hlsl: OUT.m_color.w is not clamped; blended *= IN.m_color, the blend clamps the product
  out[base+16]=frame[0];out[base+17]=frame[1];out[base+18]=frame[2];out[base+19]=frame[3];out[base+20]=next[0];out[base+21]=next[1];out[base+22]=next[2];out[base+23]=next[3];

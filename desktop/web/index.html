@@ -6,7 +6,8 @@
   <title>MCCTheaterViewer</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="toolbar-option-one.css">
-  <script src="ui-look.js"></script>
+  <script src="slice/direct-files.js"></script>
+<script src="ui-look.js"></script>
   <script defer src="toolbar-option-one.js"></script>
   <script defer src="presentation.js"></script>
   <script defer src="map-names.js"></script>
@@ -34,13 +35,7 @@
   <script defer src="halo3-caster-vertices.js"></script>
   <script defer src="halo3-shadow-caster-pass.js"></script>
     <script defer src="halo3-shadow-casters.js"></script>
-    <script defer src="halo3-actor-geometry.js"></script>
-    <script defer src="halo3-actor-palette.js"></script>
     <script defer src="halo3-actor-lighting.js"></script>
-    <script defer src="halo3-native-actor-inputs.js"></script>
-    <script defer src="halo3-actor-programs.js"></script>
-    <script defer src="vehicle-shader-source.js"></script>
-    <script defer src="vehicle-submission.js"></script>
     <script defer src="vehicle-camera.js"></script>
 <script defer src="vehicle-motion.js"></script>
 <script defer src="vehicle-playback.js"></script>
@@ -52,7 +47,7 @@
   <script defer src="halo3-shadow-receiver-pass.js"></script>
   <script defer src="halo3-projected-shadows.js"></script>
   <script defer src="halo3-shadow-jobs.js"></script>
-  <script defer src="roster.js"></script><script defer src="sentinel-input-state.js"></script>
+  <script defer src="roster.js"></script><script defer src="sentinel-input-state.js"></script><script defer src="frame-services.js"></script>
   <script defer src="halo3-player-navpoints.js"></script>
   <script defer src="player-navpoint-font.js"></script>
   <script defer src="player-navpoint-icon-data.js"></script>
@@ -71,9 +66,7 @@
   <script defer src="medal-timeline.js"></script>
   <script defer src="notification-data.js"></script>
   <script defer src="notifications.js"></script>
-  <script defer src="match-ui-data.js"></script>
   <script defer src="match-ui.js"></script>
-  <script defer src="mcc-results-geometry.js"></script>
   <script defer src="event-timeline.js"></script>
   <script defer src="analysis-overlays.js"></script>
   <script defer src="medal-hud.js"></script>
@@ -99,12 +92,18 @@
   <script defer src="scoreboard.js"></script>
 <script defer src="native-scoreboard.js"></script>
 <script defer src="native-scoreboard-font.js"></script>
-  <script defer src="weapon-actions.js"></script><script defer src="weapon-audio.js"></script><script defer src="vehicle-weapon-audio.js"></script><script defer src="replay-audio.js"></script><script defer src="frame-windows.js"></script><script defer src="spartan-laser-state.js"></script><script defer src="plasma-pistol-state.js"></script><script defer src="animated-beta.js"></script><script defer src="vehicles.js"></script><script defer src="vehicle-animations.js"></script><script defer src="vehicle-render-inputs.js"></script><script defer src="vehicle-instances.js"></script><script defer src="halo3-decorators.js"></script><script defer src="halo3-patchy-fog.js"></script><script defer src="local-scene.js"></script><script defer src="local-visuals.js"></script><script defer src="replay-overlay-sampling.js"></script><script defer src="animated-beta-client.js"></script><script defer src="auto-director.js"></script><script defer src="multi-view.js"></script><script defer src="app.js"></script>
+  <script defer src="weapon-actions.js"></script><script defer src="vehicle-weapon-audio.js"></script><script defer src="replay-audio.js"></script><script defer src="frame-windows.js"></script><script defer src="spartan-laser-state.js"></script><script defer src="plasma-pistol-state.js"></script><script defer src="animated-beta.js"></script><script defer src="vehicles.js"></script><script defer src="vehicle-animations.js"></script><script defer src="halo3-decorators.js"></script><script defer src="halo3-patchy-fog.js"></script><script defer src="local-scene.js"></script><script defer src="local-visuals.js"></script><script defer src="replay-overlay-sampling.js"></script><script defer src="animated-beta-client.js"></script><script defer src="auto-director.js"></script><script defer src="multi-view.js"></script><script defer src="app.js"></script>
 <style>.stage.animated-mode{background:#101b29}.stage.animated-mode>#geometry,.stage.animated-mode>#overlay,.stage.animated-mode>.stage-caption,.stage.animated-mode>.map-help,.stage.animated-mode>.legend,.stage.animated-mode>#heatLegend{visibility:hidden}.stage.animated-mode.animated-fallback>#geometry,.stage.animated-mode.animated-fallback>#overlay{visibility:visible}.stage.animated-mode.detailed-orbit>#overlay,.stage.animated-mode.free-camera>#overlay{visibility:visible;z-index:4}.stage.animated-mode.detailed-orbit>.map-help,.stage.animated-mode.free-camera>.map-help{visibility:visible;z-index:4}.animated-beta-frame{position:absolute;inset:0;width:100%;height:100%;border:0;z-index:3;pointer-events:auto}.animated-beta-frame[hidden]{display:none}.animated-beta-note{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);background:#102030dc;color:#a4e2d4;padding:8px 12px;z-index:5;max-width:70%;font-size:11px}#animatedBeta.active{background:#badd82;color:#172317}</style>
 <link rel="stylesheet" href="ui-modern.css"><link rel="stylesheet" href="multi-view.css"></head>
 <body class="option-one-ui">
   <header class="option-one-header">
-    <div class="brand"><h1 id="mapName">Opening replay <span>Multiplayer film</span></h1></div>
+    <div class="brand"><details class="option-one-menu film-switcher" id="filmSwitcher">
+      <summary title="Switch film"><h1 id="mapName">Opening replay <span id="filmSubtitle">Multiplayer film</span></h1><span class="option-one-caret">&#9662;</span></summary>
+      <div class="option-one-panel film-switcher-panel" role="group" aria-label="Switch film">
+        <div id="filmSwitcherList"><p class="film-switcher-empty">Loading films&hellip;</p></div>
+        <a class="film-switcher-back" href="home.html">&#8592; Back to library</a>
+      </div>
+    </details></div>
     <nav class="view-ribbon option-one-toolbar" aria-label="View options">
       <span class="option-one-group-label">View</span>
       <div class="option-one-modes" role="group" aria-label="View mode">
@@ -117,7 +116,6 @@
       <span class="option-one-spacer"></span>
       <button id="dollyCamera" type="button" aria-pressed="false" aria-expanded="false" aria-controls="dollyPanel" title="Build and play a camera path in Freecam">Dolly cam</button>
       <button id="multiView" type="button" aria-pressed="false" aria-controls="stage" title="Show every player's first-person view at once">Multi-view</button>
-      <button id="theaterModeToggle" type="button" aria-pressed="false" aria-controls="stage" title="Expand the replay into a clean Theater view">Theater view</button>
       <button id="cleanFeed" type="button" aria-pressed="false" aria-controls="stage">Clean feed</button>
       <button id="playerInfo" type="button" aria-pressed="true">Player info</button>
       <details class="option-one-menu" id="optionOneHotkeys">
@@ -191,13 +189,6 @@
           </div>
         </div>
       </details>
-      <details class="option-one-menu" id="optionOneRecording">
-        <summary aria-label="Recording">Recording <span class="option-one-caret">&#9662;</span></summary>
-        <div class="option-one-panel option-one-recording-panel">
-          <a href="home.html">&#8592; Back to library</a>
-          <div class="library-bar"><label for="filmSelect">Theater film</label><select id="filmSelect" aria-label="Theater film"><option>Loading folder&hellip;</option></select><button id="openFilm">Open film</button><button id="refreshFilms">Refresh folder</button><span id="libraryStatus"></span><details><summary>Folder</summary><span id="movieFolder"></span></details></div>
-        </div>
-      </details>
     </nav>
   </header>
   <div class="notice" id="replayNotice">Decoded multiplayer state &middot; Timing and map alignment await comparison with this film in MCC.</div>
@@ -233,13 +224,11 @@
     </aside>
     <section class="stage" id="stage" tabindex="-1" aria-label="Interactive match map">
       <canvas id="geometry" aria-hidden="true"></canvas><canvas id="overlay" aria-label="Player positions, facing and trails"></canvas><canvas id="markupCanvas" aria-label="Timed screen annotations"></canvas>
-      <button id="theaterModeExit" type="button" aria-label="Exit Theater view" title="Return to Replay Lab (Escape)">Back to Lab</button>
       <div id="cleanFeedHint" role="status" hidden></div>
-      <div id="markupTools" class="markup-tools" hidden><label>Color <input id="markupColor" type="color" value="#ffdc67" aria-label="Marker color"></label><label>Size <select id="markupSize" aria-label="Marker size"><option value="3">Fine</option><option value="6" selected>Medium</option><option value="10">Bold</option></select></label><label>Show for <select id="markupDuration" aria-label="Marker duration"><option value="3">3 sec</option><option value="8" selected>8 sec</option><option value="15">15 sec</option><option value="30">30 sec</option></select></label><label><input id="showAnnotations" type="checkbox" checked> Timeline markers</label><button id="markupUndo" type="button">Undo</button><button id="markupClear" type="button">Clear film</button><button id="markupExport" type="button">Export</button><button id="markupImport" type="button">Import</button><input id="markupImportFile" type="file" accept="application/json,.json" hidden><span id="markupStatus" role="status"></span></div>
+      <div id="markupTools" class="markup-tools" hidden><button id="markupMeasure" type="button" aria-pressed="false" title="Drag a straight line on the 2D or 3D map to measure its length in world units">Measure</button><label>Color <input id="markupColor" type="color" value="#ffdc67" aria-label="Marker color"></label><label>Size <select id="markupSize" aria-label="Marker size"><option value="3">Fine</option><option value="6" selected>Medium</option><option value="10">Bold</option></select></label><label>Show for <select id="markupDuration" aria-label="Marker duration"><option value="3">3 sec</option><option value="8" selected>8 sec</option><option value="15">15 sec</option><option value="30">30 sec</option></select></label><label><input id="showAnnotations" type="checkbox" checked> Timeline markers</label><button id="markupUndo" type="button">Undo</button><button id="markupClear" type="button">Clear film</button><button id="markupExport" type="button">Export</button><button id="markupImport" type="button">Import</button><input id="markupImportFile" type="file" accept="application/json,.json" hidden><span id="markupStatus" role="status"></span></div>
 
       <div class="stage-caption"><span id="viewCaption">ORBIT / Z UP</span><span id="mapStats"></span></div>
       <div id="killFeed" class="kill-feed" role="log" aria-label="Kill feed" aria-live="off" hidden></div>
-      <div id="matchIntro" class="kill-feed" role="status" aria-label="Match introduction" aria-live="off" hidden></div>
       <section id="objectiveHud" class="objective-hud" aria-label="Active scoreboard" hidden>
         <button id="scoreboardExpand" class="m-only" type="button" aria-expanded="false" aria-label="Show full scoreboard" title="Show full scoreboard"></button>
         <div class="objective-heading"><strong id="scoreboardTitle">ACTIVE SCOREBOARD</strong><label id="hillToggle"><input id="showHill" type="checkbox" checked> Objectives</label></div>

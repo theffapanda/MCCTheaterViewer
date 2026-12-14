@@ -39,14 +39,23 @@ function texture(a,file,color,tiling){
  const promise=a.textures.get(file);if(!promise)return null;
  const t=promise.value.clone();t.flipY=false;t.colorSpace=color?T.SRGBColorSpace:T.NoColorSpace;t.wrapS=t.wrapT=T.RepeatWrapping;if(tiling)t.repeat.fromArray(tiling);t.needsUpdate=true;return t;
 }
+// Parts whose material has no base map (constant-colour glows and holograms: the fusion coil's plasma core, the Forge light
+// spheres, Sandbox's hologram plates). The stand-in material has nothing to draw for them, so they stay hidden until the map's
+// authored shader binds (GroundWeapons.showBound). They are drawn only: never ray hits, and marked like the editor markers,
+// which every collision reader (environment-collision.js, actor-pose-host.js, preview.js) leaves out.
+class DisplayMesh extends T.Mesh{get isDisplayOnly(){return true;}raycast(){}}
 export function worldModel(a,d){
  const root=new T.Group(),materials=d.materials.map(m=>new T.MeshStandardMaterial({map:texture(a,m.baseMap?.file||m.texture,true,m.baseMap?.tiling),normalMap:texture(a,m.normalMap?.file,false,m.normalMap?.tiling),side:T.DoubleSide,roughness:.65,metalness:.35,visible:!d.worldBindBaked||!!(m.baseMap?.file||m.texture)}));
  // H3 spawn discs bind their authored bitmap to self illumination, not albedo.
  for(const [i,m]of d.materials.entries())if(m.spawnMaterial){const s=m.spawnMaterial;materials[i].color.setRGB(0,0,0);materials[i].emissive.setRGB(...s.color);materials[i].emissiveMap=texture(a,s.file,true,s.tiling);materials[i].emissiveIntensity=s.intensity;materials[i].visible=true;}
  else if(m.name.startsWith('spawn_point_'))materials[i].visible=false; // Procedural plasma shader remains unsupported.
+ for(const [i,m]of d.materials.entries())if(!materials[i].visible&&!m.name.startsWith('spawn_point_'))materials[i].userData.nativeOnly=true;
  for(const [index,m]of materials.entries())m.userData.nativeMaterial={model:d.tag,index,name:d.materials[index].name};
  // Exporter stores model bind-space positions; rest skinning leaves them unchanged.
- for(const m of d.meshes){const g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(unpack(m.positions,Float32Array),3));g.setAttribute('uv',new T.BufferAttribute(unpack(m.uvs,Float32Array),2));g.setIndex(new T.BufferAttribute(unpack(m.indices,Uint32Array),1));if(m.normals)g.setAttribute('normal',new T.BufferAttribute(unpack(m.normals,Float32Array),3));else g.computeVertexNormals();g.userData.nativeSourceMeshes=[{tag:d.tag,region:m.region,permutation:m.permutation,offset:0,count:g.getAttribute('position').count}];for(const s of m.groups){if(d.worldBindBaked&&(s.material<0||s.material>=materials.length||!materials[s.material].visible))continue;g.addGroup(s.start,s.count,Math.max(0,s.material));}if(g.groups.length)root.add(new T.Mesh(g,materials));}return root;
+ for(const m of d.meshes){const g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(unpack(m.positions,Float32Array),3));g.setAttribute('uv',new T.BufferAttribute(unpack(m.uvs,Float32Array),2));g.setIndex(new T.BufferAttribute(unpack(m.indices,Uint32Array),1));if(m.normals)g.setAttribute('normal',new T.BufferAttribute(unpack(m.normals,Float32Array),3));else g.computeVertexNormals();g.userData.nativeSourceMeshes=[{tag:d.tag,region:m.region,permutation:m.permutation,offset:0,count:g.getAttribute('position').count}];const display=[];for(const s of m.groups){if(d.worldBindBaked&&(s.material<0||s.material>=materials.length||!materials[s.material].visible)){if(materials[s.material]?.userData.nativeOnly)display.push(s);continue;}g.addGroup(s.start,s.count,Math.max(0,s.material));}if(g.groups.length)root.add(new T.Mesh(g,materials));
+  if(display.length){let shown=g;if(g.groups.length){shown=new T.BufferGeometry();for(const [name,attribute]of Object.entries(g.attributes))shown.setAttribute(name,attribute);shown.setIndex(g.index);shown.userData.nativeSourceMeshes=g.userData.nativeSourceMeshes;}
+   for(const s of display)shown.addGroup(s.start,s.count,s.material);const mesh=new DisplayMesh(shown,materials);mesh.userData.editorMarker=true;root.add(mesh);}
+ }return root;
 }
 function cloneWorldInstance(template){
  const instance=template.clone(true),clones=new Map();
@@ -56,7 +65,7 @@ function cloneWorldInstance(template){
 export class GroundWeapons {
  constructor(scene,refresh=()=>{},assetPromise=catalog()){
   this.group=new T.Group();scene.add(this.group);this.instances=new Map();this.templates=new Map();this.ready=false;this.stats={visible:0,unsupported:0};
-  this.active=new Set();this.instanceInputs=new WeakMap();this.order=new Map();this.unsupportedLayers=new WeakMap();this.inactiveInstances=[];this.reservedCounts=new Map();this.collisionRevision=0;
+  this.active=new Set();this.instanceInputs=new WeakMap();this.unboundMaterials=new WeakMap();this.order=new Map();this.inactiveInstances=[];this.reservedCounts=new Map();this.collisionRevision=0;
   // Film spawn placements are static editor markers with the same extracted
   // render model. Draw each source mesh once per tag instead of once per point.
   this.markerBatches=new Map();
@@ -128,6 +137,16 @@ export class GroundWeapons {
    for(const mesh of batch.meshes){mesh.count=0;mesh.visible=false;}
   }
  }
+ // Shows an instance's nativeOnly materials once the map's authored shader is bound to them; one the map has no supported
+ // shader for stays hidden. Returns how many are still hidden.
+ showBound(instance){
+  let waiting=this.unboundMaterials.get(instance);
+  if(!waiting){const found=new Set();instance.traverse(o=>{if(o.isDisplayOnly)for(const g of o.geometry.groups){const m=o.material[g.materialIndex];if(m.userData.nativeOnly)found.add(m);}});waiting=[...found];this.unboundMaterials.set(instance,waiting);}
+  if(!waiting.length)return 0;
+  const bind=globalThis.HaloLightingSubjects?.bindMaterial;if(!bind)return waiting.length;
+  for(let i=waiting.length-1;i>=0;i--)if(bind(waiting[i])){waiting[i].visible=true;waiting.splice(i,1);}
+  return waiting.length;
+ }
  // A state's model path: the map-local model (mapHash:tagIndex) when packaged, else its lower-cased tag path. Cached per
  // (mapHash, tagIndex, tagPath); the cache is dropped when the model set changes (update() visits every state up to three times
  // a tick: the string keys cost 0.36 ms a tick in the 11-22 run 35 profile).
@@ -143,7 +162,6 @@ export class GroundWeapons {
   const markerGroups=new Map();
   if(this.ready)for(const s of states){
    const path=this.modelPath(s),d=this.assets.models.get(path);if(!d){unsupported++;continue;}
-   if(d.worldBindBaked){let layers=this.unsupportedLayers.get(d);if(layers===undefined){layers=d.materials.filter(m=>!m.baseMap?.file&&!m.texture).length;this.unsupportedLayers.set(d,layers);}unsupportedShaderLayers+=layers;}
    if(!this.templates.has(path))this.templates.set(path,worldModel(this.assets,d));
    if(s.editorMarker){
     if(!markerGroups.has(path))markerGroups.set(path,[]);
@@ -162,11 +180,12 @@ export class GroundWeapons {
     instance.matrixAutoUpdate=false;const input=new ObjectInputCache();input.path=path;this.instanceInputs.set(instance,input);this.instances.set(s.id,instance);this.group.add(instance);this.collisionRevision++;
    }
    if(!active.has(s.id)){this.order.set(instance,active.size);active.add(s.id);}
+   unsupportedShaderLayers+=this.showBound(instance);
    const input=this.instanceInputs.get(instance);
    if(input.update(s)){
     const previousMatrix=created?null:instance.matrix.elements.slice();
     instance.position.fromArray(s.position);instance.scale.setScalar(s.scale??1);
-    instance.traverse(o=>{o.userData.editorMarker=!!s.editorMarker;});
+    instance.traverse(o=>{o.userData.editorMarker=!!s.editorMarker||o.isDisplayOnly===true;});
     // The placement rule lives in placed-object-pose.js: the sim worker's support world places the same object the same way.
     placedObjectQuaternion(s,instance.quaternion,this.poseScratch??={});
     instance.updateMatrix();
@@ -176,6 +195,8 @@ export class GroundWeapons {
     registerLightingSubject(instance).userData.lightingSubject=subject;
    }
    if(Number.isFinite(s.bodyVitality)){const imports=instance.userData.nativeObjectImports??=new Map();imports.set('body_vitality',s.bodyVitality);}
+   // Forge teleporters (map-variant.js sample): teleporter_active from the channel partner rule; teleporter_blocked (0x20000D) is 0.
+   if(Number.isFinite(s.teleporterActive)){const imports=instance.userData.nativeObjectImports??=new Map();imports.set('teleporter_active',s.teleporterActive);imports.set('teleporter_blocked',0);}
    // A world weapon is item state 0/2 (weapon handler 18036177C): ready, stowed and turning_on
    // are 0 and turned_on is age < 1 (a dropped energy sword keeps its blade lit). Ground
    // objects carry no replicated age, so age-driven inputs stay unresolved and turned_on
@@ -197,7 +218,7 @@ export class GroundWeapons {
    if(!batch||states.length>batch.capacity){
      if(batch)for(const mesh of batch.meshes){this.group.remove(mesh);mesh.dispose();}
     const capacity=Math.pow(2,Math.ceil(Math.log2(Math.max(1,states.length))));
-    const meshes=this.templates.get(path).children.filter(o=>o.isMesh).map(source=>{
+    const meshes=this.templates.get(path).children.filter(o=>o.isMesh&&!o.isDisplayOnly).map(source=>{
      const mesh=new T.InstancedMesh(source.geometry,source.material,capacity);
       mesh.count=0;mesh.frustumCulled=false;mesh.userData.editorMarker=true;
      mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);this.group.add(mesh);return mesh;

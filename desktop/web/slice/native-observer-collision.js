@@ -48,8 +48,12 @@ export function createObserverCollisionWorld(collision){
  }
  const nodes=[];
  function build(start,end){
-  const box=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity],cl=[Infinity,Infinity,Infinity],ch=[-Infinity,-Infinity,-Infinity];
-  for(let i=start;i<end;i++){const t=ids[i];for(let a=0;a<3;a++){box[a]=Math.min(box[a],bounds[t*6+a]);box[a+3]=Math.max(box[a+3],bounds[t*6+3+a]);const m=(bounds[t*6+a]+bounds[t*6+3+a])/2;cl[a]=Math.min(cl[a],m);ch[a]=Math.max(ch[a],m);}}
+  const box=[0,0,0,0,0,0],cl=[0,0,0],ch=[0,0,0];
+  for(let a=0;a<3;a++){
+   let low=Infinity,high=-Infinity,least=Infinity,most=-Infinity;
+   for(let i=start;i<end;i++){const o=ids[i]*6+a,l=bounds[o],h=bounds[o+3],m=(l+h)/2;if(l<low)low=l;if(h>high)high=h;if(m<least)least=m;if(m>most)most=m;}
+   box[a]=low;box[a+3]=high;cl[a]=least;ch[a]=most;
+  }
   const node={box,start,end,left:null,right:null};nodes.push(node);
   if(end-start<=8)return node;
   const extent=[0,1,2].map(a=>ch[a]-cl[a]),axis=extent.indexOf(Math.max(...extent)),split=cl[axis]+extent[axis]/2;

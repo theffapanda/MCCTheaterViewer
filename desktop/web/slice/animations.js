@@ -44,6 +44,9 @@ const smooth=x=>{x=T.MathUtils.clamp(x,0,1);return x*x*(3-2*x);};
 // Third-person graph label of a weapon-actions.js action (Spartan routes and slice/elite-body-actions.js).
 // A lunging weapon's melee clips (weapon-actions.js lungeWeapons) keep their native labels.
 export function bodyActionLabel(action){return action.kind==='reload'?'reload_1':action.kind==='melee'?action.clip.match(/^first_person (melee_(?:dash|lunge(?:_unaimed)?)(?:_airborne)?)\.JMM$/)?.[1]??`melee_strike_${action.clip.match(/strike_(\d+)/)?.[1]||1}`:action.kind==='fire'&&/melee_lunge/.test(action.clip)?'melee_lunge':action.kind==='fire'?'fire_1':action.kind==='grenade'?'throw_grenade':action.kind==='equipment'?'throw_equipment':action.kind;}
+// Melee start fallback (halo3.dll 3B497C): when the unit refuses the chosen melee_strike_N (3B4BB6 returns 0) the engine
+// retries melee_strike_1 (3B4BF2), then the plain melee action, string id 0xA (3B4C92). Other labels have no retry.
+export function bodyActionLabels(action){const label=bodyActionLabel(action);return /^melee_strike_\d+$/.test(label)?[...new Set([label,'melee_strike_1','melee'])]:[label];}
 export function actionClipSeconds(action,duration,markers=action.markers){
  const marker=markers?.find(m=>m.type==='primary_keyframe');
  // Melee sets no playback rate: the unit goal (3b4c12) and first-person clip
@@ -100,7 +103,16 @@ export function unitActionPhase(action,rate=60,frames=0){
  const ticks=Math.round(action.age*rate*1e4)/1e4;
  return {phase:ticks<late?-1:frames>=1&&(ticks-shift)*.5>frames-1?1:0,shift,late};
 }
-export function actionLayerWeight(action){return action.kind==='fire'?1:action.blendFrom&&action.age<.06?1:Math.min(smooth(action.age/.06),action.chained||action.nextId||action.cancelledBy?1:smooth((action.duration-action.age)/.08));}
+// Third-person state change, measured on MCC's recorded node poses (Last Resort 4E338FF4, slot 7: battle rifle melee at 16992
+// cut by a forced weapon switch at 17001; right hand to spine distance per tick): the outgoing pose is held as a snapshot and
+// the new action comes in over 16 ticks (8/30 s) with the same curve as the first-person blend, smoothstep((a + 1) / N):
+// measured fractions 0.037 0.083 0.139 0.204 0.278 0.37 0.454 (a = 1..7), 0.63 (9), 0.80 (11), 0.935 (13), 1 (15) against
+// 0.043 0.093 0.156 0.232 0.316 0.407 0.5, 0.684, 0.844, 0.957, 1. Into melee, reload and throws the unit takes half that
+// (throw measured 0.133 s on Standoff bffc84a3; melee and reload taken from the first-person rule). Fire keeps its short fade.
+// The former 0.06 s fade hid a melee that a weapon switch interrupts after a few ticks.
+export function bodyActionBlendSeconds(action){return action.kind==='fire'?.06:['melee','reload','grenade','equipment'].includes(action.kind)?Math.fround(NATIVE_STATE_CHANGE_SECONDS*.5):NATIVE_STATE_CHANGE_SECONDS;}
+export function bodyActionBlendWeight(action){if(globalThis.HaloPrototype?.nativeBodyActionBlend===false||action.kind==='fire')return action.age<.06?smooth(action.age/.06):1;const x=Math.min(1,Math.max(0,(action.age+FP_TICK)/bodyActionBlendSeconds(action)));return x*x*(3-2*x);}
+export function actionLayerWeight(action){return action.kind==='fire'?1:action.blendFrom&&bodyActionBlendWeight(action)<1?1:Math.min(smooth(action.age/.06),action.chained||action.nextId||action.cancelledBy?1:smooth((action.duration-action.age)/.08));}
 // Installed grounded goal IDs and names; selection of a goal is external.
 const groundedMotionLabels=Object.freeze({21:'move_front',22:'move_back',23:'move_left',24:'move_right'});
 const nodeLookups=new WeakMap();
@@ -340,7 +352,7 @@ export class OriginalAnimations {
  // warps, poseDuration and the grenade release remap, do not apply to the unit).
  unitBodyAction(action,rate=60){
   if(!action||!Number.isFinite(action.age)||globalThis.HaloPrototype?.nativeUnitArmTiming===false)return action??null;
-  const library=this.libraries?.get(action.profileId)||this,clip=library.clips?.[action.bodyClip||library.profile?.thirdPersonAnimations?.[bodyActionLabel(action)]];
+  const library=this.libraries?.get(action.profileId)||this,clip=library.clips?.[action.bodyClip||bodyActionLabels(action).map(l=>library.profile?.thirdPersonAnimations?.[l]).find(Boolean)];
   const frames=clip?Math.round(clip.duration*clip.fps):0,{phase,shift}=unitActionPhase(action,rate,frames);
   if(phase<0)return action.blendFrom??null;if(phase>0)return null;
   return frames>1?{...action,age:action.age-shift/rate,duration:(2*(frames-1)+1)/rate,poseDuration:0,releaseAge:0}:shift?{...action,age:action.age-shift/rate}:action;
@@ -351,9 +363,9 @@ export class OriginalAnimations {
   if(library.nativeGripComponents){for(const v of library.nativeGripComponents){const p=pose.poses[v.i];if(v.q)p.q.copy(v.q);if(v.p)p.p.copy(v.p);if(v.s!==null)p.s=v.s;}}
   else if(library.clips[mapping.grip])library.replaceUpperBody(pose,mapping.grip,0);
   if(!action)return pose;
-  const label=bodyActionLabel(action);
-  const name=action.bodyClip||mapping[label],c=library.clips[name];
-  const nativeRoute=library.nativeActionClipRoutes?.[name]||library.nativeActionRoutes?.[label];
+  const labels=bodyActionLabels(action);
+  const name=action.bodyClip||labels.map(l=>mapping[l]).find(Boolean),c=library.clips[name];
+  const nativeRoute=library.nativeActionClipRoutes?.[name]||labels.map(l=>library.nativeActionRoutes?.[l]).find(Boolean);
   if(!c&&!nativeRoute)return pose;
   // Some installed body actions have a native resource but no exported clip.
   // Their matching first-person clip supplies the playback duration.
@@ -361,17 +373,19 @@ export class OriginalAnimations {
   const seconds=library.actionSeconds(action,duration,action.bodyMetadata?.markers);
   if(nativeRoute){
    // Resource flags preserve un-authored locomotion components.
-   pose=library.nativeActionEvaluator.layer(pose,{id:nativeRoute.id,frame:seconds*30,weight:actionLayerWeight(action),objectSpaceParents:true});
-   if(action.blendFrom&&action.age<.06)library.mix(pose,library.bodyActionPose(base,action.blendFrom),1-smooth(action.age/.06));
+   // A plain melee action can be a full-body Base clip: it replaces the whole pose instead of layering.
+   if(nativeRoute.animationType==='Base')library.mix(pose,library.nativeActionEvaluator.base(pose,nativeRoute.id,seconds*30),actionLayerWeight(action));
+   else pose=library.nativeActionEvaluator.layer(pose,{id:nativeRoute.id,frame:seconds*30,weight:actionLayerWeight(action),objectSpaceParents:true});
+   {const blend=action.blendFrom?bodyActionBlendWeight(action):1;if(blend<1)library.mix(pose,library.bodyActionPose(base,action.blendFrom),1-blend);}
    return pose;
   }
   // Native fire overlays already contain the recoil envelope. A generic
   // replacement fade (including the outgoing shot) suppresses short bursts.
   // Add recoil directly over the moving/gripped body without replacing its legs.
   if(action.kind==='fire'&&name.endsWith('.JMO'))return library.overlay(pose,name,seconds,1);
-  const weight=action.blendFrom&&action.age<.06?1:Math.min(smooth(action.age/.06),action.chained||action.nextId||action.cancelledBy?1:smooth((action.duration-action.age)/.08));
+  const weight=action.blendFrom&&bodyActionBlendWeight(action)<1?1:Math.min(smooth(action.age/.06),action.chained||action.nextId||action.cancelledBy?1:smooth((action.duration-action.age)/.08));
   if(name.endsWith('.JMO'))library.overlay(pose,name,seconds,weight);else library.replaceUpperBody(pose,name,seconds,weight);
-  if(action.blendFrom&&action.age<.06)library.mix(pose,library.bodyActionPose(base,action.blendFrom),1-smooth(action.age/.06));
+  {const blend=action.blendFrom?bodyActionBlendWeight(action):1;if(blend<1)library.mix(pose,library.bodyActionPose(base,action.blendFrom),1-blend);}
   return pose;
  }
  setNativeBodyResources(graph,resources){this.nativeBodyEvaluator=new NativeBodyEvaluator(graph,resources);return this;}

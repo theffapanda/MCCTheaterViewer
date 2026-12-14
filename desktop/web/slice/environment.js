@@ -1,6 +1,8 @@
+import {loadEffectTextureViews,effectTextureSrgb} from './effect-texture-views.js';
 import * as T from './three.module.js';
 import { GroundWeapons,GroundWeaponCanvas,loadWorldModels,worldModel } from './ground-weapons.js';
 import { GrenadeEffects } from './grenade-effects.js';
+import {lightColor} from './native-dynamic-lights.js';
 import {prepareEnvironmentCollision,queryEnvironmentTriangles,invalidateEnvironmentCollision,raycastEnvironment} from './environment-collision.js';
 const assets=new URL('./assets/',import.meta.url),textureLoader=new T.TextureLoader();
 const nativePlacements=new WeakMap();
@@ -59,12 +61,32 @@ export class Environment {
    if(authoredCrates)this.authored=new GroundWeapons(scene,refresh,worldModels);
    await this.models.promise;if(this.models.error)throw Error(this.models.error);
    this.effectData=await fetch(new URL(this.profile?.effectFile||'environment-effects.json',assets)).then(r=>r.json());if(this.effectData.sourceMapHash!==mapHash){this.effectData={definitions:{},warnings:['No matching native environmental effect profile']};}
-   const files=new Set(Object.values(this.effectData.definitions).flatMap(d=>d.layers.flatMap(l=>[l.texture,...(l.shaderTextures||[]).filter(Boolean).map(t=>t.file)])));const textures=new Map();await Promise.all([...files].map(async file=>{if(!/^[a-zA-Z0-9_.-]+\.png$/.test(file))throw Error('Unsafe environmental particle texture');textures.set(file,await textureLoader.loadAsync(new URL(file,assets).href));}));this.effects.setAssets({effects:{},definitions:this.effectData.definitions,warnings:this.effectData.warnings},textures);this.ready=true;refresh();
+   await loadEffectTextureViews();const srgb=effectTextureSrgb(Object.values(this.effectData.definitions).flatMap(d=>d.layers));
+   const files=new Set(Object.values(this.effectData.definitions).flatMap(d=>d.layers.flatMap(l=>[l.texture,...(l.shaderTextures||[]).filter(Boolean).map(t=>t.file)])));const textures=new Map();await Promise.all([...files].map(async file=>{if(!/^[a-zA-Z0-9_.-]+\.png$/.test(file))throw Error('Unsafe environmental particle texture');const texture=await textureLoader.loadAsync(new URL(file,assets).href);if(srgb.get(file))texture.colorSpace=T.SRGBColorSpace;textures.set(file,texture);}));this.effects.setAssets({effects:{},definitions:this.effectData.definitions,warnings:this.effectData.warnings},textures);this.ready=true;refresh();
   })().catch(e=>{this.error=e.message;console.error(e);refresh();});
+ }
+ // Wreckage: the recorded generic-garbage objects (replay.environment.wreckage, ../environment.js) with the models the
+ // prepared scene exports for them (effects.wreckage, MapEffects.cs WreckageAssets). Only the models this film uses load.
+ // Presentation only: the pieces are not in this.models, so they block no camera, shot, body or ground query.
+ syncWreckage(local,onReady=()=>{}){
+  if(!local||this.wreckageSource===local)return;this.wreckageSource=local;
+  if(this.wreckage){this.wreckage.group.removeFromParent();this.wreckage=null;}this.wreckagePaths=new Map();
+  const assets=local.scene?.effects?.wreckage,replay=(window.HaloHost||window.parent)?.HALO_REPLAY||window.HALO_REPLAY,recorded=replay?.environment?.wreckage??[];
+  if(assets?.schema!=='mcc-wreckage-models/v1'||local.scene.sourceMapHash!==this.mapHash||!recorded.length)return;
+  const used=new Set(recorded.map(t=>t.tagIndex)),definitions=assets.definitions.filter(d=>used.has(d.tagIndex));if(!definitions.length)return;
+  this.wreckagePaths=new Map(definitions.map(d=>[d.tagIndex,d.tagPath]));
+  const models=loadWorldModels(definitions.map(d=>({...d,key:this.mapHash+':'+d.tagIndex})),local.sourceUrl),group=new GroundWeapons(this.scene,()=>{},models);
+  this.wreckage=group;
+  group.promise.then(()=>group.error?null:group.prepareRecordedSources(this.mapHash,recorded.map(t=>({...t,tagPath:this.wreckagePaths.get(t.tagIndex)})))).then(()=>{if(this.wreckage===group)onReady();}).catch(e=>{group.error=e.message;console.error(e);});
+ }
+ updateWreckage(states=[],camera=null){
+  if(!this.wreckage)return {visible:0,unsupported:states.length};
+  const drawn=[];for(const s of states){const tagPath=this.wreckagePaths.get(s.tagIndex);if(tagPath)drawn.push({...s,tagPath});}
+  const stats=this.wreckage.update(drawn,camera,false);return {visible:stats.visible,unsupported:states.length-drawn.length+stats.unsupported,error:stats.error};
  }
   update(state={objects:[],responses:[],replaced:[]},camera=null){
   if(state.spawnPointsFallback)state={...state,objects:[...state.objects,...(this.profile?.placements||[]).filter(p=>{const d=this.profile.definitions[p.tagIndex];return d?.editorOnly&&/\\(?:respawn_point|[^\\]*initial_spawn_point)$/.test(d.tagPath);}).map(p=>({...p,id:'spawn-default:'+p.kind+':'+p.index,tagPath:this.profile.definitions[p.tagIndex].tagPath,mapHash:this.mapHash,editorMarker:true,scale:1}))]};
-   this.state=state;const objects=this.models?.update(state.objects,camera)||{visible:0,unsupported:state.objects.length},authored=this.authored?.update(state.authored||[],camera,false),events=[];if(this.models)invalidateEnvironmentCollision(this.models.group);this.lightRequests=[];let unsupportedResponses=0;
+   this.state=state;const objects=this.models?.update(state.objects,camera)||{visible:0,unsupported:state.objects.length},authored=this.authored?.update(state.authored||[],camera,false),wreckage=this.updateWreckage(state.wreckage,camera),events=[];if(this.models)invalidateEnvironmentCollision(this.models.group);this.lightRequests=[];let unsupportedResponses=0;
   if(this.ready)for(const e of state.responses||[]){if(e.unsupported||!e.pose?.position){unsupportedResponses++;continue;}const native=this.profile.definitions[e.tagIndex];if(!native)continue;
    // Native response type 1 plays DelayEffect; type 0 executes both transitions.
    if(e.payload.responseType!==0){unsupportedResponses++;continue;}
@@ -76,7 +98,7 @@ export class Environment {
     if(definition.layers.length&&!this.nativeResponseParticles)events.push({id:e.id+':'+role,key:e.key,definition,position,nativeTagIndex:ref.id,sourceBit:e.sourceBit});
    }
   }
-  const effectStats=this.effects.update(events,state.clock??0,state.order??Infinity,60,camera);this.lightAdapter?.updateEnvironment?.({mapHash:this.mapHash,requests:this.lightRequests,clock:state.clock??0,order:state.order??Infinity});this.stats={...objects,authored:authored?.visible??0,...effectStats,unsupportedResponses,pending:!this.ready,error:this.error??null};return this.stats;
+  const effectStats=this.effects.update(events,state.clock??0,state.order??Infinity,60,camera);this.lightAdapter?.updateEnvironment?.({mapHash:this.mapHash,requests:this.lightRequests,clock:state.clock??0,order:state.order??Infinity});this.stats={...objects,authored:authored?.visible??0,wreckage,...effectStats,unsupportedResponses,pending:!this.ready,error:this.error??null};return this.stats;
  }
  modelPath(s){const key=s.mapHash+':'+s.tagIndex;return this.models?.assets?.models.has(key)?key:s.tagPath?.toLowerCase();}
  // Whether NativeObjectLighting draws every material of this object's world model
@@ -89,7 +111,8 @@ export class Environment {
   const definition=this.models.assets.models.get(path);if(!definition)return false;
   let template=this.bindingTemplates.get(path);if(!template)this.bindingTemplates.set(path,template=worldModel(this.models.assets,definition));
   let materials=0,native=true;
-  template.traverse(mesh=>{if(mesh.isMesh)for(const group of mesh.geometry.groups){const material=mesh.material[group.materialIndex];materials++;if(!lighting.bind(material,material.userData.nativeMaterial))native=false;}});
+  template.traverse(mesh=>{if(mesh.isMesh)for(const group of mesh.geometry.groups){const material=mesh.material[group.materialIndex];// A display-only part the map has no supported shader for stays hidden; it does not hold the model back.
+   if(lighting.bind(material,material.userData.nativeMaterial))materials++;else if(!mesh.isDisplayOnly)native=false;}});
   if(native&&materials)bound.add(path);return native&&materials>0;
  }
  // Authored placements are static, so their object probe resolves once, through the
@@ -160,6 +183,41 @@ export class Environment {
  }
  // Static states for the authored crates and scenery the map pass presents (LocalScene.presentedPart).
  // Poses are checked once the world models load (placedPose), so the cache follows their readiness.
+ // Object attachment lights of the recorded environment objects (crates, scenery; Sandbox's Forge "Light, Red/Blue" crates carry a
+ // sphere 'ligh' at 'marker'): created with the object (0x140A3912F -> 0x140A39000) at tick -1 with no lifetime, colour = colour
+ // function x intensity function (lightColor, 0x140ADDB50) x the primary scale input, at the marker's world point (the profile's
+ // bind-pose marker through the object's pose). A named scale, colour or intensity input needs the object's function graph,
+ // which the environment timeline does not carry: such a light is reported, not guessed. Parent = the object, never a player unit.
+ lightCandidates(lights,objectsById,state,clock){
+  const candidates=[],unresolved=new Set();let cpu=0;
+  if(!lights?.size||!objectsById||!state?.objects?.length||!this.profile?.definitions)return {candidates,unresolved,cpu};
+  const tick=Math.floor(clock),named=n=>!!n&&n!=='invalid'&&n!=='one'&&n!=='zero';
+  const input=n=>{if(!named(n))return n==='zero'?0:1;throw Error(n);};
+  for(const o of state.objects){
+   const attachments=objectsById.get(o.tagIndex)?.data?.Attachments;if(!attachments?.length)continue;
+   let world=null;
+   for(const a of attachments){
+    if(a.Type?.group!=='ligh')continue;
+    const light=lights.get(a.Type.id),def=light?.data;
+    if(!def){unresolved.add(light?.unsupported?'environment-light-definition-unreadable':'environment-light-definition-missing');continue;}
+    if(def.Flags.value&1){cpu++;continue;}
+    if(def.Type.value!==0){unresolved.add('environment-frustum-light');continue;}
+    if((a.ChangeColor?.value??0)!==0){unresolved.add('environment-light-change-color');continue;}
+    let scale;try{scale=input(a.PrimaryScale?.text);}catch{unresolved.add('environment-light-scale:'+a.PrimaryScale.text);continue;}
+    if(!(scale>0))continue;
+    const evaluated=lightColor(def,tick/60,input);if(evaluated.unresolved){unresolved.add('environment-'+evaluated.unresolved);continue;}
+    const definition=this.profile.definitions[o.tagIndex];if(!definition){unresolved.add('environment-light-object-profile-missing');continue;}
+    const marker=markerPosition(definition,a.Marker?.text);if(!marker){unresolved.add('environment-light-marker-missing:'+a.Marker?.text);continue;}
+    if(!world){const q=rotation(o),sc=Number.isFinite(o.scale)?o.scale:1;world={q,sc,p:new T.Vector3(...o.position)};}
+    const position=marker.multiplyScalar(world.sc).applyQuaternion(world.q).add(world.p).toArray(),forward=new T.Vector3(1,0,0).applyQuaternion(world.q).toArray();
+    const maximumDistance=def.MaximumDistance>0?def.MaximumDistance:5;
+    candidates.push({source:light.tag,objectId:o.id,parentTrackId:null,flags:def.Flags.value,position,forward,color:evaluated.color.map(v=>v*scale),diffusion:def.DistanceDiffusion,maximumDistance,radius:maximumDistance,
+     fieldOfView:def.FrustumFieldOfView>0?def.FrustumFieldOfView:.5,smoothness:def.AngularSmoothness>0?def.AngularSmoothness:1,spherical:1,
+     near:def.NearPriority?.value??0,far:def.FarPriority?.value??0,transition:def.TransitionDistance?.value??0});
+   }
+  }
+  return {candidates,unresolved,cpu};
+ }
  authoredStates(local){
   const ready=!!this.models?.ready;
   if(this.authoredCache?.scene!==local.scene||this.authoredCache.host!==this.sceneryHost||this.authoredCache.ready!==ready){

@@ -1,3 +1,4 @@
+import {imageLoaded} from './image-loaded.js';
 // Halo 3 ui\halox\scoreboard screen, drawn from installed MCC layout data
 // (slice/assets/native-scoreboard-screen.json) over the 3D view.
 //
@@ -32,7 +33,7 @@ function fadeAlpha(fade,ms){
  for(let i=1;i<k.length;i++)if(ms<=k[i].ms){const a=k[i-1],b=k[i],t=(ms-a.ms)/Math.max(1,b.ms-a.ms);return a.argb[0]+(b.argb[0]-a.argb[0])*t;}
  return k[0].argb[0];
 }
-const loadImage=async file=>{const image=new Image();image.src='assets/'+file;await image.decode();return image;};
+const loadImage=async file=>{const image=new Image();image.src='assets/'+file;await imageLoaded(image);return image;};
 export class NativeScoreboardScreen{
  constructor(stage){
   this.stage=stage;this.canvas=document.createElement('canvas');this.canvas.id='native-scoreboard';
@@ -70,7 +71,7 @@ export class NativeScoreboardScreen{
   }));
   this.font=window.HaloScoreboardBodyFont||(window.HaloHost||window.parent)?.HaloScoreboardBodyFont;
   if(!this.font)throw Error('Scoreboard body font missing');
-  const glyphs=new Image();glyphs.src=this.font.atlas;await glyphs.decode();this.atlas=glyphs;
+  const glyphs=new Image();glyphs.src=this.font.atlas;await imageLoaded(glyphs);this.atlas=glyphs;
   this.kerning=new Map(this.font.kerning.map(([a,b,x])=>[a+':'+b,x]));
  }
  // c_gui_bitmap_widget sprite lookup (tag_test 140A011A0): without sequences

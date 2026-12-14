@@ -253,13 +253,17 @@
     }
     return {sites,rebuild,drawMap,enabled};
   }
-  function attachAnnotations({replay,canvas,host,controls,getClock,pause,seek,invalidate}){
+  function attachAnnotations({replay,canvas,host,controls,getClock,pause,seek,invalidate,pick=null}){
     const filmHash=replay.film.sha256,storageKey='halo-annotations:v1:'+filmHash;
     const context=canvas.getContext('2d');
-    let strokes=[];let current=null;let drawing=false;let painted=false;
+    let strokes=[];let current=null;let drawing=false;let painted=false;let measuring=false;
+    // Measure lines: a drawing with `world` = its two end points in world units. The map overlay paints it (drawWorld) through
+    // the view's camera, so the line stays on the map while the view moves; `points` keeps the two screen ends it was drawn at.
+    const validWorld=w=>w===undefined||Array.isArray(w)&&w.length===2&&w.every(p=>Array.isArray(p)&&p.length===3&&p.every(Number.isFinite));
+    const measureText=([a,b])=>{const dz=b[2]-a[2],flat=Math.hypot(b[0]-a[0],b[1]-a[1]),length=Math.hypot(flat,dz);return length.toFixed(2)+' WU'+(Math.abs(dz)>=.05?' · flat '+flat.toFixed(2)+' · height '+(dz>0?'+':'')+dz.toFixed(2):'');};
     const status=message=>{controls.status.textContent=message;};
     try{const saved=JSON.parse(localStorage.getItem(storageKey)||'null');if(saved?.schema==='halo3-screen-annotations/v1'&&saved.filmSha256===filmHash&&Array.isArray(saved.strokes))strokes=saved.strokes.filter(validStroke).slice(0,500);}catch{}
-    function validStroke(s){return s&&Number.isFinite(s.start)&&Number.isFinite(s.end)&&s.end>s.start&&s.start>=replay.firstClock&&s.start<=replay.lastClock&&s.end<=replay.lastClock+1800&&/^#[0-9a-f]{6}$/i.test(s.color)&&Number.isFinite(s.width)&&s.width>=1&&s.width<=24&&Array.isArray(s.points)&&s.points.length>0&&s.points.length<=2000&&s.points.every(p=>Array.isArray(p)&&p.length===2&&p.every(v=>Number.isFinite(v)&&v>=0&&v<=1));}
+    function validStroke(s){return s&&Number.isFinite(s.start)&&Number.isFinite(s.end)&&s.end>s.start&&s.start>=replay.firstClock&&s.start<=replay.lastClock&&s.end<=replay.lastClock+1800&&/^#[0-9a-f]{6}$/i.test(s.color)&&Number.isFinite(s.width)&&s.width>=1&&s.width<=24&&Array.isArray(s.points)&&s.points.length>0&&s.points.length<=2000&&s.points.every(p=>Array.isArray(p)&&p.length===2&&p.every(v=>Number.isFinite(v)&&v>=0&&v<=1))&&validWorld(s.world);}
     const packet=()=>({schema:'halo3-screen-annotations/v1',filmSha256:filmHash,mapSha256:replay.map.sha256,strokes});
     function save(){try{localStorage.setItem(storageKey,JSON.stringify(packet()));status(strokes.length+' drawing'+(strokes.length===1?'':'s')+' saved for this film');}catch{status('Storage full; export drawings to keep them.');}}
     function timeline(){
@@ -267,7 +271,7 @@
       if(host.hidden)return;
       const lane=document.createElement('div');lane.className='annotation-lane';lane.setAttribute('aria-label','Timed drawings');
       const label=document.createElement('span');label.className='power-lane-label';label.textContent='Drawings';lane.append(label);
-      for(const s of strokes){const marker=document.createElement('button');marker.type='button';marker.className='annotation-marker';marker.style.left=markerLeft(s.start,replay);marker.style.background=s.color;marker.title=marker.ariaLabel='Drawing at '+time(s.start,replay.firstClock)+'; jump to drawing';marker.onclick=()=>seek(s.start);lane.append(marker);}
+      for(const s of strokes){const marker=document.createElement('button');marker.type='button';marker.className='annotation-marker';marker.style.left=markerLeft(s.start,replay);marker.style.background=s.color;marker.title=marker.ariaLabel=(s.world?'Measure '+measureText(s.world):'Drawing')+' at '+time(s.start,replay.firstClock)+'; jump to drawing';marker.onclick=()=>seek(s.start);lane.append(marker);}
       host.append(lane);
     }
     const point=e=>{const r=canvas.getBoundingClientRect();return [Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))];};
@@ -282,7 +286,7 @@
       painted=false;
       if(!hasVisible)return;
       function paint(s){
-        if(!visible(s))return;
+        if(!visible(s)||s.world)return;
         context.save();context.strokeStyle=s.color;context.fillStyle=s.color;context.lineWidth=s.width;context.lineCap='round';context.lineJoin='round';context.globalAlpha=Math.min(1,(s.end-clock)/30);
         context.beginPath();s.points.forEach((p,i)=>{if(i)context.lineTo(p[0]*width,p[1]*height);else context.moveTo(p[0]*width,p[1]*height);});
         if(s.points.length===1){const p=s.points[0];context.arc(p[0]*width,p[1]*height,s.width/2,0,Math.PI*2);context.fill();}else context.stroke();context.restore();
@@ -291,25 +295,61 @@
       if(current)paint(current);
       painted=true;
     }
-    function setDrawing(value){drawing=value;canvas.classList.toggle('drawing',value);controls.toggle.setAttribute('aria-pressed',String(value));controls.toggle.classList.toggle('active',value);controls.tools.hidden=!value;if(value){pause();controls.show.checked=true;timeline();draw();}status(value?'Drag on the view to draw. Each stroke starts at the current time.':'');}
+    // Painted by the map overlay with the camera of the picture it draws over (app.js drawOverlay; project = HaloRenderer.project).
+    function drawWorld(c,camera,width,height,project,clock=getClock()){
+      if(!controls.show.checked)return;
+      for(const s of current?.world?[...strokes,current]:strokes){
+        if(!s.world||clock<s.start||clock>s.end)continue;
+        let [a,b]=s.world,qa=project(a,camera,width,height),qb=project(b,camera,width,height);
+        if(camera.perspective){
+          // An end behind the eye is cut at the near plane, or the line streaks across the screen.
+          const near=Math.max(.1,camera.near||.1);if(qa.depth<near&&qb.depth<near)continue;
+          if(qa.depth<near||qb.depth<near){const t=(near-qa.depth)/(qb.depth-qa.depth),p=a.map((v,i)=>v+(b[i]-v)*t);if(qa.depth<near)qa=project(p,camera,width,height);else qb=project(p,camera,width,height);}
+        }
+        c.save();c.globalAlpha=Math.max(0,Math.min(1,(s.end-clock)/30));c.strokeStyle=s.color;c.fillStyle=s.color;c.lineWidth=Math.max(1.5,s.width/2);c.lineCap='round';
+        c.beginPath();c.moveTo(qa.x,qa.y);c.lineTo(qb.x,qb.y);c.stroke();
+        for(const q of [qa,qb]){c.beginPath();c.arc(q.x,q.y,Math.max(3,s.width/2+1),0,Math.PI*2);c.fill();}
+        const text=measureText(s.world),x=(qa.x+qb.x)/2,y=(qa.y+qb.y)/2-10;
+        c.font='600 12px Segoe UI, sans-serif';c.textAlign='center';const box=c.measureText(text).width+10;
+        c.fillStyle='#0b151e';c.fillRect(x-box/2,y-13,box,18);c.fillStyle=s.color;c.fillText(text,x,y);c.restore();
+      }
+    }
+    const drawHint=()=>measuring?'Drag on the map to measure in world units (2D and 3D map views).':'Drag on the view to draw. Each stroke starts at the current time.';
+    function setMeasuring(value){measuring=!!value&&!!pick;if(controls.measure){controls.measure.setAttribute('aria-pressed',String(measuring));controls.measure.classList.toggle('active',measuring);}if(drawing)status(drawHint());}
+    if(controls.measure)controls.measure.onclick=()=>setMeasuring(!measuring);
+    function setDrawing(value){drawing=value;canvas.classList.toggle('drawing',value);controls.toggle.setAttribute('aria-pressed',String(value));controls.toggle.classList.toggle('active',value);controls.tools.hidden=!value;if(value){pause();controls.show.checked=true;timeline();draw();}status(value?drawHint():'');}
     controls.toggle.onclick=()=>setDrawing(!drawing);
     controls.show.onchange=()=>{timeline();draw();};
     canvas.onpointerdown=e=>{
       if(!drawing||e.button!==0)return;
       e.preventDefault();pause();canvas.setPointerCapture(e.pointerId);
-      const start=getClock();current={start,end:Math.min(replay.lastClock+1800,start+Number(controls.duration.value)*60),color:controls.color.value,width:Number(controls.size.value),points:[point(e)]};draw(start);
+      const start=getClock();
+      if(measuring){
+        const at=pick(e.clientX,e.clientY);
+        if(!at){canvas.releasePointerCapture(e.pointerId);status('Nothing to measure there. Use the 2D or 3D map view and start on the map.');return;}
+        current={start,end:Math.min(replay.lastClock+1800,start+Number(controls.duration.value)*60),color:controls.color.value,width:Number(controls.size.value),points:[point(e),point(e)],world:[at,at]};invalidate();return;
+      }
+      current={start,end:Math.min(replay.lastClock+1800,start+Number(controls.duration.value)*60),color:controls.color.value,width:Number(controls.size.value),points:[point(e)]};draw(start);
     };
-    canvas.onpointermove=e=>{if(!current||!canvas.hasPointerCapture(e.pointerId))return;const p=point(e),last=current.points.at(-1);if(Math.hypot((p[0]-last[0])*canvas.clientWidth,(p[1]-last[1])*canvas.clientHeight)<2)return;if(current.points.length<2000)current.points.push(p);draw();};
-    const finish=e=>{if(!current)return;if(canvas.hasPointerCapture(e.pointerId))canvas.releasePointerCapture(e.pointerId);strokes.push(current);strokes=strokes.slice(-500);current=null;save();timeline();draw();invalidate();};
+    canvas.onpointermove=e=>{if(!current||!canvas.hasPointerCapture(e.pointerId))return;if(current.world){const at=pick(e.clientX,e.clientY);if(at){current.world=[current.world[0],at];current.points[1]=point(e);status(measureText(current.world));invalidate();}return;}const p=point(e),last=current.points.at(-1);if(Math.hypot((p[0]-last[0])*canvas.clientWidth,(p[1]-last[1])*canvas.clientHeight)<2)return;if(current.points.length<2000)current.points.push(p);draw();};
+    const finish=e=>{if(!current)return;if(canvas.hasPointerCapture(e.pointerId))canvas.releasePointerCapture(e.pointerId);if(current.world&&Math.hypot(...current.world[1].map((v,i)=>v-current.world[0][i]))<.01){current=null;status('Drag from one point to another to measure.');invalidate();return;}strokes.push(current);strokes=strokes.slice(-500);current=null;save();timeline();draw();invalidate();};
     canvas.onpointerup=finish;canvas.onpointercancel=finish;
-    controls.undo.onclick=()=>{if(current){current=null;draw();return;}strokes.pop();save();timeline();draw();invalidate();};
-    controls.clear.onclick=()=>{if(!strokes.length||!confirm('Clear all screen drawings for this film?'))return;strokes=[];save();timeline();draw();invalidate();};
+    controls.undo.onclick=()=>{if(current){current=null;draw();invalidate();return;}strokes.pop();save();timeline();draw();invalidate();};
+    // Two clicks instead of confirm(): the browser's dialog opens under the native 3D window; the tools panel shows through it.
+    const clearLabel=controls.clear.textContent;let clearArmed=0;
+    const disarmClear=()=>{clearTimeout(clearArmed);clearArmed=0;controls.clear.textContent=clearLabel;controls.clear.classList.remove('confirming');};
+    controls.clear.onclick=()=>{
+      if(!strokes.length){status('No drawings to clear.');return;}
+      if(!clearArmed){controls.clear.textContent='Click again to clear';controls.clear.classList.add('confirming');status('Clears all '+strokes.length+' drawing'+(strokes.length===1?'':'s')+' for this film.');clearArmed=setTimeout(()=>{disarmClear();status('');},4000);return;}
+      disarmClear();strokes=[];current=null;save();timeline();draw();invalidate();
+    };
+    controls.clear.onblur=()=>{if(clearArmed){disarmClear();status('');}};
     controls.export.onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(packet(),null,2)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download='theater-annotations-'+filmHash.slice(0,12)+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
     controls.import.onclick=()=>controls.file.click();
     controls.file.onchange=async()=>{const file=controls.file.files?.[0];controls.file.value='';if(!file)return;try{if(file.size>2000000)throw Error('Annotation file is too large');const data=JSON.parse(await file.text());if(data.schema!=='halo3-screen-annotations/v1'||data.filmSha256!==filmHash||data.mapSha256!==replay.map.sha256||!Array.isArray(data.strokes)||data.strokes.length>500||!data.strokes.every(validStroke))throw Error('This file does not match the film or contains invalid drawings');strokes=data.strokes;save();timeline();draw();invalidate();}catch(error){status(error.message);}};
     document.addEventListener('keydown',e=>{if(!drawing)return;if(e.key==='Escape'){setDrawing(false);e.preventDefault();}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){controls.undo.click();e.preventDefault();}});
     timeline();draw();
-    return {draw,get strokes(){return strokes;},setDrawing};
+    return {draw,drawWorld,get strokes(){return strokes;},setDrawing,setMeasuring,get measuring(){return measuring;}};
   }
   return {compilePowerSites,compilePowerAcquisitions,stateAt,groundIdleAt,attachPowerRespawns,attachPower,attachAnnotations,kinds};
 });

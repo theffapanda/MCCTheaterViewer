@@ -37,6 +37,38 @@ export const ATTRIBUTE_LOCATIONS={position:0,normal:1,uv:2,nativeTangent:3,nativ
 // holders until three renders it once; the pass would read them as the empty 1x1 class and, for a multiply decal,
 // draw the surface black (Blackout floor stains, user report 11-21). Such an item stays on three's route for the
 // frame, which refreshes the holders; the pass takes it on the next build.
+// A capture-only twin analysis (objectTwinReport: regular expressions over both stages of a three program, 4-37 ms each, measured
+// 12-14 on Assembly: 30 at first-person entry = 199 ms, 20 in 12 s of play = 273 ms, each inside one draw) is a function of the two
+// sources and the options alone. Its result (plain data, or the error it threw) is kept by a hash of those, in memory (three frees a
+// program with its last material and builds the same one again for the next effect) and in localStorage (twinReportStorage; the next
+// start reads it). Each call gets its own objects. HaloPrototype.objectTwinReportCache=false analyses every time;
+// objectTwinReportCacheCheck=true analyses as well and counts differences (stats.twinReportCache.mismatches).
+const TWIN_REPORTS=new Map();let twinReportStore;
+function twinReportHash(vs,fs,options){
+ const text=[vs,fs,JSON.stringify(options)];let a=0x811c9dc5,b=0x1b873593,n=0;
+ for(const t of text){for(let i=0;i<t.length;i++){const c=t.charCodeAt(i);a=Math.imul(a^c,0x01000193);b=Math.imul(b+c,0x85ebca6b)^(b>>>13);}a=Math.imul(a^0x1f,0x01000193);b=Math.imul(b+0x1f,0x85ebca6b)^(b>>>13);n+=t.length;}
+ return (a>>>0).toString(36)+"-"+(b>>>0).toString(36)+"-"+n.toString(36);
+}
+const twinReportPack=r=>JSON.stringify({w:r.layout.words,m:[...r.layout.members],l:[...r.layout.layers],r:r.layout.roles,p:r.report});
+const twinReportUnpack=text=>{const o=JSON.parse(text);if(o.e!=null)throw Error(o.e);return {vertex:null,fragment:null,layout:{words:o.w,members:new Map(o.m),layers:new Map(o.l),roles:o.r},report:o.p};};
+// The stored results are kept under a hash of the analysis module's own text (read once, when this module loads), so they last
+// across builds that leave object-twin-sources.js alone and are dropped when it changes. Until that text has been read, results
+// are kept in memory only and written once the hash is known.
+function twinReportStorage(){return twinReportStore??null;}
+if(typeof fetch==="function"&&typeof localStorage!=="undefined"&&globalThis.window?.HaloPrototype?.objectTwinReportCache!==false){
+ try{fetch(new URL("./object-twin-sources.js",import.meta.url)).then(r=>r.ok?r.text():Promise.reject(Error("twin sources "+r.status))).then(text=>{
+  const ls=localStorage,prefix="h3twin:2:"+twinReportHash(text,"",{})+":";const old=[];for(let i=0;i<ls.length;i++){const k=ls.key(i);if(k&&k.startsWith("h3twin:")&&!k.startsWith(prefix))old.push(k);}for(const k of old)ls.removeItem(k);
+  const store={get:k=>ls.getItem(prefix+k),set:(k,v)=>{try{ls.setItem(prefix+k,v);}catch{}}};for(const [k,v] of TWIN_REPORTS)store.set(k,v);twinReportStore=store;
+ }).catch(()=>{});}catch{}
+}
+function cachedTwinReport(sources,vs,fs,options,stats){
+ const flags=globalThis.window?.HaloPrototype;if(flags?.objectTwinReportCache===false)return sources.objectTwinReport(vs,fs,options);
+ const c=stats.twinReportCache??(stats.twinReportCache={memory:0,stored:0,analysed:0,ms:0,mismatches:0}),t0=performance.now(),key=twinReportHash(vs,fs,options),store=twinReportStorage();
+ let text=TWIN_REPORTS.get(key),from="memory";if(text==null){text=store?.get(key)??null;from="stored";if(text!=null)TWIN_REPORTS.set(key,text);}
+ if(text!=null&&flags?.objectTwinReportCacheCheck===true){let now;try{now=twinReportPack(sources.objectTwinReport(vs,fs,options));}catch(error){now=JSON.stringify({e:String(error?.message||error)});}if(now!==text){c.mismatches++;c.lastMismatch={key,cached:text.slice(0,300),now:now.slice(0,300)};text=now;TWIN_REPORTS.set(key,text);store?.set(key,text);}}
+ if(text==null){from="analysed";let result=null;try{result=sources.objectTwinReport(vs,fs,options);text=twinReportPack(result);}catch(error){text=JSON.stringify({e:String(error?.message||error)});}TWIN_REPORTS.set(key,text);store?.set(key,text);}
+ c[from]++;try{return twinReportUnpack(text);}finally{c.ms+=performance.now()-t0;}
+}
 export function holderUnrefreshed(material,role,holder){
  if(holder?.value!=null)return false;
  const own=material?.[role];if(own?.isTexture)return true;
@@ -95,22 +127,6 @@ function putVector(data,base,components,v){
 }
 const TYPE_WIDTH={float:1,int:1,bool:1,vec2:2,ivec2:2,bvec2:2,vec3:3,ivec3:3,bvec3:3,vec4:4,ivec4:4,bvec4:4,mat3:3,mat4:4};
 // Writes one material row: data at rowBase (words*4 floats). Returns the names whose holder was missing.
-export function packMaterialRow(layout,uniforms,data,rowBase,layerOf){
- const missing=[];
- for(const [name,m] of layout.members){
-  const holder=uniforms[name];if(!holder||holder.value===undefined||holder.value===null){missing.push(name);continue;}
-  const v=holder.value,width=TYPE_WIDTH[m.type],base=rowBase+m.word*4+m.comp;
-  if(m.type==='mat3'){const e=v.elements??v;for(let c=0;c<3;c++)for(let r=0;r<3;r++)data[rowBase+(m.word+c)*4+r]=e[c*3+r];continue;}
-  if(m.type==='mat4'){const e=v.elements??v;for(let c=0;c<4;c++)for(let r=0;r<4;r++)data[rowBase+(m.word+c)*4+r]=e[c*4+r];continue;}
-  if(m.size>1){
-   if(typeof v[0]==='number'||typeof v[0]==='boolean'){for(let e=0;e<m.size;e++)for(let c=0;c<width;c++){const k=e*width+c;if(k<v.length)putScalar(data,rowBase+(m.word+e*m.stride)*4+c,v[k]);}}
-   else for(let e=0;e<m.size&&e<v.length;e++)if(v[e]!=null)putVector(data,rowBase+(m.word+e*m.stride)*4,width,v[e]);
-   continue;}
-  if(width===1)putScalar(data,base,v);else putVector(data,base,width,v);
- }
- for(const [role,l] of layout.layers){const holder=uniforms[role];const layer=holder?.value?layerOf(holder.value):null;data[rowBase+l.word*4+l.comp]=layer==null?0:layer;}
- return missing;
-}
 // The planned packer: holders resolved once per (layout, uniforms object) into flat entries, as three's block
 // packer does (layout.members.map(m => values[m.name])), so a frame's repack is a tight loop over references.
 // kind: 0 scalar, 1 vector (x/y/z/w, Color or array-like), 2 mat3, 3 mat4, 4 flat array, 5 vector array, 6 layer.
@@ -253,7 +269,7 @@ export class ObjectBindlessPass{
    // also derives the full sources here and compares (stats.twinReportChecks / twinReportMismatches).
    const twinOptions={activeSamplers:samplers,materialUniforms,looseUniforms:radianceUniformNames,shareRoles:shared};
    const reportOnly=this.captureOnly===true&&globalThis.window?.HaloPrototype?.objectBindlessLazyLink!==false&&typeof this.twin.objectTwinReport==='function';
-   const twin=reportOnly?this.twin.objectTwinReport(vs,fs,twinOptions):this.twin.objectTwinSources(vs,fs,twinOptions);
+   const twin=reportOnly?cachedTwinReport(this.twin,vs,fs,twinOptions,this.stats):this.twin.objectTwinSources(vs,fs,twinOptions);
    if(reportOnly){entry.twinOptions=twinOptions;if(globalThis.window?.HaloPrototype?.objectTwinReportVerify===true)this.checkTwinReport(twin,()=>this.twin.objectTwinSources(vs,fs,twinOptions));}
    // Units per twin: roles with a unit of their own 0..R-1 (a shared role reads its host's unit), the table at R,
    // cubes after. Bones read from the table (object-twin-sources.js getBoneMatrix), no unit of their own.
@@ -522,9 +538,13 @@ export class ObjectBindlessPass{
   // three computes a skeleton's matrices in objects.update(object) at draw time, after this hook, and never for a
   // draw the pass took: update each skeleton here (bones' matrixWorld are current after scene.updateMatrixWorld;
   // the update is idempotent, so a skeleton three also draws is unaffected).
+  const bT=globalThis.window?.HaloPrototype?.drawPhaseTimings===true?performance.now():0;const bmark=(k,from)=>{const p=globalThis.__h3OverlayParts??(globalThis.__h3OverlayParts={}),key='build:'+(phase||'world')+(transparent?'T':'')+':'+k,e=p[key]??(p[key]=[0,0,0]);e[0]++;e[1]+=performance.now()-from;};if(bT)bmark('walk',started);
   const boneBase=scratch.boneBase;let boneCount=0;
-  for(const d of eligible)if(d.skeleton&&!boneBase.has(d.skeleton)){d.skeleton.update();boneBase.set(d.skeleton,boneCount);boneCount+=d.skeleton.bones.length;}
-  this.stats.bones=boneCount;this.stats.skeletons=boneBase.size;
+  // updatedSkeletons (set by the world pass's submitBindless around its opaque + transparent builds, nothing posing in between): a
+  // skeleton the hook's earlier build already updated is not computed again (12-11: the transparent build re-updated ~0.1-0.15 ms of rigs).
+  const shared=this.updatedSkeletons??null;
+  for(const d of eligible)if(d.skeleton&&!boneBase.has(d.skeleton)){if(!shared?.has(d.skeleton)){d.skeleton.update();shared?.add(d.skeleton);}else this.stats.skeletonUpdatesShared=(this.stats.skeletonUpdatesShared||0)+1;boneBase.set(d.skeleton,boneCount);boneCount+=d.skeleton.bones.length;}
+  this.stats.bones=boneCount;this.stats.skeletons=boneBase.size;if(bT)bmark('bones',bT);
   // Group signature per draw (twin, layout, fixed-function state, the class on each role unit, the cube maps).
   // Draws are sorted by signature so a frame is a few multi-draws instead of one per run; the sort is stable, so
   // three's order survives within a signature. Opaque, depth-tested draws give the same picture in any order up to
@@ -551,7 +571,22 @@ export class ObjectBindlessPass{
   if(!this.sigOrder){const keys=[...this.sigIds.keys()].sort();this.sigOrder=new Int32Array(this.sigIds.size);keys.forEach((k,rank)=>this.sigOrder[this.sigIds.get(k)]=rank);}
   const rank=this.sigOrder;for(const d of eligible)d.sortKey=rank[d.sigId];
   const ordered=scratch.ordered;for(let i=0;i<eligible.length;i++)ordered.push(eligible[i]);if(sort!==false)ordered.sort((a,b)=>a.sortKey-b.sortKey||a.order-b.order);
-  this.stats.sortMs=performance.now()-tSort;
+  this.stats.sortMs=performance.now()-tSort;if(bT)bmark('sort',tSort);
+  // Capture-only builds (native-only mode, 12-11 Stage 3): the host draws from the packet, which record() builds from the
+  // ordered entries alone; the twin tables (material, lights, bone and draw rows) are never uploaded in this mode, so packing
+  // them was pure waste (Sandbox grid profile: ~2 ms of build self time a draw). The rows of a later uploading build are packed
+  // fresh (a material row missing from a table is packed on first use). HaloPrototype.nativeCaptureLean=false packs as before.
+  if(this.captureOnly===true&&globalThis.window?.HaloPrototype?.nativeCaptureLean!==false){
+   camera.updateMatrixWorld();
+   const rT=bT?performance.now():0;
+   if(this.nativeCapture){try{const order=new Map();for(let i=0;i<items.length;i++)order.set(items[i],i);const properties=this.renderer.properties;
+    this.nativeCapture.record(ordered,boneBase,boneCount,{phase,transparent,camera,rest,updated:shared,uniformsOf:m=>properties.get(m)?.uniforms??null,listIndexOf:it=>order.get(it)??0});}catch(error){this.stats.nativeCaptureError=String(error?.message||error);}}
+   if(bT)bmark('record',rT);
+   this.stats.uploadsSkipped=(this.stats.uploadsSkipped||0)+1;this.stats.leanBuilds=(this.stats.leanBuilds||0)+1;
+   this.lastBuild={eligible:eligible.length,rest:rest.length,groups:0,twins:perTwin.size,lean:true,walkMs:+walkMs.toFixed(2),flushMs:+flushMs.toFixed(2),totalMs:+(performance.now()-started).toFixed(2),sortMs:+this.stats.sortMs.toFixed(2)};
+   this.stats.buildMs=performance.now()-started;this.stats.draws+=eligible.length;
+   return {eligible,rest,groups:scratch.groups};
+  }
   // Tables, incremental: material rows persist per twin (packed every build, uploaded when their words changed);
   // the lights rows and the draw rows of this build are rewritten behind them and uploaded as one sub-image.
   camera.updateMatrixWorld();const m3=this.scratch.m3;

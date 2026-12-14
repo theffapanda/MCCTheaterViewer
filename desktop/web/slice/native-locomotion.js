@@ -59,7 +59,6 @@ import {nativeChannelFrameRatio,nativeNormalizedRequestedFrame} from './native-c
 const f=Math.fround;
 const NATIVE_LOCOMOTION_EASE=f(.25);
 export const NATIVE_LOCOMOTION_COMMAND_DELAY=2;
-export const NATIVE_LOCOMOTION_DIRECTIONS=Object.freeze(['front','back','left','right']);
 const HEADINGS=Object.freeze({front:[1,0],back:[-1,0],left:[0,1],right:[0,-1]});
 const EPSILON=f(.0001);
 

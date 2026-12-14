@@ -11,7 +11,10 @@ let cache=null,nextCall=0;const calls=new Map();
 // The render thread neither clones nor serializes the bake's operations (typed arrays become arrays, as WebView2's own
 // serialization made them). A value JSON cannot hold goes as an object, as before.
 const requestText=args=>JSON.stringify(args,(k,v)=>ArrayBuffer.isView(v)&&!(v instanceof DataView)?Array.from(v):v);
-const native=(name,args)=>new Promise((resolve,reject)=>{const id=++nextCall;calls.set(id,{resolve,reject});let text=null;try{text=requestText(args);}catch{text=null;}if(typeof text==='string')self.postMessage({type:'native',id,name,text});else self.postMessage({type:'native',id,name,args});});
+// An exchange goes as the helper's lines, one operation each (12-13): the host passes the text on without parsing it.
+const native=(name,args)=>new Promise((resolve,reject)=>{const id=++nextCall;calls.set(id,{resolve,reject});
+ if(name==='native-world-execute'&&typeof args?.session==='string'&&args.operations?.length){let lines=null;try{lines=args.operations.map(requestText);}catch{lines=null;}if(lines?.every(l=>typeof l==='string')){self.postMessage({type:'native',id,name,world:{session:args.session,text:lines.join('\n')}});return;}}
+ let text=null;try{text=requestText(args);}catch{text=null;}if(typeof text==='string')self.postMessage({type:'native',id,name,text});else self.postMessage({type:'native',id,name,args});});
 // The death set for the relaxation tables (the same assets preview.js loads), built once per worker.
 let deathSetPromise=null;
 const loadJson=async file=>{const r=await fetch(new URL('./assets/'+file,import.meta.url));if(!r.ok)throw Error(file+' '+r.status);return r.json();};

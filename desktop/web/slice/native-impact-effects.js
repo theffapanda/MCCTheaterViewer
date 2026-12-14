@@ -213,7 +213,7 @@ function rowAtKey(rows,key,keyOf){let found=null;for(const row of rows||[]){if(k
 export function meleeImpactCreations(events,dispatch,replay,struck=null){
  const stats={strikes:0,drawn:0,noAttacker:0,noWeaponTable:0,noStruckMaterial:0,noPlacement:0,noEntry:0,alternateTable:0,struckObjects:0},unresolved=new Set(),records=[];
  const NO_MATERIAL=0xffff,valid=m=>Number.isInteger(m)&&m>=0&&m!==NO_MATERIAL;
- const objectLists=[replay?.vehicles?.vehicles,replay?.environment?.objects,replay?.equipment?.objects,replay?.groundWeapons?.objects];
+ const objectLists=[replay?.vehicles?.vehicles,replay?.environment?.objects,replay?.environment?.wreckage,replay?.equipment?.objects,replay?.groundWeapons?.objects];
  const objectAt=(datum,key)=>{if(datum==null)return null;for(const list of objectLists)for(const o of list||[])if(o.datum===datum&&Number.isInteger(o.tagIndex)&&(!o.start||keyOrder(o.start,key)<=0)&&(!o.end||keyOrder(key,o.end)<=0))return o;return null;};
  if(!Array.isArray(dispatch?.meleeDamage)||!replay?.tracks)return {status:'dispatch-without-melee',records,stats,unresolved:[]};
  const melee=new Set(dispatch.meleeDamage),weapons=new Map(dispatch.weapons.map(w=>[w.weaponTagIndex,w])),foots=new Map(dispatch.materialEffects.map(f=>[f.tagIndex,f]));

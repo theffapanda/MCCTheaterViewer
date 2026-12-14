@@ -3,9 +3,25 @@
  const before=(a,b)=>a[0]<b[0]||a[0]===b[0]&&a[1]<=b[1];
  function latest(rows,key){let lo=0,hi=rows.length;while(lo<hi){const mid=(lo+hi)>>>1;if(before(rows[mid].key,key))lo=mid+1;else hi=mid;}return rows[lo-1];}
  function create(manifest,profile){
-  const mapHash=manifest.map.sha256,metadata=profile?.maps?.[mapHash],active=new Map(),data={schema:'halo3-environment/v1',mapHash,objects:[],responses:[],limitations:metadata?.limitations||['No verified environmental asset profile for this map revision.']};
+  const mapHash=manifest.map.sha256,metadata=profile?.maps?.[mapHash],active=new Map(),pieces=new Map(),data={schema:'halo3-environment/v1',mapHash,objects:[],wreckage:[],responses:[],limitations:metadata?.limitations||['No verified environmental asset profile for this map revision.']};
+  // Wreckage: entity type 18 is generic-garbage, the crates that destruction effects throw out (vehicle and turret parts,
+  // pallet boards, fusion coil shells). halo3.dll 1E2D0 keeps a client or film game from making them itself: the host
+  // replicates each one, so the film holds its whole life. No asset profile is needed to keep it: the models come from the
+  // prepared scene (MapEffects.cs WreckageAssets). Rows are flat: [clock, order, x, y, z, forward xyz, up xyz, scale].
+  function consumePiece(c,key){
+   const datum=c.entity.datum;
+   if(c.type===2){const open=pieces.get(datum);if(open)open.end=key;const t={id:datum+'@'+key.join(':'),datum,tagIndex:manifest.map.objectTagIndices[c.creation.objectTagOrdinal],entityType:18,start:key,end:null,rows:[]};data.wreckage.push(t);pieces.set(datum,t);}
+   const t=pieces.get(datum);if(!t)return;if(c.type===4||c.deleted){t.end=key;pieces.delete(datum);return;}
+   const s=c.objectState||{},o=s.orientation?.decoded,prior=t.rows.at(-1);if(!c.position&&!o&&s.scaleDefault===undefined)return;
+   const row=prior?prior.slice():[0,0,NaN,NaN,NaN,1,0,0,0,0,1,1];row[0]=key[0];row[1]=key[1];
+   if(c.position)for(let i=0;i<3;i++)row[2+i]=c.position.saturated?NaN:c.position.xyz[i];
+   if(o)for(let i=0;i<3;i++){row[5+i]=o.forward[i];row[8+i]=o.up[i];}
+   if(s.scaleDefault!==undefined)row[11]=s.scaleDefault?1:Math.fround(s.scale*10/127);
+   t.rows.push(row);
+  }
   function consume(c,r,key){
-   if(c.entity&&[17,18,22].includes(c.entity.type)){
+   if(c.entity?.type===18){consumePiece(c,key);return;}
+   if(c.entity&&[17,22].includes(c.entity.type)){
     const datum=c.entity.datum;
     if(c.type===2){const tagIndex=manifest.map.objectTagIndices[c.creation.objectTagOrdinal],definition=metadata?.definitions[tagIndex];if(!definition)return;
      const variantPlacement=c.creation.field4Present?manifest.mapVariant?.scene?.objects.find(p=>p.variantIndex===c.creation.field4&&p.tagIndex===tagIndex):null;
@@ -38,11 +54,47 @@
   // Replicated state6: dequantize_real(raw,-1,1,8,exact_midpoint).
   return raw===undefined?1:raw===0?-1:raw>=254?1:Math.fround((2*raw-254)/254);
  }
+ // teleporter_active (object import string id 0x20000C, halo3.dll 348D84 -> 13FD90; crates and scenery only, type mask 0x440): 1 when a
+ // live multiplayer object of the partner kind shares the teleporter's channel (properties +5 = variant sharedStorage). A sender or
+ // two-way (type 9/10) looks for a two-way or receiver (9/11, 1403E4); a receiver or two-way (9/11) for a two-way or sender (9/10, 140310).
+ // Every live variant object counts, drawn or retained. Sets object.teleporterActive (slice/ground-weapons.js imports it).
+ function teleporterInputs(objects,variant,key){
+  const scene=variant?.scene;if(variant?.status!=='decoded'||!scene)return;
+  const slots=new Map([...(scene.objects||[]),...(scene.retainedDefaults||[])].map(p=>[p.variantIndex,p])),byIndex=new Map(),list=[];
+  for(const t of variant.runtime?.objects||[]){const p=slots.get(t.variantIndex)?.properties,type=p?.type;
+   if((type!==9&&type!==10&&type!==11)||!before(t.start,key)||t.end&&before(t.end,key))continue;
+   const e={type,channel:p.sharedStorage};list.push(e);byIndex.set(t.variantIndex,e);}
+  if(!list.length)return;
+  for(const o of objects){const self=Number.isInteger(o.variantIndex)?byIndex.get(o.variantIndex):null;if(!self)continue;
+   const partner=kinds=>list.some(x=>x!==self&&x.channel===self.channel&&kinds.includes(x.type));
+   o.teleporterActive=(self.type!==11&&partner([9,11]))||(self.type!==10&&partner([9,10]))?1:0;}
+ }
+ // Wreckage poses. A moving piece has a row on nearly every tick (97% of moving steps in the reference films); one that
+ // rests has none until it moves again. Between two rows at most PIECE_STEP ticks apart the piece is in motion and the
+ // pose is interpolated; a longer wait holds the earlier row. The state depends only on the film and the time, so a seek
+ // shows what playback shows.
+ const PIECE_STEP=12,unit=v=>{const n=Math.hypot(...v);return n>1e-6?v.map(x=>x/n):null;},cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+ function piecePose(rows,clock,order){
+  let lo=0,hi=rows.length;while(lo<hi){const m=(lo+hi)>>>1;if(rows[m][0]<clock||rows[m][0]===clock&&rows[m][1]<=order)lo=m+1;else hi=m;}
+  const a=rows[lo-1],b=rows[lo];if(!a||!Number.isFinite(a[2]))return null;
+  let position=a.slice(2,5),forward=a.slice(5,8),up=a.slice(8,11);
+  if(b&&clock>a[0]&&b[0]-a[0]<=PIECE_STEP&&Number.isFinite(b[2])){
+   const k=(clock-a[0])/(b[0]-a[0]),mix=(i,n)=>a.slice(i,i+n).map((v,j)=>v+(b[i+j]-v)*k);position=mix(2,3);
+   const f=unit(mix(5,3)),u=f&&mix(8,3),along=u&&u[0]*f[0]+u[1]*f[1]+u[2]*f[2],v=u&&unit(u.map((x,i)=>x-f[i]*along));if(v){forward=f;up=v;}
+  }
+  return {position,orientation:{forward,left:cross(up,forward),up},scale:a[11]};
+ }
+ function wreckage(data,clock,order=Infinity){
+  const key=[clock,order],out=[];
+  for(const t of data?.wreckage||[]){if(!before(t.start,key)||t.end&&before(t.end,key))continue;const pose=piecePose(t.rows,clock,order);if(pose)out.push({id:t.id,datum:t.datum,tagIndex:t.tagIndex,mapHash:data.mapHash,bodyVitality:1,source:'recorded-wreckage',...pose});}
+  return out;
+ }
  function sample(data,clock,order=Infinity,variant=null,showSpawnPoints=false){const key=[clock,order],objects=[],replaced=[];
   for(const t of data?.objects||[]){if(t.scenarioPlacement)replaced.push(t.scenarioPlacement.kind+':'+t.scenarioPlacement.index);if(!before(t.start,key)||t.end&&before(t.end,key)||t.destroyed&&before(t.destroyed,key))continue;const pose=latest(t.poses,key),attachment=latest(t.attachments,key);if(attachment?.parent||!pose?.position||pose.saturated||!pose.position.every(Number.isFinite))continue;objects.push({id:t.id,datum:t.datum,tagIndex:t.tagIndex,tagPath:t.tagPath,mapHash:data.mapHash,scenarioPlacement:t.scenarioPlacement,bodyVitality:bodyVitality(t,key),...pose});}
-  const state={objects,replaced:[...new Set(replaced)],responses:(data?.responses||[]).filter(e=>before(e.key,key)),clock,order,showSpawnPoints,spawnPointsFallback:showSpawnPoints&&variant?.scene?.status==='no-overrides'};
+  const state={objects,wreckage:wreckage(data,clock,order),replaced:[...new Set(replaced)],responses:(data?.responses||[]).filter(e=>before(e.key,key)),clock,order,showSpawnPoints,spawnPointsFallback:showSpawnPoints&&variant?.scene?.status==='no-overrides'};
   const variants=root.HaloMapVariant||(typeof module!=='undefined'&&module.exports?require('./map-variant.js'):null),result=variant&&variants?variants.merge(state,variant,clock,order):state;
   const support=retainedCrates(variant,key,result.replaced);if(support.length)result.support=support;
+  teleporterInputs(result.objects,variant,key);
   if(showSpawnPoints&&variants)result.objects.push(...variants.spawnPoints(variant));return result;
  }
  // Unchanged authored crates of the film's map variant (map-variant.js keeps them out of state.objects: the map pass

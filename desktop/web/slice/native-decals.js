@@ -137,21 +137,49 @@ export function decalEdgeReach(a,b){
 // axes = [u, v, F] (unit), half = [hu, hv]. The hit triangle (closest to hit) sets which winding faces the projector, because
 // the collision winding is not trusted. A surface here is a set of coplanar triangles (native: one convex collision surface),
 // reached once; coplanarOnly = system flag 0x10 (a neighbour must have the parent's normal within 0.0001 per component).
+// triangles: [[a, b, c], ...], or the flat {data, count} of a map query (9 numbers a triangle). Vertices, edges and planes are
+// matched by their quantised values through integer hash tables (12-13: text keys were 70% of a seek's longest frame).
 const DECAL_SURFACE_LIMIT=128,DECAL_EDGE_QUANTUM=1e4,DECAL_PLANE_QUANTUM=1e3;
+// Interns tuples of whole numbers: id(a, b, c, d) = the tuple's index in order of first use.
+class TupleTable{
+ constructor(){this.mask=1023;this.slots=new Int32Array(1024);this.keys=new Int32Array(2048);this.size=0;}
+ clear(){this.slots.fill(0);this.size=0;}
+ slot(a,b,c,d){let h=Math.imul(a,0x9E3779B1)^Math.imul(b,0x85EBCA77)^Math.imul(c,0xC2B2AE3D)^Math.imul(d,0x27D4EB2F);h^=h>>>15;h=Math.imul(h,0x2C1B3C6D);return (h^h>>>13)&this.mask;}
+ id(a,b,c,d){
+  const K=this.keys;let at=this.slot(a,b,c,d),n;
+  while(n=this.slots[at]){const o=(n-1)*4;if(K[o]===a&&K[o+1]===b&&K[o+2]===c&&K[o+3]===d)return n-1;at=at+1&this.mask;}
+  const index=this.size++,o=index*4;
+  if(o+4>this.keys.length){const grown=new Int32Array(this.keys.length*2);grown.set(this.keys);this.keys=grown;}
+  this.keys[o]=a;this.keys[o+1]=b;this.keys[o+2]=c;this.keys[o+3]=d;this.slots[at]=index+1;
+  if(this.size*2>this.slots.length){this.slots=new Int32Array(this.slots.length*2);this.mask=this.slots.length-1;
+   for(let i=0;i<this.size;i++){const k=i*4;let s=this.slot(this.keys[k],this.keys[k+1],this.keys[k+2],this.keys[k+3]);while(this.slots[s])s=s+1&this.mask;this.slots[s]=i+1;}}
+  return index;
+ }
+}
+const decalVertices=new TupleTable(),decalPlanes=new TupleTable(),decalEdges=new TupleTable();
+const PREPARE_MS=1,PREPARE_LIMIT=6144;
 export function unfoldDecalTriangles(triangles,center,axes,half,cosCull,cosClamp,hit=center,{coplanarOnly=false}={}){
- const [u,v,F]=axes,positions=[],uvs=[],tris=[];
+ const [u,v,F]=axes,positions=[],uvs=[],tris=[],flat=triangles.data??null,total=flat?triangles.count:triangles.length;
  let hitIndex=-1,nearest=Infinity;
- for(const [a,b,c] of triangles){const tn=cross(sub(b,a),sub(c,a)),l=Math.hypot(...tn);if(!(l>0))continue;
-  const d=pointTriangleDistance(hit,a,b,c);tris.push({p:[a,b,c],n:[tn[0]/l,tn[1]/l,tn[2]/l]});if(d<nearest){nearest=d;hitIndex=tris.length-1;}}
+ for(let index=0;index<total;index++){let a,b,c;
+  if(flat){const o=index*9;a=[flat[o],flat[o+1],flat[o+2]];b=[flat[o+3],flat[o+4],flat[o+5]];c=[flat[o+6],flat[o+7],flat[o+8]];}else [a,b,c]=triangles[index];
+  const tn=cross(sub(b,a),sub(c,a)),l=Math.hypot(tn[0],tn[1],tn[2]);if(!(l>0))continue;
+  tris.push({p:[a,b,c],N:[tn[0]/l,tn[1]/l,tn[2]/l],keys:null,plane:null});
+  // Nearest triangle to the hit; one whose box is already farther than the nearest found cannot be it.
+  let gap=0;for(let k=0;k<3;k++){const low=Math.min(a[k],b[k],c[k])-hit[k],high=hit[k]-Math.max(a[k],b[k],c[k]),g=low>high?low:high;if(g>gap)gap=g;}
+  if(gap>nearest+1e-6)continue;
+  const d=pointTriangleDistance(hit,a,b,c);if(d<nearest){nearest=d;hitIndex=tris.length-1;}}
  const result={positions,uvs,hitDistance:nearest,surfaces:0,clamped:0};
  if(hitIndex<0)return result;
- const side=Math.sign(dot(tris[hitIndex].n,F))||1,q=x=>Math.round(x*DECAL_EDGE_QUANTUM),vertexKey=p=>q(p[0])+','+q(p[1])+','+q(p[2]);
- const edges=new Map(),planes=new Map();
- tris.forEach((t,i)=>{
-  t.N=[-side*t.n[0],-side*t.n[1],-side*t.n[2]];t.keys=t.p.map(vertexKey);
-  const planeKey=t.N.map(x=>Math.round(x*DECAL_PLANE_QUANTUM)).join(',')+'|'+Math.round(dot(t.N,t.p[0])*DECAL_PLANE_QUANTUM);
-  let plane=planes.get(planeKey);if(!plane)planes.set(planeKey,plane={triangles:[],projection:null});plane.triangles.push(i);t.plane=plane;
-  for(let e=0;e<3;e++){const a=t.keys[e],b=t.keys[(e+1)%3],id=a<b?a+'|'+b:b+'|'+a;let list=edges.get(id);if(!list)edges.set(id,list=[]);list.push(i);}});
+ const side=Math.sign(dot(tris[hitIndex].N,F))||1,q=x=>Math.round(x*DECAL_EDGE_QUANTUM)|0,r=x=>Math.round(x*DECAL_PLANE_QUANTUM)|0;
+ decalVertices.clear();decalPlanes.clear();decalEdges.clear();
+ const planes=[],edges=[],edgeOf=(a,b)=>a<b?decalEdges.id(a,b,0,0):decalEdges.id(b,a,0,0);
+ for(let i=0;i<tris.length;i++){const t=tris[i],N=t.N;
+  N[0]*=-side;N[1]*=-side;N[2]*=-side;
+  const k=t.keys=[0,0,0];for(let e=0;e<3;e++){const p=t.p[e];k[e]=decalVertices.id(q(p[0]),q(p[1]),q(p[2]),0);}
+  const id=decalPlanes.id(r(N[0]),r(N[1]),r(N[2]),r(dot(N,t.p[0])));
+  const plane=planes[id]??={triangles:[],projection:null};plane.triangles.push(i);t.plane=plane;
+  for(let e=0;e<3;e++)(edges[edgeOf(k[e],k[(e+1)%3])]??=[]).push(i);}
  const first=tris[hitIndex];let axis=cross(F,first.N),length=Math.hypot(...axis);
  if(!(length>1e-6)){axis=cross(v,first.N);length=Math.hypot(...axis);}
  if(!(length>0))return result;
@@ -165,7 +193,7 @@ export function unfoldDecalTriangles(triangles,center,axes,half,cosCull,cosClamp
    for(let e=0;e<3;e++){
     const A=t.p[e],B=t.p[(e+1)%3];if(!(.5>decalEdgeReach(local(A),local(B))))continue;
     const a=t.keys[e],b=t.keys[(e+1)%3];
-    for(const other of edges.get(a<b?a+'|'+b:b+'|'+a)){
+    for(const other of edges[edgeOf(a,b)]){
      const o=tris[other];if(o.plane===plane||o.plane.projection||queue.length>=DECAL_SURFACE_LIMIT)continue;
      if(coplanarOnly&&[0,1,2].some(k=>!(1e-4>Math.abs(o.N[k]-t.N[k]))))continue;
      const E=sub(B,A),el=Math.hypot(...E);if(!(el>0))continue;
@@ -428,6 +456,7 @@ export class NativeDecals{
   };
   if(impactScene.timeline)collect(impactScene.timeline.records);
   if(impactScene.decalRecords?.length)collect(impactScene.decalRecords);
+  if(!pendingLighting)this.prepareAhead(impactScene,clock);
   const fill=updateDecalGeometry;
   const rebuildFixed=this.fixedRevision!==scenario.revision;this.fixedRevision=scenario.revision;
   for(const [batchKey,batch] of this.atlasBatches){
@@ -447,6 +476,23 @@ export class NativeDecals{
   return this.state={status:'ready',visible,cached:this.decals.size,pendingLighting,lit:this.litCount??0,
    scenario:{placements:scenario.placements.length,decals:scenario.count??0,complete:scenario.complete,draws:scenario.byBatch.size,atlasPages:this.atlasBatches.size,...(scenario.unavailable?{unavailable:scenario.unavailable}:{}),...(this.atlasError?{atlasError:this.atlasError}:{})},
    unsupported:Object.fromEntries(this.unsupported),approximations:APPROXIMATIONS,source:'tag_test decals.cpp 0x1405EB160/0x1405EAD60/0x1405E9E10, scenario 0x1405ECF10/0x1405EDF70; decal_fx.hlsl_include'};
+ }
+ // Builds the film's other decals a little at a time (PREPARE_MS a picture, nearest after clock first, then from the start), so
+ // a jump finds its decals built instead of creating up to maxLifeTicks of them in one picture. Nothing drawn depends on it.
+ prepareAhead(impactScene,clock){
+  const lists=[impactScene.timeline?.records,impactScene.decalRecords].filter(r=>r?.length);let a=this.ahead;
+  if(!a||a.lists.length!==lists.length||a.lists.some((r,i)=>r!==lists[i]||a.counts[i]!==r.length))a=this.ahead={lists,counts:lists.map(r=>r.length),list:0,at:-1,done:0};
+  if(a.list>=lists.length||this.decals.size>=PREPARE_LIMIT)return;
+  const until=performance.now()+PREPARE_MS;
+  do{
+   const records=a.lists[a.list];
+   if(a.at<0){let lo=0,hi=records.length;while(lo<hi){const mid=(lo+hi)>>1;if(records[mid].key[0]<clock)lo=mid+1;else hi=mid;}a.at=lo;a.done=0;}
+   const record=records[a.at%records.length],definition=this.definitions.get(record.effectTag?.id),parts=definition?this.decalParts(definition):null;
+   if(parts?.length){let schedule=null;
+    for(const {part,eventIndex,partIndex} of parts){const key=record.id+':'+eventIndex+':'+partIndex;if(this.decals.has(key))continue;
+     schedule??=effectEventSchedule(definition,record.rngKey);const decals=this.createImpact(record,definition,part,schedule.events[eventIndex]?.start??0,key);if(decals===undefined)return;this.decals.set(key,decals);}}
+   a.at++;if(++a.done>=records.length){a.list++;a.at=-1;}
+  }while(a.list<a.lists.length&&this.decals.size<PREPARE_LIMIT&&performance.now()<until);
  }
  // Scenario decals are created once, after the map collision and (for pre-lighting decals) the
  // map lighting query are available; byBatch holds them per material batch at full age fade.

@@ -12,13 +12,15 @@ import {NativeDynamicLights,viewScaleFromCamera} from './native-dynamic-lights.j
 // neutral script/display controls, and replay-driven viewer update events. Keep this
 // distinction visible; it is not a native frame checkpoint or parity claim.
 export class AuthoredLightingPlayback {
- constructor(renderer,local,refresh=()=>{}){
+ // objects: the object lighting the world began loading with the scene (local-world.js), else one is made here.
+ static objectLighting(local){return window.HaloPrototype?.objectLighting===false?null:new NativeObjectLighting(local);}
+ constructor(renderer,local,refresh=()=>{},objects=undefined){
   this.renderer=renderer;this.local=local;this.api=(window.HaloHost||window.parent);this.refresh=refresh;
   this.frames=new NativeFrameState();this.world=new NativeWorldPass(renderer,{getBuffers:()=>{const ldr=this.post?.targets?.get('sceneLdr'),hdr=this.post?.targets?.get('sceneHdr');return ldr&&hdr?{ldr,hdr}:null;}});
   this.post=new this.api.Halo3Postprocess(renderer.getContext(),{deferCompilation:true});this.sequence=0;
   // Objects require their authored albedo, probes and BRDF independently of
   // the baked map. Keep an explicit diagnostic opt-out, not a generic default.
-  this.objects=window.HaloPrototype?.objectLighting===false?null:new NativeObjectLighting(local);
+  this.objects=objects===undefined?AuthoredLightingPlayback.objectLighting(local):objects;
   this.exposureClock=new ViewerExposureClock();
   // Per-tick exposure targets of forward playback for the seek replay (viewer-exposure-state.js).
   // HaloPrototype.exposureSeekReplay=false restores the converged seed alone.
@@ -141,6 +143,7 @@ export class AuthoredLightingPlayback {
  }
  cancelExposurePreparation(reason='Viewer exposure preparation cancelled'){
   const request=this.exposurePreparation;if(!request)return;
+  if(request.state==='preparing')this.lastSeedCancel={at:performance.now(),clock:request.timings.clock,holdUntil:request.holdUntil??0};
   request.abort.abort();if(request.token)this.post.cancelExposureReadback(request.token);request.state='cancelled';request.reason=reason;request.timings.phase='cancelled';request.timings.elapsedMs=performance.now()-request.timings.startedAt;
   this.exposurePreparation=null;this.forceFreshExposure=!this.view;
  }
@@ -250,6 +253,15 @@ export class AuthoredLightingPlayback {
   // converged limit. HaloPrototype.exposureCarryFirstFrame=false restores the hold.
   const carry=!!this.view&&globalThis.window?.HaloPrototype?.exposureCarryFirstFrame!==false;
   const request={target,carry,exposureClock:clock,state:'preparing',abort:new AbortController(),timings:{startedAt:performance.now(),phase:'native-first-use',clock:world.clock,viewKey:world.viewKey??'viewer'}};this.exposurePreparation=request;
+  // Held first picture (12-13): the carried frame differs from the seeded one by the exposure change between the two views
+  // (measured up to 25%, shown 70-110 ms: one brightness step after each seek). While the film is stopped the host is asked
+  // to keep the old picture until the seeded frame, for at most exposureHoldMs (preview.js sends presentationHoldMs with the
+  // carried frame; the host draws it for the seed's meter and shows nothing). Not during playback (the picture would freeze)
+  // and not while seeks follow one another (an unfinished seed of another tick was dropped under 300 ms ago, a drag on the
+  // timeline: each carried frame shows at once, as before). A request
+  // that replaces one of the same tick keeps that one's limit. HaloPrototype.exposureHoldMs=0: the carried frame shows at once.
+  {const holdMs=carry?Math.max(0,Math.min(500,Number(globalThis.window?.HaloPrototype?.exposureHoldMs??250)||0)):0,last=this.lastSeedCancel,now=request.timings.startedAt,host=globalThis.window?.HaloHost||globalThis.window?.parent;
+   request.holdUntil=!holdMs||host?.HaloTransport?.running?0:last&&now-last.at<300?(last.clock!==world.clock?0:last.holdUntil||now+holdMs):now+holdMs;request.timings.holdMs=request.holdUntil?Math.round(request.holdUntil-now):0;}
   this.status.freshDrawTimings=request.timings;const history=this.status.freshDrawHistory??=[];if(history.length>=8)history.splice(1,1);history.push(request.timings);
   const check=()=>{if(this.disposed||request.abort.signal.aborted||this.exposurePreparation!==request)throw Error('Viewer exposure preparation cancelled');};
   const measure=async()=>{
@@ -305,6 +317,8 @@ export class AuthoredLightingPlayback {
   }
   start();return false;
  }
+ // Milliseconds the host may still keep the old picture in place of the carried frame being presented now (0: show it).
+ presentationHoldMs(){const r=this.exposurePreparation;return r&&r.state!=='ready'&&r.carry===true&&r.holdUntil?Math.max(0,r.holdUntil-performance.now()):0;}
  collectExposureReadback(clock,seekEpoch=null){
   if(this.disposed||this.post.disposed||this.post.contextInvalidated||this.renderer.getContext?.()?.isContextLost?.()||!this.view||this.exposurePreparation||globalThis.window?.HaloPrototype?.asyncExposure===false)return;
   // Drain the committed queue before viewport changes, depth captures, shadow
@@ -327,19 +341,19 @@ export class AuthoredLightingPlayback {
   // the pending seed untouched.
   const carried=hold||!!request&&request.state!=='ready'&&request.carry===true&&!!this.view;
   if(request&&request.state!=='ready'&&!carried)throw Error(request.reason||'Prepared viewer exposure required before rendering');
-  const checkpoint=carried?this.frames.snapshot():null;
+  const checkpoint=carried?this.frames.snapshot():null;let seedRequest=null;
   if(carried)request=null;
   else if(request&&world.clock!==request.timings.clock){
    // Playback moved on while the seed completed: restore at the seed's
    // target tick, then this frame is ordinary per-tick playback from it.
-   this.commitExposureSeed(request.context);request.timings.phase='committed-before-playback-frame';
+   this.commitExposureSeed(request.context);request.timings.phase='committed-before-playback-frame';seedRequest=request;
    this.exposurePreparation=null;this.forceFreshExposure=false;request=null;
   }
   const context=request?.context??this.frameContext(camera,effectTime,environment,world,target,carried),{data,location,timing,input,output}=context;
    // A prepared context may originate from a pending frame. Attribute its
    // final submission to the active completed frame, never the old request.
    context.mapOptions.drawPhaseTimings=world.drawPhaseTimings??null;
-  if(context.fresh){if(!request)throw Error('Prepared viewer exposure required before rendering');this.commitExposureSeed(context);}
+  if(context.fresh){if(!request)throw Error('Prepared viewer exposure required before rendering');this.commitExposureSeed(context);seedRequest=request;}
   if(!carried){this.exposureClock=context.exposureClock;this.location=location;}
   const freshTimings=request?.timings;
   const cameraState=this.frames.views.get('viewer').cameraState;
@@ -362,6 +376,32 @@ export class AuthoredLightingPlayback {
    // stops 0.3-0.4 above MCC's while meter and target matched. Ticks without a draw (or with a busy meter) are caught
    // up here with the newest meter reading. A seek / view switch (fresh seed) restarts the count.
    // HaloPrototype.exposureStepPerTick=false restores one update per draw.
+   // Exposure glide (12-13): a seed that commits after its carried frame reached the screen (a seek during playback, the
+   // end of a drag on the timeline, a hold that ran out) changed the picture's brightness in one step (measured 57 -> 42
+   // on a played seek). The first seeded frame now starts at the carried frame's exposure and the difference goes to zero
+   // over exposureGlideMs (smoothstep, wall time). It is an offset on the display brightness stops of the frame's inputs
+   // (exposure and bloom threshold follow it; tiles keep lastInputs), so the committed camera state is the seed as before.
+   // Frames inside the glide are not measurements of the camera state's exposure: they take no meter request and make no
+   // camera update; the per-tick catch-up below runs those ticks afterwards. HaloPrototype.exposureGlideMs=0: one step.
+   let gliding=false;
+   if(!hold){
+    const now=performance.now(),glideMs=Math.max(0,Math.min(1000,Number(globalThis.window?.HaloPrototype?.exposureGlideMs??200)||0));
+    if(seedRequest){
+     const shown=this.lastCarried;this.lastCarried=null;this.exposureGlide=null;
+     if(glideMs&&shown&&shown.request===seedRequest&&!(seedRequest.holdUntil>now)){
+      const delta=Math.log2(shown.exposure/this.api.Halo3Exposure.frameFactors({...input.inputs,...cameraState}).exposure);
+      if(Number.isFinite(delta)&&Math.abs(delta)>.01)this.exposureGlide={delta,start:now,ms:glideMs};
+     }
+    }
+    const glide=this.exposureGlide,t=glide?(now-glide.start)/glide.ms:1;
+    if(glide&&!(t<1))this.exposureGlide=null;
+    else if(glide){
+     const offset=glide.delta*(1-t*t*(3-2*t));gliding=true;input.inputs={...input.inputs,brightnessStops:input.inputs.brightnessStops+offset};input.updateCamera=false;meterPending=false;
+     this.status.exposureGlide={delta:glide.delta,offset,frames:(this.status.exposureGlide?.delta===glide.delta?this.status.exposureGlide.frames:0)+1};
+     // A stopped film draws no further frame by itself.
+     if(!(globalThis.window?.HaloHost||globalThis.window?.parent)?.HaloTransport?.running&&!this.glideRefreshPending){this.glideRefreshPending=true;requestAnimationFrame(()=>{this.glideRefreshPending=false;if(!this.disposed)this.refresh();});}
+    }
+   }
    if(context.fresh||!Number.isInteger(this.exposureStepTick))this.exposureStepTick=timing.tick;
    input.updateSteps=1;
    if(input.updateCamera){
@@ -373,7 +413,7 @@ export class AuthoredLightingPlayback {
     const history=this.exposureHistory,historyKey=ViewerExposureHistory.key(world.exposureHistoryKey??world.viewKey??'viewer',this.local.exposure||1);
     input.exposureRecord=(tick,target,blendSpeed,delay,tickRate)=>history.record(historyKey,tick,target,blendSpeed,delay,tickRate);
    }
-   input.resourceId=carried?null:!meterPending&&(timing.advance||timing.fresh)?31+(this.sequence++%3):null;
+   input.resourceId=carried||gliding?null:!meterPending&&(timing.advance||timing.fresh)?31+(this.sequence++%3):null;
    this.status.meterPending=meterPending;this.status.exposureSteps=input.updateSteps;
    this.status.meterDeferredFrames=(this.status.meterDeferredFrames||0)+Number(meterPending);
    if(freshTimings)freshTimings.phase='final-submit';
@@ -405,7 +445,7 @@ export class AuthoredLightingPlayback {
    if(result?.motionBlur?.settle&&!this.blurSettlePending){this.blurSettlePending=true;requestAnimationFrame(()=>{this.blurSettlePending=false;if(!this.disposed)this.refresh();});}
    if(freshTimings){freshTimings.finalSubmitMs=performance.now()-finalStartedAt;freshTimings.elapsedMs=performance.now()-freshTimings.startedAt;freshTimings.phase='complete';}
   if(hold)return true;
-  if(carried){this.status.exposureCarriedFrames=(this.status.exposureCarriedFrames||0)+1;this.status.exposure=result.profile.exposure;return true;}
+  if(carried){this.status.exposureCarriedFrames=(this.status.exposureCarriedFrames||0)+1;this.status.exposure=result.profile.exposure;this.lastCarried={request:this.exposurePreparation,exposure:result.profile.exposure};return true;}
   this.exposurePreparation=null;this.forceFreshExposure=false;
   Object.assign(this.status,{mode:'authored-postprocess',unsupported:this.world.unsupported?.join('; ')||null,cameraHistory:'measured viewer checkpoint at first use, every seek and every view switch while the clock is held (native state is game state, render game globals; native update has no pause gate, seed = converged limit); carried through ordinary playback, camera cuts and player switches while the clock moves',exposureClock:'replay ticks; held redraws do not update',cameraUpdated:input.updateCamera,meterAudit:this.post.meterAudit??null,frames:(this.status.frames||0)+1,exposure:result.profile.exposure,alternateExposure:result.profile.alternateExposure,meterReadback:result.readback?.ready===true,location});
   return true;

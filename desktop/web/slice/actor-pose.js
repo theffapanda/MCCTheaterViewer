@@ -36,6 +36,9 @@ const window=env.window,embedded=env.embedded;
 const motionSource=env.motionSource??(()=>'local'),tileDraw=env.tileDraw??(()=>false);
 // env.machineSupport() -> MachineCollision | null (slice/machine-collision.js): device machines in their pose of a tick.
 const machineSupport=env.machineSupport??(()=>null);
+// env.placedSupport() -> {query(box, callback), key} | null (machine-physics-shapes.js createPlacedSupport): the physics
+// shapes of placed scenery, which the structure collision does not hold (a player on Blackout's wall shelves had no floor).
+const placedSupport=env.placedSupport??(()=>null);
 const data=env.data,mapData=env.mapData,mapMesh=env.mapMesh,mapCollision=env.mapCollision,collisionSource=env.collisionSource,bipedCamera=env.bipedCamera,playerGroundingIndex=env.playerGroundingIndex,weaponBundles=env.weaponBundles,animationLibrary=env.animationLibrary,actors=env.actors;
 const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z),q=()=>new T.Quaternion(),axisZ=v(0,0,1);
 let crouchTimelines=new Map(),crouchReplay=null;
@@ -63,7 +66,7 @@ function withBodyStance(frame,track,clock,library){const stance=bodyStance(track
 // while moving or airborne; its turns become the action's direction. A clip set without decoded
 // turns (dual wield, carry) faces the recorded aim, as before.
 const locomotionTimelines=new Map(),facingTimelines=new Map();let locomotionReplay=null,locomotionCamera=null,locomotionSource=null;
-let groundingReplay=null,groundingSource=null,groundingObjects=false,groundingMachines=null,groundingWorld=null,groundingIndex=null,groundingSampleKey=null;
+let groundingReplay=null,groundingSource=null,groundingObjects=false,groundingMachines=null,groundingPlaced=null,groundingWorld=null,groundingIndex=null,groundingSampleKey=null;
 const groundingTimelines=new Map();
 // Authored crates the map pass still draws (unchanged scenario placements, e.g. Citadel's Forge crates) are
 // neither in the authored collision world nor among the placed-object models, so players ran through them
@@ -100,12 +103,15 @@ function livingCollision(){
  // (whose motion has its own machine provider) had no floor on a machine: the motor called them airborne, so they held
  // the jump arc above it and the ground fit never ran. A query with no tick (the owner's motion, footsteps) gets none.
  // Limits: the machine's render triangles, not its collision model; only with an authored collision source.
- const source=collisionSource()??null,objects=typeof mapMesh().userData.environmentTriangles==='function',machines=machineSupport()??null;
- if(machines!==groundingMachines&&source===groundingSource&&objects===groundingObjects){groundingMachines=machines;groundingTimelines.clear();locomotionTimelines.clear();facingTimelines.clear();bodyPoseHistories.clear();legBaseMemo.clear();}
- if(source!==groundingSource||objects!==groundingObjects){groundingMachines=machines;
+ // Placed scenery with a physics model (placedSupport) is support in every query, with or without a tick: it does not move.
+ // Scenery only: crates keep the paths above (their drawn triangles), and scenery without a physics model stays unsolid.
+ // Only with an authored collision source, like the machines.
+ const source=collisionSource()??null,objects=typeof mapMesh().userData.environmentTriangles==='function',machines=machineSupport()??null,placed=placedSupport()??null;
+ if((machines!==groundingMachines||placed!==groundingPlaced)&&source===groundingSource&&objects===groundingObjects){groundingMachines=machines;groundingPlaced=placed;groundingTimelines.clear();locomotionTimelines.clear();facingTimelines.clear();bodyPoseHistories.clear();legBaseMemo.clear();}
+ if(source!==groundingSource||objects!==groundingObjects){groundingMachines=machines;groundingPlaced=placed;
   if(groundingWorld&&groundingWorld!==mapCollision())groundingWorld.mesh.geometry.dispose();
   groundingSource=source;groundingObjects=objects;groundingWorld=source?playerCollisionWorld(source):mapCollision();
-  if(groundingWorld!==mapCollision()){const world=groundingWorld,ma=new T.Vector3(),mb=new T.Vector3(),mc=new T.Vector3();world.mesh.userData.environmentTriangles=(box,callback)=>{mapMesh().userData.environmentTriangles?.(box,callback);authoredCrateTriangles(box,callback);
+  if(groundingWorld!==mapCollision()){const world=groundingWorld,ma=new T.Vector3(),mb=new T.Vector3(),mc=new T.Vector3();world.mesh.userData.environmentTriangles=(box,callback)=>{mapMesh().userData.environmentTriangles?.(box,callback);authoredCrateTriangles(box,callback);placedSupport()?.query(box,callback);
    const tick=world.tick;if(Number.isFinite(tick))machineSupport()?.box(box.min.toArray(),box.max.toArray(),tick,(a,b,c)=>callback(ma.fromArray(a),mb.fromArray(b),mc.fromArray(c),-1));};}
   groundingTimelines.clear();locomotionTimelines.clear();facingTimelines.clear();bodyPoseHistories.clear();legBaseMemo.clear();
  }
@@ -584,6 +590,36 @@ function filmOwnerAnchor(replay,slot){
  }catch{anchor=NATIVE_MOTION_ANCHOR;}
  nativeOwnerAnchors.set(replay,{slot,anchor,measured});return anchor;
 }
+// Teleporter sends in a life's film rows (halo3.dll 13FE3C -> 1408D0, native-player-motion.js sendTeleport): film row tick
+// -> {position: the arrival row, forward: the receiver's forward}. A send is a step no unit can move (faster than
+// TELEPORT_ROW_SPEED, the film sampler's own discontinuity speed) that ends within TELEPORT_ARRIVAL of a live receiver or
+// two-way (variant type 11 / 9) whose channel (sharedStorage) has another live sender or two-way (10 / 9): 13FE3C only
+// sends to such a partner (140194). Sandbox 0A388466: 51 sends, arrivals 0.00-1.05 wu from the receiver (0.29 typical:
+// 1406A8's placement), and on each the game_engine event 0:22 (teleporter used) of the film's player is on the row's tick.
+// The departure is not tested against the sender boundary (39959C): one of those 51 left from 33 wu off every placed sender.
+const TELEPORT_ROW_SPEED=60,TELEPORT_ARRIVAL=1.5;
+const filmTeleportTables=new WeakMap();
+function filmTeleports(replay,track){
+ let byTrack=filmTeleportTables.get(replay);if(!byTrack)filmTeleportTables.set(replay,byTrack=new Map());
+ let table=byTrack.get(track.id);if(table)return table;table=new Map();byTrack.set(track.id,table);
+ const variant=replay.mapVariant,scene=variant?.status==='decoded'?variant.scene:null;if(!scene)return table;
+ const before=(a,b)=>a[0]<b[0]||a[0]===b[0]&&(a[1]??0)<=(b[1]??0),lives=new Map((variant.runtime?.objects||[]).map(t=>[t.variantIndex,t]));
+ const live=(p,key)=>{const t=lives.get(p.variantIndex);return !t||before(t.start,key)&&!(t.end&&before(t.end,key));};
+ const placed=[...(scene.objects||[]),...(scene.retainedDefaults||[])].filter(p=>[9,10,11].includes(p.properties?.type)&&Array.isArray(p.position)&&Array.isArray(p.forward));
+ if(!placed.length)return table;
+ const rows=track.positions||[],rate=replay.rate?.value??60;
+ for(let i=1;i<rows.length;i++){
+  // Rows of one tick (several ordered updates) count as a one-tick step; the arrival is that tick's last row.
+  const a=rows[i-1];let b=rows[i];if(a[7]||b[7]||b[0]<a[0])continue;
+  const step=Math.hypot(b[3]-a[3],b[4]-a[4],b[5]-a[5]);if(!(step*rate/Math.max(1,b[0]-a[0])>TELEPORT_ROW_SPEED))continue;
+  for(let j=i+1;j<rows.length&&rows[j][0]===b[0]&&!rows[j][7];j++)b=rows[j];
+  const key=[b[0],b[1]];let receiver=null,nearest=TELEPORT_ARRIVAL;
+  for(const p of placed){if(p.properties.type===10||!live(p,key))continue;const d=Math.hypot(b[3]-p.position[0],b[4]-p.position[1],b[5]-p.position[2]);if(d<nearest){nearest=d;receiver=p;}}
+  if(!receiver||!placed.some(p=>p!==receiver&&p.properties.type!==11&&p.properties.sharedStorage===receiver.properties.sharedStorage&&live(p,key)))continue;
+  table.set(b[0],{position:b.slice(3,6),forward:[...receiver.forward]});
+ }
+ return table;
+}
 // One simulation per life, shared by the first-person eye and (for the film owner) the body pose inputs.
 // A landing in progress at a tick (motor M +0x20 != -1, for the half-time state-change blend of the locomotion timeline):
 // the owner simulation's own landing (class and length from the impact speed, unit +0x554), else the facing timeline's.
@@ -689,7 +725,7 @@ function ownerLunges(replay,track,timeline,sampling,rate){
 let nativeMotionSerial=0;
 function nativeMotionEntry(track){
  const replay=(window.HaloHost||window.parent).HALO_REPLAY,owner=filmOwnerSlot(replay)===track.slot,anchoring=owner?filmOwnerAnchor(replay,track.slot):NATIVE_MOTION_ANCHOR_OTHER;
- const collision=livingCollision(),machines=machineSupport(),key=[replay,collision,machines];
+ const collision=livingCollision(),machines=machineSupport(),key=[replay,collision,machines,placedSupport()??null];
  if(!nativeMotionKey||key.some((x,i)=>x!==nativeMotionKey[i])){nativeMotions.clear();nativeMotionKey=key;}
  let entry=nativeMotions.get(track.id);
  // The owner's life waits for the push table (one fetch per session); the caller reads the film rows meanwhile.
@@ -728,10 +764,12 @@ function nativeMotionEntry(track){
    // Limits: render triangles, not the machine's collision model; the surface carries no velocity (native-player-motion.js).
    const triangles=(lo,hi,visit,tick)=>{nativeMotionBox.min.set(lo[0],lo[1],lo[2]);nativeMotionBox.max.set(hi[0],hi[1],hi[2]);tree.queryTriangles(nativeMotionBox,(a,b,c)=>visit([a.x,a.y,a.z],[b.x,b.y,b.z],[c.x,c.y,c.z],true));if(machines)machines.box(lo,hi,tick,(a,b,c)=>visit(a,b,c,true));};
    const anchor=t=>(window.HaloHost||window.parent).HaloPlayback.sampleTrack(track,t,sampling)?.position??null;
+   // Teleporter sends: the film shows the arrival on its row; the owner's rows trail the engine's unit by the anchor lag.
+   const sends=filmTeleports(replay,track),teleport=sends.size?t=>sends.get(t+(anchoring.lag|0))??null:null;
    const bipedTag=owner?hostedUnitTag(replay,track):null,hosted=Number.isInteger(bipedTag)&&!!hostedBridge(replay);
    // Hosted: the engine's body carries no anchor (the film rows are the host's delayed view of it).
-   if(hosted){const pose=nativeMotionPose(track);entry={motion:new NativePlayerMotion(begin,inputs,{triangles,pose,rate,hosted:true,start:overridden?{position:[...first],velocity:[...override.velocity],yaw:startYaw,grounded:true}:{position:[...first],yaw:startYaw}}),blend:0,last:(track.end?.[0]??Infinity)-1,bipedTag,poseLocal:pose?.offsets??null};}
-   else entry={motion:new NativePlayerMotion(begin,inputs,{triangles,pushes:pushTable?livingPushes(replay,track,pushTable):null,melee:owner&&window.HaloPrototype?.livingMeleeLunge!==false?ownerLunges(replay,track,timeline,sampling,rate):null,pose:nativeMotionPose(track),anchor,anchorRate:owner?window.HaloPrototype?.nativeMotionRate??anchoring.rate:anchoring.rate,anchorLag:anchoring.lag,anchorDeadband:window.HaloPrototype?.nativeMotionDeadband??anchoring.deadband,anchorVerticalDeadband:owner?window.HaloPrototype?.nativeMotionVerticalDeadband??anchoring.vertical??null:null,rate,start:{position:[...first],yaw:startYaw}}),blend:0,last:(track.end?.[0]??Infinity)-1};
+   if(hosted){const pose=nativeMotionPose(track);entry={motion:new NativePlayerMotion(begin,inputs,{triangles,pose,rate,hosted:true,teleport,start:overridden?{position:[...first],velocity:[...override.velocity],yaw:startYaw,grounded:true}:{position:[...first],yaw:startYaw}}),blend:0,last:(track.end?.[0]??Infinity)-1,bipedTag,poseLocal:pose?.offsets??null};}
+   else entry={motion:new NativePlayerMotion(begin,inputs,{triangles,pushes:pushTable?livingPushes(replay,track,pushTable):null,melee:owner&&window.HaloPrototype?.livingMeleeLunge!==false?ownerLunges(replay,track,timeline,sampling,rate):null,pose:nativeMotionPose(track),anchor,anchorRate:owner?window.HaloPrototype?.nativeMotionRate??anchoring.rate:anchoring.rate,anchorLag:anchoring.lag,anchorDeadband:window.HaloPrototype?.nativeMotionDeadband??anchoring.deadband,anchorVerticalDeadband:owner?window.HaloPrototype?.nativeMotionVerticalDeadband??anchoring.vertical??null:null,rate,teleport,start:{position:[...first],yaw:startYaw}}),blend:0,last:(track.end?.[0]??Infinity)-1};
    entry.movementTraits=traits.unresolved;
   }catch(error){entry={error:error.message};}
   entry.serial=++nativeMotionSerial;nativeMotions.set(track.id,entry);
@@ -830,6 +868,14 @@ function nativeMotionPoseOffsets(trackId,from,to){
  const out={};for(let t=from;t<=to;t++){try{out[t]=offsets(t);}catch{out[t]=null;}}
  return {simulated:entry?.motion?entry.motion.begin+entry.motion.length-1:null,offsets:out};
 }
+// The simulated state (position, velocity) of a life at a whole tick when a simulation or its mirror already covers it;
+// never starts or advances one. Null otherwise.
+function simulatedPlayerState(track,tick){
+ if(window.HaloPrototype?.nativePlayerMotion===false||!track)return null;
+ const mirror=shippedMotions.get(track.id),shipped=mirror?.motion&&mirror.lifetime===track.lifetime?mirror.motion.stateAt(tick):null;if(shipped)return shipped;
+ const entry=nativeMotions.get(track.id),motion=entry&&!entry.error?entry.motion:null;
+ return motion&&tick>=motion.begin&&tick<motion.begin+motion.length?motion.stateAt(tick):null;
+}
 function nativeMotionTracks(){
  const now=performance.now(),ids=[];for(const [id,at] of motionWatch){if(now-at>MOTION_WATCH_MS)motionWatch.delete(id);else ids.push(id);}
  const resend={};for(const id of ids){const mirror=shippedMotions.get(id);if(mirror&&mirror.resend!==false&&mirror.resend!=null)resend[id]=mirror.resend;}
@@ -844,7 +890,7 @@ function nativeMotionShipment(ids,clock,tracks){
   let status=null;try{nativePlayerPosition(track,clock,null);status=window.slicePreview.nativePlayerMotion;}catch(error){byTrack[id]={id:track.id,status:'failed',reason:String(error?.message??error),lifetime:track.lifetime,serial:null,begin:null,last:null,rows:null};continue;}
   const entry=nativeMotions.get(track.id),motion=entry?.motion??null;
   const record={id:track.id,status:status?.status??'unknown',reason:status?.reason??null,remaining:status?.remaining??null,lifetime:track.lifetime,serial:entry?.serial??null,begin:motion?.begin??null,length:motion?.length??null,last:entry?.last??null,owner:replay?filmOwnerSlot(replay)===track.slot:false,anchor:status?.anchor??null,rows:null};
-  if(motion){const from=Number.isInteger(entry.sent)&&entry.sent<=motion.length?entry.sent:0,rows=motion.rows(from);if(rows.count>0){record.rows=rows;transfer.push(rows.positions.buffer,rows.velocities.buffer,rows.facings.buffer,rows.bodies.buffer,rows.programs.buffer,rows.groundeds.buffer,rows.impacts.buffer,rows.landings.buffer,rows.requests.buffer);}entry.sent=motion.length;}
+  if(motion){const from=Number.isInteger(entry.sent)&&entry.sent<=motion.length?entry.sent:0,rows=motion.rows(from);if(rows.count>0){record.rows=rows;transfer.push(rows.positions.buffer,rows.velocities.buffer,rows.facings.buffer,rows.bodies.buffer,rows.programs.buffer,rows.groundeds.buffer,rows.impacts.buffer,rows.landings.buffer,rows.requests.buffer,rows.teleports.buffer);}entry.sent=motion.length;}
   byTrack[id]=record;
  }
  return {clock,byTrack,transfer};
@@ -949,6 +995,6 @@ function prefillTimelines(budgetMs=4,clock=null){
  return {state:order.length?'filling':'complete',filled,remaining:order.length};
 }
 const prefillStatus=()=>({...prefill.stats,created:prefill.created.size,done:prefill.done.size,lives:prefill.lives?.length??0,ticks:prefill.ticks});
-return {prefillTimelines,prefillStatus,crouchTimelineFor,bodyStance,withBodyStance,livingCollision,bodyAirborne,bodyPoseAirborne,nativeLegBase,bodyLandingBlend,groundFitTimeline,applyGroundFit,nativeLocomotion,bodyPoseHistory,rewindOwnerSim,bodyInputsAt,nativeBodyFacing,eliteStance,bodyUnitAction,unitHeatSpan,filmOwnerSlot,nativeMotionEntry,nativeMotionPose,nativeMotionPoseOffsets,ownerSimMotion,ownerSimTag,withOwnerSim,nativePlayerPosition,nativeMotionTracks,nativeMotionShipment,nativeMotionResend,acceptNativeMotion,motionStats,shippedMotions,marker,rowAt,poseStandardBody,
+return {simulatedPlayerState,prefillTimelines,prefillStatus,crouchTimelineFor,bodyStance,withBodyStance,livingCollision,bodyAirborne,bodyPoseAirborne,nativeLegBase,bodyLandingBlend,groundFitTimeline,applyGroundFit,nativeLocomotion,bodyPoseHistory,rewindOwnerSim,bodyInputsAt,nativeBodyFacing,eliteStance,bodyUnitAction,unitHeatSpan,filmOwnerSlot,nativeMotionEntry,nativeMotionPose,nativeMotionPoseOffsets,ownerSimMotion,ownerSimTag,withOwnerSim,nativePlayerPosition,nativeMotionTracks,nativeMotionShipment,nativeMotionResend,acceptNativeMotion,motionStats,shippedMotions,marker,rowAt,poseStandardBody,
  get locomotionSource(){return locomotionSource;},get groundingTimelines(){return groundingTimelines;},get facingTimelines(){return facingTimelines;},get locomotionTimelines(){return locomotionTimelines;}};
 }

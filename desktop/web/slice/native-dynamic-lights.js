@@ -129,8 +129,9 @@ export function lightColor(definition,ageSeconds,objectInput){
  const color=definition.Color,intensity=definition.Intensity;
  const input=(p,key,fallback)=>named(p?.[key])?objectInput?.(p[key].text):fallback;
  if((intensity?.OutputModifier?.value??0)!==0||(color?.OutputModifier?.value??0)!==0)return {unresolved:'light-function-output-modifier'};
- // The light evaluators' input clamp (1406D0DE0 / 1406D1600) is untraced; tag curves clamp as elsewhere.
- const x=clamp01(ageSeconds),cb=color.Function.Data.base64,ib=intensity.Function.Data.base64;
+ // Not capped at 1 s: an attachment light's age is the game time, so flickering lights keep flickering. Measured in MCC:
+ // spike rifle, 21 shots, the light's colour follows the uncapped game time.
+ const x=Math.max(0,ageSeconds),cb=color.Function.Data.base64,ib=intensity.Function.Data.base64;
  let cx,cr,ix,ir;
  try{cx=input(color,'InputVariable',x);cr=input(color,'RangeVariable',.5);ix=input(intensity,'InputVariable',x);ir=input(intensity,'RangeVariable',.5);}catch{return {unresolved:'light-function-object-input'};}
  if(![cx,cr,ix,ir].every(Number.isFinite))return {unresolved:'light-function-object-input'};
@@ -160,7 +161,10 @@ export class FireIndex {
    if(!Number.isInteger(slot)||slot<0||slot>3){missing('firing-weapon-slot');continue;}
    if(!Number.isInteger(shot.weaponTagIndex)||!Number.isInteger(shot.barrel)||shot.barrel<0){missing('firing-weapon-or-barrel');continue;}
    const id=track.id+'|'+shot.weaponTagIndex+'|'+slot+'|'+shot.barrel;
-   let list=this.shots.get(id);if(!list)this.shots.set(id,list=[]);list.push(key);
+   let list=this.shots.get(id);if(!list)this.shots.set(id,list=[]);
+   // [tick whose picture first shows the light, order, film key]. The recording player's simulated shots carry the engine's own tick;
+   // a film event applies one engine tick after its film tick.
+   list.push([shot.recorderFire?shot.clock:shot.clock+1,key[1],key]);
   }
   for(const list of this.shots.values())list.sort(before);
  }
@@ -168,7 +172,7 @@ export class FireIndex {
   const list=this.shots.get(trackId+'|'+weaponTagIndex+'|'+weaponSlot+'|'+barrel);if(!list)return undefined;
   const before=compareKey;
   let lo=0,hi=list.length;while(lo<hi){const mid=(lo+hi)>>1;if(before(list[mid],[tick,order])<=0)lo=mid+1;else hi=mid;}
-  const key=lo?list[lo-1]:null;return key&&(!since||before(key,since)>=0)?key[0]:undefined;
+  const shot=lo?list[lo-1]:null;return shot&&(!since||before(shot[2],since)>=0)?shot[0]:undefined;
  }
 }
 
@@ -295,10 +299,10 @@ export class NativeDynamicLights {
   for(const weapon of sources.values()){
    const definition=objects.get(weapon.identity?.weaponTagIndex);
    if(definition?.group!=='weap'){unresolved.add('weapon-definition-not-in-scene');continue;}
-   // The light of tick T reads the illumination from before that tick's shot: measured in MCC (Last Resort 18934-18951 and
-   // 16789-16800, battle rifle, 3 shots each), the frame with the new muzzle flash and ammo count has no light on the gun, the next
-   // frame has the strongest, the one after a weaker one (recovery 0.05 s: 2/3, 1/3, 0). So a shot counts from the tick after it.
-   const lastFire=barrel=>this.fireIndex.lastFire(weapon.trackId,weapon.identity.weaponTagIndex,weapon.identity.weaponSlot,barrel,tick-1,Infinity,weapon.identity.since);
+   // The light is on in the same picture as the muzzle flash and the ammo count (full, 2/3, 1/3 at 0.05 s recovery). Measured in MCC on
+   // the spike rifle, brute shot, assault rifle and battle rifle. The first round of a burst only looks unlit on the first-person gun:
+   // the light sits on the hidden third-person weapon and the gun has not kicked into it yet.
+   const lastFire=barrel=>this.fireIndex.lastFire(weapon.trackId,weapon.identity.weaponTagIndex,weapon.identity.weaponSlot,barrel,tick,Infinity,weapon.identity.since);
    const state=frame.weaponInputs?.[weapon.trackId]?.[weapon.identity.weaponSlot],input=state?.weaponTagIndex===weapon.identity.weaponTagIndex?state:{};
    const imports=weaponLightingImports(input,{definition:definition.data,tick}),illumination=weaponIllumination(definition.data,lastFire,tick,input);
    imports.set('illumination',illumination.value);
@@ -313,7 +317,7 @@ export class NativeDynamicLights {
     if(scaleName==='illumination')illumination.unresolved.forEach(u=>unresolved.add(u));
     try{scale=objectInput(scaleName);}catch{unresolved.add('attachment-scale:'+scaleName);continue;}
     if(!(scale>0))continue;
-    const evaluated=lightColor(def,(tick+1)*TICK_SECONDS,objectInput);if(evaluated.unresolved){unresolved.add(evaluated.unresolved);continue;}
+    const evaluated=lightColor(def,tick*TICK_SECONDS,objectInput);if(evaluated.unresolved){unresolved.add(evaluated.unresolved);continue;}
     if(def.Type.value!==0){unresolved.add('frustum-light-bounding-sphere');continue;}
     // Native lights sit on the game-state (third person) weapon. The followed first-person owner has
     // no presented third-person gun; its first-person marker stands in and is flagged.

@@ -13,6 +13,8 @@
 // Not covered: spheres, pills and multi spheres (placeholder bodies in the surveyed maps), phantom volumes (not solid),
 // the rounding of edges by the convex radius (faces are moved out by the radius, edges stay sharp), and which rigid
 // bodies a region permutation selects (bodies of permutation 0 are taken).
+import * as T from './three.module.js';
+import { accelerateMapRaycast } from './map-raycast.js';
 const vec=v=>[v.I,v.J,v.K];
 // A box: half extents about a rotation (columns I, J, K) and translation in the body's space.
 function boxTriangles(box,out){
@@ -91,6 +93,75 @@ export async function fetchPlacedPhysicsModels(native,config){
   const catalog=(await execute([{id:1,op:'authored-models'}]))[0];if(!catalog.ok)throw Error('Native physics model catalog unavailable');
   const rows=catalog.result.filter(row=>row.objects?.length);if(!rows.length)return [];
   const read=await execute(rows.map((row,i)=>({id:i+1,op:'authored-model',tagIndex:row.tagIndex})));
-  return rows.map((row,i)=>read[i].ok&&read[i].result?.definition?{objects:row.objects,tagIndex:row.tagIndex,definition:read[i].result.definition}:null).filter(Boolean);
+  // source: the export's manifest entry. Since export version placedObjects 2 it carries the scenario's scenery and crate
+  // placements of the model's objects and each object's render model nodes (placedPhysicsTriangles below).
+  return rows.map((row,i)=>read[i].ok&&read[i].result?.definition?{objects:row.objects,tagIndex:row.tagIndex,definition:read[i].result.definition,placements:read[i].result.source?.placements??null,objectModels:read[i].result.source?.models??null}:null).filter(Boolean);
  }finally{call('native-world-close',{session:opened.session}).catch(()=>{});}
+}
+// Placed scenery a player can stand on. An object is solid to a biped through its physics model (Havok shapes), which the
+// structure collision does not hold: Blackout's core_shelf (a wall shelf, scenery) has a physics polyhedron and no surface
+// in the map's collision BSP or instanced geometry, so a player standing on it had nothing under the feet (film A55EB1EE,
+// The FFA Panda at ticks 6794-6973, origin 0.5 cm above the polyhedron's top).
+// models: fetchPlacedPhysicsModels rows. Each placement stands where the scenario puts it:
+//  world = T(position) * Rx(roll) * Ry(-pitch) * Rz(yaw) * node rest: the rule placed-object-pose.js uses for recorded
+//  objects (roll about x, pitch about -y, yaw about z) and the one the scene export bakes the drawn objects with. Checked on
+//  Blackout against the baked parts: 11 shelves at yaw 0 / 180 / -90 within 1 cm, and the tipped fusion coil (crate 3, yaw
+//  -89.3, pitch 62.2, roll -90.1 degrees) within 7 mm, where the 47 other axis orders and signs are 9 mm to 0.4 wu off.
+//  A node's rest matrix is the inverse of its authored inverse bind matrix (point -> forward*x + left*y + up*z + position).
+// options.kinds: placement blocks taken (default scenery); options.placed(kind, index) -> false leaves a placement out (one
+// the game variant does not create or a film object replaced).
+// Left out and counted in `skipped`: a scaled placement (the shapes are authored for scale 1), an object without render
+// model nodes, shapes physicsSupportShapes skips.
+// Returns {positions: Float32Array (9 per triangle, world), placements, skipped: {reason: count}}.
+function nodeRestMatrix(node){
+ const f=node.inverseForward,l=node.inverseLeft,u=node.inverseUp,p=node.inversePosition;
+ // Inverse of the affine map with columns f, l, u and translation p.
+ const c0=[l[1]*u[2]-l[2]*u[1],l[2]*u[0]-l[0]*u[2],l[0]*u[1]-l[1]*u[0]],c1=[u[1]*f[2]-u[2]*f[1],u[2]*f[0]-u[0]*f[2],u[0]*f[1]-u[1]*f[0]],c2=[f[1]*l[2]-f[2]*l[1],f[2]*l[0]-f[0]*l[2],f[0]*l[1]-f[1]*l[0]];
+ const det=f[0]*c0[0]+f[1]*c0[1]+f[2]*c0[2];if(!(Math.abs(det)>1e-12))return null;
+ // Rows of the inverse 3x3 are c0, c1, c2 over the determinant.
+ const r=[c0,c1,c2].map(c=>c.map(x=>x/det));
+ return {rows:r,translation:r.map(row=>-(row[0]*p[0]+row[1]*p[1]+row[2]*p[2]))};
+}
+export function placedObjectRotation([yaw,pitch,roll]){
+ const cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch),cr=Math.cos(roll),sr=Math.sin(roll);
+ // Rx(roll) * Ry(-pitch) * Rz(yaw), rows.
+ return [[cp*cy,-cp*sy,-sp],[cr*sy-sr*sp*cy,cr*cy+sr*sp*sy,-sr*cp],[sr*sy+cr*sp*cy,sr*cy-cr*sp*sy,cr*cp]];
+}
+export function placedPhysicsTriangles(models,{kinds=['scenery'],placed=null}={}){
+ const out=[],skipped={};let placements=0;const skip=reason=>{skipped[reason]=(skipped[reason]||0)+1;};
+ for(const model of models||[]){
+  if(!model?.definition||!model.placements?.length)continue;
+  const shapesOf=new Map();
+  for(const placement of model.placements){
+   if(!kinds.includes(placement.kind))continue;
+   if(placed&&placed(placement.kind,placement.index)===false){skip('not placed');continue;}
+   const scale=placement.scale||1;if(Math.abs(scale-1)>1e-3){skip('scaled placement');continue;}
+   const nodes=model.objectModels?.[placement.tagIndex]?.nodes;if(!nodes?.length){skip('no render model nodes');continue;}
+   let entry=shapesOf.get(placement.tagIndex);
+   if(!entry){const {shapes,skipped:reasons}=physicsSupportShapes(model.definition,nodes.map(n=>n.name));for(const reason of reasons)skip(reason);entry={shapes,rest:nodes.map(nodeRestMatrix)};shapesOf.set(placement.tagIndex,entry);}
+   if(!entry.shapes.length)continue;
+   const R=placedObjectRotation(placement.rotationRadians),t=placement.position;let any=false;
+   for(const shape of entry.shapes){
+    const rest=entry.rest[shape.node];if(!rest){skip('node rest matrix');continue;}
+    const s=shape.positions;
+    for(let i=0;i<s.length;i+=3){
+     const x=rest.rows[0][0]*s[i]+rest.rows[0][1]*s[i+1]+rest.rows[0][2]*s[i+2]+rest.translation[0],y=rest.rows[1][0]*s[i]+rest.rows[1][1]*s[i+1]+rest.rows[1][2]*s[i+2]+rest.translation[1],z=rest.rows[2][0]*s[i]+rest.rows[2][1]*s[i+1]+rest.rows[2][2]*s[i+2]+rest.translation[2];
+     out.push(R[0][0]*x+R[0][1]*y+R[0][2]*z+t[0],R[1][0]*x+R[1][1]*y+R[1][2]*z+t[1],R[2][0]*x+R[2][1]*y+R[2][2]*z+t[2]);
+    }
+    any=true;
+   }
+   if(any)placements++;
+  }
+ }
+ return {positions:Float32Array.from(out),placements,skipped};
+}
+// The placed support world both realms query (actor-pose.js livingCollision): world triangles (9 numbers each) under the
+// hierarchy the map collision uses. key names the set: the render thread and the pose worker compare it.
+// query(box, callback(a, b, c, -1)) visits the triangles whose bounds meet a Box3, corners as Vector3 (reused per call).
+export function createPlacedSupport(positions,key){
+ if(!positions?.length)return null;
+ const geometry=new T.BufferGeometry();geometry.setAttribute('position',new T.BufferAttribute(positions,3));
+ const corners=positions.length/3,index=new Uint32Array(corners);for(let i=0;i<corners;i++)index[i]=i;geometry.setIndex(new T.BufferAttribute(index,1));
+ const tree=accelerateMapRaycast(new T.Mesh(geometry),T);
+ return {positions,key:String(key),triangles:corners/3,query:(box,callback)=>tree.queryTriangles(box,(a,b,c)=>callback(a,b,c,-1))};
 }

@@ -1,14 +1,29 @@
+import {loadEffectTextureViews,effectTextureSrgb} from './effect-texture-views.js';
 import * as T from './three.module.js';
 import {registerLightingSubject} from './lighting-subject-registry.js';
 import { equipmentAt } from './equipment-state.js';
-import { equipmentParticles } from './equipment-particles.js';
+import { equipmentParticles ,equipmentParticlesEmpty,emittedShare,particleLocationLod} from './equipment-particles.js';
 import { nativeParticleMaterial } from './native-particle-material.js';
 import {markEffectResourcesChanged} from './particle-resource-identity.js';
 import {sourceRadiance} from './scene-radiance.js';
-import {particleRowsEnabled,ParticleRowSystem,ModelRowCollector,particleSortInputs,systemKey,loadParticleSortTable} from './particle-rows.js';
+import {poseModelParticle,particleRowsEnabled,ParticleRowSystem,ModelRowCollector,particleSortInputs,systemKey,loadParticleSortTable,hostParticlePrograms} from './particle-rows.js';
+import {billboardStyle} from './particle-row-layout.js';
+import {loadDistortionParticles,spriteDistortion} from './sprite-distortion.js';
 import {lightColor} from './native-dynamic-lights.js';
 import {loadEquipmentPresentation,equipmentFunction,equipmentAge,shaderAnimation,prepareEquipmentAnimation,equipmentRoute,equipmentFrame,poseEquipmentParts} from './equipment-presentation.js';
+
+// Diagnostic (HaloPrototype.drawPhaseTimings): sub-part times into globalThis.__h3OverlayParts (replay-overlays.js part()).
+function subMark(on,k,t0){if(!on)return 0;const now=performance.now(),ms=now-t0,p=globalThis.__h3OverlayParts??(globalThis.__h3OverlayParts={}),e=p[k]??(p[k]=[0,0,0]);e[0]++;e[1]+=ms;if(ms>e[2])e[2]=ms;return now;}
 const subjectAxis=new T.Vector3();
+// An object whose equipmentAt pose never changes (one position row at or before its start, at most one orientation, never held):
+// every birth transform of a world-space layer equals the first (transformAt), so the host can step it from one matrix.
+const staticPose=new WeakMap();
+function staticEquipmentObject(timeline,o){
+ let v=staticPose.get(o);if(v!==undefined)return v;
+ const row=o.positions?.length===1?o.positions[0]:null;
+ v=!!row&&!row[7]&&row[0]<=o.start[0]&&row.slice(3,6).every(Number.isFinite)&&(o.orientations?.length||0)<=1&&!o.variantPlacement&&!(timeline?.units||[]).some(u=>u.states?.some(r=>r.heldDatum===o.datum));
+ staticPose.set(o,v);return v;
+}
 
 function unpack(s,Type){const bytes=(r=>{const b=new Uint8Array(r.length);for(let i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b;})(atob(s));return new Type(bytes.buffer);}
 function disposeParticleMaterial(material){if(material.userData.nativeUniforms)material.map.dispose();material.dispose();}
@@ -112,11 +127,13 @@ export class EquipmentScene{
   const resources=[],textures=new Map(),loader=new T.TextureLoader(),parts=new Map();
   try{
    if(assets.schema!=='mcc-equipment-assets/v1')throw Error('Invalid equipment assets');
+   const warps=assets.definitions.some(d=>(d.effects?.nativeParticles||[]).some(e=>!e.model&&(e.shaderOptions?.[2]===1||e.shaderOptions?.[2]===2)))?await loadDistortionParticles():null;
+   await loadEffectTextureViews();const srgb=effectTextureSrgb(assets.definitions.flatMap(d=>[...d.effects?.particles||[],...d.effects?.nativeParticles||[]]));
    const files=new Set();for(const d of assets.definitions){for(const p of d.parts)for(const b of [p.baseMap,p.emissiveMap,...Object.values(p.halogram?.maps||{})])if(b)files.add(b.url);for(const p of [...d.effects?.particles||[],...d.effects?.nativeParticles||[]]){files.add(p.texture);for(const t of p.shaderTextures||[])if(t)files.add(t.file);}}
-   const loads=await Promise.allSettled([...files].map(async file=>{if(!/^(texture-\d+|effect-\d+-\d+)\.png$/.test(file))throw Error('Invalid equipment texture');const url=new URL(file,local.sourceUrl);if(url.origin!==location.origin)throw Error('Equipment textures must be local');const texture=await loader.loadAsync(url.href);resources.push(texture);texture.flipY=false;texture.wrapS=texture.wrapT=T.RepeatWrapping;texture.colorSpace=T.SRGBColorSpace;textures.set(file,texture);}));
+   const loads=await Promise.allSettled([...files].map(async file=>{if(!/^(texture-\d+|effect-\d+-\d+)\.png$/.test(file))throw Error('Invalid equipment texture');const url=new URL(file,local.sourceUrl);if(url.origin!==location.origin)throw Error('Equipment textures must be local');const texture=await loader.loadAsync(url.href);resources.push(texture);texture.flipY=false;texture.wrapS=texture.wrapT=T.RepeatWrapping;texture.colorSpace=srgb.get(file)===false?T.NoColorSpace:T.SRGBColorSpace;textures.set(file,texture);}));
    const failed=loads.find(r=>r.status==='rejected');if(failed)throw failed.reason;
-   const presentation=local.scene.sourceMapHash?await loadEquipmentPresentation(local.scene.sourceMapHash):null,presented=new Map(),presentationErrors=[];
-   if(!presentation)presentationErrors.push('Equipment presentation data unavailable for this map');
+   const presentation=assets.placed?null:local.scene.sourceMapHash?await loadEquipmentPresentation(local.scene.sourceMapHash):null,presented=new Map(),presentationErrors=[];
+   if(!presentation&&!assets.placed)presentationErrors.push('Equipment presentation data unavailable for this map');
    for(const d of assets.definitions){const meshes=[];
     for(const p of d.parts){const vertices=unpack(p.vertices,Float32Array),indices=unpack(p.indices,Uint32Array);
      if(vertices.length!==p.vertexCount*8||vertices.some(v=>!Number.isFinite(v))||indices.length!==p.indexCount||indices.some(i=>i>=p.vertexCount)||indices.length%3)throw Error('Invalid equipment mesh');
@@ -146,7 +163,7 @@ export class EquipmentScene{
     }catch(e){presentationErrors.push(d.name+': '+e.message);}}
    }
    if(generation!==this.generation){for(const r of resources)r.dispose();return;}
-   this.resources=resources;this.textures=textures;this.frameTextures=new Map();this.modelGeometry=new Map();this.parts=parts;this.presented=presented;this.presentationErrors=presentationErrors;this.prepareEffectHolders();this.state={visible:0,status:'ready'};this.refresh?.();
+   this.resources=resources;this.textures=textures;this.warps=warps;this.frameTextures=new Map();this.modelGeometry=new Map();this.parts=parts;this.presented=presented;this.presentationErrors=presentationErrors;this.prepareEffectHolders();this.state={visible:0,status:'ready'};this.refresh?.();
   }catch(e){for(const r of resources)r.dispose();if(generation===this.generation)this.state={visible:0,status:'error',error:e.message};}
  }
  particleGeometry(e){let geometry=this.modelGeometry.get(e.model.tagIndex);if(!geometry){const part=e.model.parts[0];geometry=modelVertexAttributes(new T.BufferGeometry(),unpack(part.vertices,Float32Array));geometry.setIndex(new T.BufferAttribute(unpack(part.indices,Uint32Array),1));this.modelGeometry.set(e.model.tagIndex,geometry);this.resources.push(geometry);}return geometry;}
@@ -161,7 +178,7 @@ export class EquipmentScene{
    if(part.material.userData.nativeMaterial&&!part.material.userData.nativeIntensity){const copy=this.lightingMaterial(part.material);group.add(new T.Mesh(part.geometry,copy));this.lightingPool??=new Map();let spares=this.lightingPool.get(part.material);if(!spares)this.lightingPool.set(part.material,spares=[]);spares.push(copy);}
   }
   for(const definition of this.assets.definitions)for(const e of definition.effects?.nativeParticles||[]){
-   if(e.shaderOptions?.[2]===2)continue; // Unsupported distortion remains explicit.
+   if(e.shaderOptions?.[2]===1||e.shaderOptions?.[2]===2)continue; // Distortion goes to the host's distortion buffer only.
    const holder=nativeEquipmentParticle(e,this.particleTextures(),e.model?this.particleGeometry(e):null);holder.userData.nativeOwnedEffectHolder=true;group.add(holder);
   }
  }
@@ -237,7 +254,7 @@ export class EquipmentScene{
     return equipmentFunction(p.functions,name,l.ageTicks,rate);};
    let scale;try{scale=input(l.primary);}catch{unresolved.add('equipment-light-scale:'+l.primary);continue;}
    if(!(scale>0))continue;
-   const evaluated=lightColor(def,(tick+1)/60,input);if(evaluated.unresolved){unresolved.add(evaluated.unresolved);continue;}
+   const evaluated=lightColor(def,tick/60,input);if(evaluated.unresolved){unresolved.add(evaluated.unresolved);continue;}
    const maximumDistance=def.MaximumDistance>0?def.MaximumDistance:5;
    // Parent = the equipment object, never a player unit (dll 18028CDC0 accepts only the player's biped).
    candidates.push({source:light.tag,equipmentLifetime:l.lifetime,parentTrackId:null,flags:def.Flags.value,position:l.position,forward:l.forward||[1,0,0],color:evaluated.color.map(v=>v*scale),diffusion:def.DistanceDiffusion,maximumDistance,radius:maximumDistance,
@@ -254,9 +271,10 @@ export class EquipmentScene{
  update(timeline,clock,order,rate){
   const active=new Set(),lights=[],screenEffects=[],diagnostics=new Set(),presentation=[];let particles=0,rowSystems=0;
   if(this.state.status!=='ready')return this.state;
-  this.syncParticleMode();const rows=this.rowMode;const rowOrigin=new T.Vector3();
+  this.syncParticleMode();const rows=this.rowMode;const rowOrigin=new T.Vector3();const subOn=window.HaloPrototype?.drawPhaseTimings===true,tp=this.timerPrefix||'eq';let st=subOn?performance.now():0;
   for(const parts of this.parts.values())for(const part of parts)part.material.userData.updateTime?.(clock/60);
-  for(const sample of equipmentAt(timeline,this.assets,clock,order)){
+  const presentSamples=equipmentAt(timeline,this.assets,clock,order);st=subMark(subOn,tp+':at',st);
+  for(const sample of presentSamples){st=subOn?performance.now():0;
    const {object:o,definition:d}=sample,key=o.lifetime;active.add(key);let item=this.instances.get(key);
    if(!item){item=this.createInstance(d);this.instances.set(key,item);}
    this.present(item,d,clock-o.start[0],rate,diagnostics);
@@ -268,7 +286,7 @@ export class EquipmentScene{
    // and the equipment type's own import for shader/object functions: handler 0x180383D38
    // 'age' (0x21F). Definition exports such as regenerator 'active' (one -> constant 1) are
    // evaluated from the cached object function block by the lighting bridge.
-   const subject=registerLightingSubject(item.root).userData.lightingSubject??={id:'equipment:'+key,kind:'object',tag:d.name,position:[0,0,0],basis:[[0,0,0],[0,0,0],[0,0,0]],up:[0,0,0],scale:1};
+   const subject=(d.placed?item.root:registerLightingSubject(item.root)).userData.lightingSubject??={id:'equipment:'+key,kind:'object',tag:d.name,position:[0,0,0],basis:[[0,0,0],[0,0,0],[0,0,0]],up:[0,0,0],scale:1};
    subject.tag=d.name;subject.scale=sample.placement?.scale||1;for(let i=0;i<3;i++){subject.position[i]=item.root.position.getComponent(i);subjectAxis.set(0,0,0).setComponent(i,1).applyQuaternion(item.root.quaternion).toArray(subject.basis[i]);}subjectAxis.set(0,0,1).applyQuaternion(item.root.quaternion).toArray(subject.up);
    item.root.userData.nativeObjectImports=equipmentImports(clock-o.start[0],rate);
    const age=(clock-o.start[0])/60;let index=0;
@@ -280,17 +298,28 @@ export class EquipmentScene{
    // The equipment object is not a biped or weapon, so 0x18028CDC0 never relates it to a
    // view: first-person-only parts are skipped and third-person-only parts pass.
    for(const effect of d.effects?.areaScreenEffects||[]){const effectAge=(clock-o.start[0])/rate-effect.eventStart;if(effectAge>=0)screenEffects.push({lifetime:o.lifetime,source:effect.source,position:new T.Vector3(...effect.origin).applyMatrix4(item.root.matrixWorld).toArray(),age:effectAge,definitions:effect.definitions,attached:true,ownerTrackId:null});}
+   st=subMark(subOn,tp+':instance',st);
    if(d.effects?.nativeParticles){
     if(!item.particleRoot){item.particleRoot=new T.Group();this.group.add(item.particleRoot);item.birthTransforms=new Map();}
     item.modelRows??=new Map();
     for(const [layerIndex,e]of d.effects.nativeParticles.entries()){
+     let share=1;
+     if(this.lodViews&&e.lod){rowOrigin.set(e.basis[12],e.basis[13],e.basis[14]).applyMatrix4(item.root.matrixWorld);let lod=0;for(const view of this.lodViews)lod=Math.max(lod,particleLocationLod(e,Math.hypot(rowOrigin.x-view.position[0],rowOrigin.y-view.position[1],rowOrigin.z-view.position[2])*view.scale));share=emittedShare(e,lod);}
+     if(share<=0&&!e.model)continue;
      // Model layers (bubble shield_sphere_glow / hex_glow, power drain glow_sphere) also go to the host as model rows.
      let modelRows=null;
      // Distortion layers (shaderOptions[2] 2: the bubble shield_sphere shell) write the host's distortion buffer (PARTICLE_FLAG.distortion,
      // NativeRenderer DrawDistortion): distortion_scale and the sprite corner (g_sprite.m_corner zw) ride with the rows; the browser
      // draws no colour for them (never a white copy of the authored hex shell).
-     const distortion=e.shaderOptions?.[2]===2;
-     if(distortion&&!e.model){diagnostics.add('Native equipment sprite distortion unavailable');continue;}
+     // Sprite layers (the man cannons' distortion_shimmer) as the impact effects' rings: rows flagged for that buffer, with the warp map's format.
+     const distortion=e.shaderOptions?.[2]===1||e.shaderOptions?.[2]===2,warp=distortion&&!e.model?spriteDistortion(this.warps,e):null;
+     if(distortion&&!e.model&&!(warp&&rows)){diagnostics.add('Native equipment sprite distortion unavailable');continue;}
+     // A timed row layer with no particle this tick (not started, or every particle ended) adds no rows and no host emitter:
+     // skipped before its system setup (12-11; a detonation stays resident for 600 ticks, its layers end long before).
+     if(rows&&!e.model&&window.HaloPrototype?.skipEmptyLayers!==false&&equipmentParticlesEmpty(e,age,(o.start[1]+Math.imul(layerIndex+1,1013904223))>>>0)){
+      // Check (HaloPrototype.timelineCheck): a skipped layer has no particle.
+      if(window.HaloPrototype?.timelineCheck===true){const c=window.haloTimelineCheck??={skipped:0,nonEmpty:0,detonationFrames:0,detonationDiffer:0};c.skipped++;let n;try{n=equipmentParticles(e,age,(o.start[1]+Math.imul(layerIndex+1,1013904223))>>>0,null).length;}catch{n=-1;}if(n!==0)c.nonEmpty++;}
+      continue;}
      if(e.model){modelRows=item.modelRows.get(layerIndex);
       if(!modelRows){const bounds=e.spriteBounds?.[0]||[-1,-1,2,2];modelRows=new ModelRowCollector(e,item.particleRoot,this.particleGeometry(e),{fade:equipmentModelFade(e),edgeFade:!!(e.appearanceFlags&128),doubleSided:!!(e.appearanceFlags&512),distortion:distortion?{scale:e.shaderConstants?.distortion_scale?.[0]??1,corner:[bounds[2],bounds[3]]}:null});item.modelRows.set(layerIndex,modelRows);}
       const sort=particleSortInputs(e,d.effectPath??null);rowOrigin.setFromMatrixPosition(item.root.matrixWorld.clone().multiply(new T.Matrix4().fromArray(e.basis)));modelRows.begin(rowOrigin.toArray(),sort);}
@@ -303,16 +332,23 @@ export class EquipmentScene{
       root.updateMatrixWorld(true);m=root.matrixWorld.clone().multiply(basis);item.birthTransforms.set(key,m);return m;
      };
      const world=e.coordinateSystem===0?{signature:b=>transformAt(b)?.elements,point:(v,b)=>{const m=transformAt(b);return m?new T.Vector3(...v).applyMatrix4(m).toArray():[NaN,NaN,NaN];},vector:(v,b)=>{const m=transformAt(b);return m?new T.Vector3(...v).applyMatrix3(new T.Matrix3().setFromMatrix4(m)).toArray():[NaN,NaN,NaN];}}:null;
-     let samples;try{samples=equipmentParticles(e,age,(o.start[1]+Math.imul(layerIndex+1,1013904223))>>>0,world);}catch(error){diagnostics.add(e.source+': '+error.message);continue;}
+     const seed=(o.start[1]+Math.imul(layerIndex+1,1013904223))>>>0;
+     // Effects move step 1 (12-11): a screen-facing layer of the native-only main view is stepped by the host (NlParticlePrograms.cs)
+     // from its definition, seed, age and transform; world-space layers only for an owner that never moves (staticEquipmentObject).
+     const hosted=rows&&!e.model&&!warp&&hostParticlePrograms.on&&(!world||staticEquipmentObject(timeline,o));
+     let samples=[];if(!hosted||hostParticlePrograms.check){try{samples=equipmentParticles(e,age,seed,world,share);}catch(error){diagnostics.add(e.source+': '+error.message);continue;}}
      if(rows&&!e.model){
       // One row object per particle system (event, system) of this lifetime; its emitters append in
       // layer order. The sort point is the system's location in the world this tick.
       const key=systemKey(e);item.rowSystems??=new Map();let system=item.rowSystems.get(key);
-      if(!system){system=new ParticleRowSystem(e,this.particleTextures());item.rowSystems.set(key,system);item.particleRoot.add(system.mesh);}
+      if(!system){system=new ParticleRowSystem(e,this.particleTextures());item.rowSystems.set(key,system);item.particleRoot.add(system.mesh);if(warp){system.distortion=warp;system.material.visible=false;}}
       if(!system.begun){const sort=particleSortInputs(e,d.effectPath??null);if(!sort.resolved)diagnostics.add('particle-sort-inputs-unresolved: '+e.source);
        rowOrigin.setFromMatrixPosition(item.root.matrixWorld.clone().multiply(basis));system.begin(rowOrigin.toArray(),sort);system.begun=true;}
+      if(hosted){const matrix=world?transformAt(0)?.elements:item.root.matrixWorld.clone().multiply(basis).elements;
+       if(matrix){system.programs.push({layer:e,seed,age,share,clock,start:o.start[0],end:world&&o.end?o.end[0]:Infinity,matrix});
+        if(!hostParticlePrograms.check){if(e.appearanceFlags&4096&&!system.material.userData.nativeUniforms.nativeDepthAvailable.value)diagnostics.add('Native soft depth fade requires the shared depth capture');if(e.appearanceFlags&128)diagnostics.add('Native edge-fade CPU constant conversion is unresolved');if(e.movement.flags&256)diagnostics.add('Recorded native wind and particle RNG state unavailable');}}}
       for(const p of samples){if(p.unrendered||!p.position.every(Number.isFinite))continue;
-       if(!world){const position=new T.Vector3(...p.position).applyMatrix4(item.root.matrixWorld.clone().multiply(basis));p.position=position.toArray();}
+       if(!world){const position=new T.Vector3(...p.position).applyMatrix4(item.root.matrixWorld.clone().multiply(basis));p.position=position.toArray();if(p.axis)p.axis=new T.Vector3(...p.axis).applyMatrix3(new T.Matrix3().setFromMatrix4(item.root.matrixWorld.clone().multiply(basis))).toArray();}
        system.push(p,e,clock);particles++;
        if(e.appearanceFlags&4096&&!system.material.userData.nativeUniforms.nativeDepthAvailable.value)diagnostics.add('Native soft depth fade requires the shared depth capture');
        if(e.appearanceFlags&128)diagnostics.add('Native edge-fade CPU constant conversion is unresolved');
@@ -329,8 +365,8 @@ export class EquipmentScene{
       const frame=e.frames[p.frameIndex]||[0,0,1,1],uniforms=sprite.material.userData.nativeUniforms;
       uniforms.nativeFrame.value.fromArray(frame);uniforms.nativeFrameNext.value.fromArray(e.frames[(p.frameIndex+1)%e.frames.length]||frame);uniforms.nativeFrameBlend.value=e.shaderOptions?.[8]&&!(e.animationFlags&4)?p.frameBlend:0;
       uniforms.nativeMirror.value.set(p.mirrorU?1:0,p.mirrorV?1:0);uniforms.nativePaletteV.value=p.palette;uniforms.nativeBlackPoint.value=p.blackPoint;uniforms.nativeScroll.value.set((e.uvScroll?.[0]||0)*clock/60,(e.uvScroll?.[1]||0)*clock/60);
-      const position=new T.Vector3(...p.position);if(!world)position.applyMatrix4(item.root.matrixWorld.clone().multiply(basis));sprite.position.copy(position);
-      if(e.model){sprite.scale.set(p.size*p.aspect,p.size,p.size);sprite.quaternion.copy(item.root.quaternion);sprite.rotateZ(p.rotation);}
+      const position=new T.Vector3(...p.position);if(!world){const at=item.root.matrixWorld.clone().multiply(basis);position.applyMatrix4(at);if(p.axis)p.axis=new T.Vector3(...p.axis).applyMatrix3(new T.Matrix3().setFromMatrix4(at)).toArray();}sprite.position.copy(position);
+      if(e.model){const at=sprite.position;sprite.matrixAutoUpdate=false;poseModelParticle(sprite,e,p,item.root.matrixWorld.clone().multiply(basis).elements,[at.x,at.y,at.z]);}
       else{const bounds=e.spriteBounds?.[0]||[-1,-1,2,2];sprite.center.set(-bounds[0]/bounds[2],-bounds[1]/bounds[3]);sprite.scale.set(p.size*bounds[2]*p.aspect,p.size*bounds[3],1);sprite.material.rotation=p.rotation;}
       sprite.material.color.setRGB(...p.color);sprite.material.opacity=Math.max(0,Math.min(1,p.alpha));particles++;
       if(modelRows){sprite.updateMatrixWorld(true);modelRows.push(sprite,sprite.material);}
@@ -341,8 +377,8 @@ export class EquipmentScene{
      modelRows?.end();
     }
     for(let i=index;i<item.sprites.length;i++)item.sprites[i].visible=false;
-    for(const system of item.rowSystems?.values()||[]){if(!system.begun)system.count=0;system.begun=false;system.end();if(system.count)rowSystems++;}
-    continue;
+    for(const system of item.rowSystems?.values()||[]){if(!system.begun){system.count=0;system.programs.length=0;}system.begun=false;system.end();if(system.count||system.programs.length)rowSystems++;}
+    subMark(subOn,tp+':particles',st);continue;
    }
    for(const e of d.effects?.particles||[]){
     const emissionAge=e.timed?age-e.delay:age;

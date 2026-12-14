@@ -1,6 +1,6 @@
 import * as T from './three.module.js';
 import './native-particle-functions.js';
-import {registerEffectOwner,EFFECT_KIND,EFFECT_CONTRACT,viewEffects} from './native-effect-meshes.js';
+import {registerEffectOwner,EFFECT_KIND,EFFECT_CONTRACT,viewEffects,liveTracks} from './native-effect-meshes.js';
 const Native=globalThis.HaloNativeFunctions;
 
 // Projectile-attached light_volume_system parts (e.g. plasma bolts).
@@ -35,6 +35,8 @@ export class ProjectileLightVolumes{
   this.clear();this.data=data;this.textures=textures;this.byTag=new Map();
   for(const entry of Object.values(data?.projectiles||{})){const volumes=entry.volumes.filter(v=>!v.unsupported).map(v=>({...v,nativeGpu:nativeGpu(v.gpu)}));if(volumes.length)this.byTag.set(entry.projectileTagIndex,volumes);}
  }
+ // (tagIndex, location name, attachment marker, position, basis) -> that location's frame or null (projectile-effects.js projectileLocation).
+ setLocations(resolve){this.location=resolve;}
  // Projectile tag indices with renderable volumes; recorded-shot reconstruction uses these.
  tags(){return new Set(this.byTag.keys());}
  mesh(texture){
@@ -42,9 +44,9 @@ export class ProjectileLightVolumes{
   // blend_mode add_src_times_srcalpha: dst+src.rgb*src.a. Viewer alpha stays coverage.
   const material=new T.MeshBasicMaterial({map:this.textures[texture],vertexColors:true,transparent:true,depthTest:true,depthWrite:false,toneMapped:false,side:T.DoubleSide,
    blending:T.CustomBlending,blendEquation:T.AddEquation,blendSrc:T.SrcAlphaFactor,blendDst:T.OneFactor,blendSrcAlpha:T.ZeroFactor,blendDstAlpha:T.OneFactor});
-  // The host's reading (native-effect-meshes.js): plain texture x vertex colour (albedo 0, no palette), scene radiance 'surface'
-  // (a Basic material with no radiance contract, as scene-radiance.js resolves it), additive, double-sided in three's two passes.
-  material.userData.nativeEffect={kind:EFFECT_KIND.beam,albedo:0,base:this.textures[texture],palette:this.textures[texture],alpha:this.textures[texture],blackPoint:false,premultiplied:false,side:2,twoPass:true,src:material.blendSrc,dst:material.blendDst,srcAlpha:material.blendSrcAlpha,dstAlpha:material.blendDstAlpha,contract:EFFECT_CONTRACT.surface,fadeMode:0};
+  // The host's reading (native-effect-meshes.js): plain texture x vertex colour (albedo 0, no palette), additive, double-sided in
+  // three's two passes; light_volume_fx default_vs multiplies the colour by V_ILLUM_EXPOSURE, as particles ('emissive').
+  material.userData.nativeEffect={kind:EFFECT_KIND.beam,albedo:0,base:this.textures[texture],palette:this.textures[texture],alpha:this.textures[texture],blackPoint:false,premultiplied:false,side:2,twoPass:true,src:material.blendSrc,dst:material.blendDst,srcAlpha:material.blendSrcAlpha,dstAlpha:material.blendDstAlpha,contract:EFFECT_CONTRACT.emissive,fadeMode:0};
   const geometry=new T.BufferGeometry();item={mesh:new T.Mesh(geometry,material),positions:[],colors:[],uvs:[],centers:[],dirs:[],ks:[],lengths:[],ratios:[],spacings:[]};
   item.mesh.frustumCulled=false;item.mesh.userData.nativeLightVolume=true;this.group.add(item.mesh);this.meshes.set(texture,item);return item;
  }
@@ -64,15 +66,21 @@ export class ProjectileLightVolumes{
   for(const item of this.meshes.values()){item.positions.length=item.colors.length=item.uvs.length=item.centers.length=item.dirs.length=item.ks.length=item.lengths.length=item.ratios.length=item.spacings.length=0;}
   let volumes=0,profiles=0;const P=(window.HaloHost||window.parent).HaloPlayback,eye=camera.getWorldPosition(new T.Vector3()).toArray();
   const inputs=new Array(10).fill(0);inputs[1]=(((clock%TICKS_PER_SECOND)+TICKS_PER_SECOND)%TICKS_PER_SECOND)/TICKS_PER_SECOND;
-  for(const track of tracks||[]){
+  // Drawn from its start until its end (no end: every tick).
+  const accepts=track=>!(!this.byTag.get(track.tagIndex)||!P.beforeOrAt(track.start,clock,order)||track.end&&P.beforeOrAt(track.end,clock,order));
+  const live=liveTracks(this,tracks,clock,this.byTag,null,track=>this.byTag.get(track.tagIndex)?[track.start[0],track.end?track.end[0]:Infinity]:null,accepts);
+  for(let k=0,n=live?live.length:tracks?.length||0;k<n;k++){const track=live?live[k]:tracks[k];
    const definitions=this.byTag.get(track.tagIndex);
    if(!definitions||!P.beforeOrAt(track.start,clock,order)||track.end&&P.beforeOrAt(track.end,clock,order))continue;
    const sample=(window.HaloHost||window.parent).HaloProjectiles.positionAt(track,clock,order);if(!sample||sample.status==='attached')continue;
    const basis=this.basis(track,clock,order,sample.position);if(!basis)continue;
    const elapsed=(clock-track.start[0])/TICKS_PER_SECOND;
    for(const v of definitions){
-    const duration=v.eventDuration[0];inputs[2]=duration>0&&elapsed<duration?elapsed/duration:0;inputs[0]=0;
-    const o=v.relativeOffset,origin=sample.position.map((p,i)=>p+basis.forward[i]*o[0]+basis.left[i]*o[1]+basis.up[i]*o[2]),dir=basis.forward;
+    // The volume's event starts after its delay (missile pod 0.35 s); its age runs from there.
+    const age=elapsed-v.eventDelay[0];if(age<0)continue;
+    const duration=v.eventDuration[0];inputs[2]=duration>0&&age<duration?age/duration:0;inputs[0]=0;
+    const at=v.location==='root'&&!this.location?{position:sample.position,...basis}:this.location?.(track.tagIndex,v.location,v.attachmentMarker,sample.position,basis);if(!at)continue;
+    const o=v.relativeOffset,origin=at.position.map((p,i)=>p+at.forward[i]*o[0]+at.left[i]*o[1]+at.up[i]*o[2]),dir=at.forward;
     const length=Native.evaluateTagProperty(v.length,inputs),offset=Native.evaluateTagProperty(v.offset,inputs),density=Native.evaluateTagProperty(v.profileDensity,inputs),profileLength=Native.evaluateTagProperty(v.profileLength,inputs);
     const count=Math.trunc(length*density),num=length*density;if(count<=0||!(density>0))continue;
     const spacing=1/density,item=this.mesh(v.texture);volumes++;
@@ -104,7 +112,10 @@ export class ProjectileLightVolumes{
   }
   this.revision++;
   for(const item of this.meshes.values()){
-   const g=item.mesh.geometry;g.setAttribute('position',new T.Float32BufferAttribute(item.positions,3));g.setAttribute('color',new T.Float32BufferAttribute(item.colors,4));g.setAttribute('uv',new T.Float32BufferAttribute(item.uvs,2));
+   // New attribute objects every update: three frees only the buffers a geometry holds when it is disposed, so each
+   // replaced (or deleted) attribute kept its GL buffer for the session (12-12 Assembly: ~8 buffers a frame, ~200 MB of
+   // VRAM after 2 min of play). Disposing first frees last update's buffers; three uploads these on next use.
+   const g=item.mesh.geometry;g.dispose();g.setAttribute('position',new T.Float32BufferAttribute(item.positions,3));g.setAttribute('color',new T.Float32BufferAttribute(item.colors,4));g.setAttribute('uv',new T.Float32BufferAttribute(item.uvs,2));
    const effect=item.mesh.material.userData.nativeEffect;if(effect)effect.viewVolume=hostView;
    if(hostView){g.setAttribute('decalCenter',new T.Float32BufferAttribute(item.centers,3));g.setAttribute('decalLight',new T.Float32BufferAttribute(item.dirs,3));g.setAttribute('ribbonK',new T.Float32BufferAttribute(item.ks,2));g.setAttribute('beamPalette',new T.Float32BufferAttribute(item.lengths,1));g.setAttribute('beamBlackPoint',new T.Float32BufferAttribute(item.ratios,1));g.setAttribute('decalFade',new T.Float32BufferAttribute(item.spacings,1));}
    else for(const name of ['decalCenter','decalLight','ribbonK','beamPalette','beamBlackPoint','decalFade'])if(g.getAttribute(name))g.deleteAttribute(name);

@@ -101,12 +101,10 @@ internal sealed class ViewerWindow : Window
     private static readonly string[] PipelinePrototypeKeys = { "mode", "navpoints", "geometry", "geometryMerge", "dds", "readiness", "submissionMode", "mapGrouping", "portalCulling", "worldSubmission", "pipelineMode", "pipelineReadiness", "pipelineQueries", "pipelineBackground" };
     private string PrototypeFlagsJson()
     {
-        var flags = new Dictionary<string, object> { ["mode"] = "all", ["navpoints"] = true, ["geometry"] = true, ["geometryMerge"] = true, ["dds"] = true, ["readiness"] = true, ["submissionMode"] = "map", ["mapGrouping"] = true, ["portalCulling"] = true, ["worldSubmission"] = true, ["pipelineMode"] = "combined", ["pipelineReadiness"] = true, ["pipelineQueries"] = true, ["pipelineBackground"] = false };
+        var flags = new Dictionary<string, object> { ["mode"] = "all", ["navpoints"] = true, ["geometry"] = true, ["geometryMerge"] = true, ["dds"] = true, ["readiness"] = true, ["mapGrouping"] = true, ["portalCulling"] = true, ["worldSubmission"] = true, ["pipelineReadiness"] = true, ["pipelineQueries"] = true, ["pipelineBackground"] = false };
         // The 3D frame and its composer run in their own renderer process by default (docs/threading-plan.md
-        // Stage 1), which is also what gives multi-view its tile processes. Smoke reports read the embed
-        // through the page and keep the single-process path; feature-flags.json or --prototype
-        // isolatedFrame=false opts out.
-        flags["isolatedFrame"] = smokeReport == null;
+        // Stage 1); feature-flags.json or --prototype isolatedFrame=false opts out.
+        flags["isolatedFrame"] = true;
         // The native 3D view (NativeRenderer.cs: the host draws the world, objects, HUD and the multi-view grid from the page's
         // packets; the page issues no GL draws) is the default since 2026-11-23; feature-flags.json or --prototype nativeView=false
         // restores the browser renderer, nativeViewMirror=true keeps both for comparisons.
@@ -353,6 +351,8 @@ internal sealed class ViewerWindow : Window
         }
         private object? ApplyFrameMessage(JsonElement root, bool fullSnapshot)
         {
+            // A provisional (exposure seed) frame is drawn for its meter only, never shown (NativeRenderer.SetProvisional).
+            nativeView?.Renderer.SetProvisional(root.TryGetProperty("hide", out var hideValue) && hideValue.ValueKind == JsonValueKind.True, root.TryGetProperty("hold", out var holdValue) && holdValue.ValueKind == JsonValueKind.Number ? holdValue.GetDouble() : 0);
         // Native-only mode: the browser's exposure meter request for this frame (local-scene.js requestHostMeter); measured by the host.
             if (nativeView != null && root.TryGetProperty("meters", out var meterList) && meterList.ValueKind == JsonValueKind.Array) foreach (var meterElement in meterList.EnumerateArray()) nativeView.Renderer.RequestMeter(meterElement.GetProperty("resourceId").GetInt32(), meterElement.GetProperty("sequence").GetInt32(), (float)meterElement.GetProperty("sensitivity").GetDouble(), meterElement.TryGetProperty("rect", out var meterRect) && meterRect.ValueKind == JsonValueKind.Array ? Floats(meterRect) : null);
             if (nativeView != null && root.TryGetProperty("post", out var postElement) && postElement.ValueKind == JsonValueKind.Object) nativeView.Renderer.SetPost(postElement);
@@ -370,15 +370,12 @@ internal sealed class ViewerWindow : Window
     {
         args = arguments;
         dataRoot = Path.GetFullPath(Argument("--data-dir") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MCCTheaterViewer", "Beta"));
+        Shaders.Prepare(dataRoot);
         startupDiagnostics = Argument("--startup-diagnostics");
-        smokeReport = Argument("--animation-smoke-report") ?? Argument("--focused-smoke-report") ?? Argument("--map-switch-smoke-report") ?? Argument("--map-storage-report") ?? Argument("--clear-prepared-maps-report") ?? Argument("--prepare-installed-maps-report") ?? Argument("--smoke-report") ?? Argument("--map-smoke-report") ?? Argument("--local-scene-smoke-report") ?? Argument("--startup-smoke-report");
+        smokeReport = Argument("--map-storage-report") ?? Argument("--clear-prepared-maps-report") ?? Argument("--prepare-installed-maps-report");
         RecordStartupEvent("window-created");
         Title = BaseTitle; Width = 1440;
-        // Title-bar loading status: elapsed time while the host starts up; the replay page takes over with
-        // percent / elapsed / estimated time left through the "window-title" message (app.js loadingTitle).
-        var startupClock = Stopwatch.StartNew();
-        startupTitleTimer.Tick += (_, _) => { if (ready || closing) { startupTitleTimer.Stop(); return; } SetLoadingTitle("Starting\u2026 " + TitleClock(startupClock.Elapsed)); };
-        startupTitleTimer.Start(); Height = 960; MinWidth = 920; MinHeight = 650;
+        Height = 960; MinWidth = 920; MinHeight = 650;
         WindowStartupLocation = WindowStartupLocation.CenterScreen; Background = new SolidColorBrush(Color.FromRgb(12, 17, 24));
         SourceInitialized += (_, _) => ApplyWindowAppearance();
         LoadPreferences();
@@ -450,13 +447,6 @@ internal sealed class ViewerWindow : Window
     }
 
     private const string BaseTitle = "MCCTheaterViewer · Beta";
-    private readonly System.Windows.Threading.DispatcherTimer startupTitleTimer = new() { Interval = TimeSpan.FromSeconds(1) };
-    private static string TitleClock(TimeSpan t) => $"{(int)t.TotalMinutes}:{t.Seconds:00}";
-    private void SetLoadingTitle(string? text)
-    {
-        var title = string.IsNullOrWhiteSpace(text) ? BaseTitle : text!.Trim() + " — " + BaseTitle;
-        if (Title != title) Title = title;
-    }
     private string? Argument(string name) { var index = Array.IndexOf(args, name); return index >= 0 && index + 1 < args.Length ? args[index + 1] : null; }
     private void ShowError(string message) { status.Text = message; if (smokeReport == null) MessageBox.Show(this, message, "MCCTheaterViewer Beta", MessageBoxButton.OK, MessageBoxImage.Information); }
     private async Task Initialize()
@@ -483,9 +473,28 @@ internal sealed class ViewerWindow : Window
             using (var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(assets, "geometry-manifest.json"))))
                 foreach (var map in manifest.RootElement.GetProperty("maps").EnumerateArray()) geometries[map.GetProperty("name").GetString()!] = map.GetProperty("path").GetString()!;
             SavePreferences();
-            RecordStartupEvent("webview-environment-start");
-            var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(dataRoot, "WebView2"));
+            RecordStartupEvent("webview-environment-start"); HostStalls.Boot(Dispatcher);
+            // The 3D frame is a hidden iframe in a renderer process of its own until its first picture. Chromium counts that
+            // process as background and its film decode worker then runs at about half speed (measured 12-13, the same film
+            // decoded beside it in the page: 15.4 s against 8.8 s, viewer ready 35.2 s against 26.4 s). No renderer is background here.
+            // The viewer's addresses end in .local, and Windows tries to find such a name on the network before the browser asks this
+            // program for the file: each of the three documents of a film open (page, 3D frame, 3D view) then sat idle about 2 s
+            // before its first script request (measured 12-13/12-14: documents at 1.5/4.1/6.5 s without the rule, 1.5/2.2/2.4 s with
+            // it; first picture 15.5-15.9 s against 12.5-12.8 s). The rule answers those names at once with this computer's own
+            // address; every request to them is still answered here or by the mapped folders.
+            // OFF by default since 12-14: with the rule a browser process crashed about 2 s after launch (exit 0x80000003) in 4 of 46
+            // opens, without it in 0 of 24; cause not established. MCC_NAME_RULE=1 turns it on for testing.
+            var browserArguments = "--disable-renderer-backgrounding" + (Environment.GetEnvironmentVariable("MCC_NAME_RULE") != "1" ? "" : " --host-resolver-rules=\"MAP mcc-theater*.local 127.0.0.1\"");
+            var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(dataRoot, "WebView2"), new CoreWebView2EnvironmentOptions(browserArguments));
             RecordStartupEvent("webview-environment-ready");
+            // Windows parks a process it counts as background (minimised, or behind a game on another screen) on the efficiency cores
+            // and stretches its timers; here that doubled the time of every frame (measured 12-07 and 12-13). The viewer plays in
+            // real time wherever its window is, so it and its WebView2 processes opt out.
+            FullSpeed.Apply(Process.GetCurrentProcess().Id);
+            // A blocking full collection stops the window and the frame thread together (40-230 ms here); this mode collects beside them.
+            System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
+            void FullSpeedChildren() { try { foreach (var info in environment.GetProcessInfos()) FullSpeed.Apply(info.ProcessId); } catch (Exception e) when (e is InvalidOperationException or NotImplementedException or COMException) { } }
+            environment.ProcessInfosChanged += (_, _) => FullSpeedChildren(); FullSpeedChildren();
             environment.BrowserProcessExited += (_, e) => RecordStartupEvent("webview-browser-exited", new { kind = e.BrowserProcessExitKind.ToString(), processId = e.BrowserProcessId });
             RecordStartupEvent("webview-control-start");
             await browser.EnsureCoreWebView2Async(environment);
@@ -497,6 +506,9 @@ internal sealed class ViewerWindow : Window
             await core.AddScriptToExecuteOnDocumentCreatedAsync("window.HaloBuildIdentity=Object.freeze(" + JsonSerializer.Serialize(new { archiveSha256 = assetStore.Identity }, Json) + ");");
             await core.AddScriptToExecuteOnDocumentCreatedAsync("window.HaloMccVideoSettings=Object.freeze(" + JsonSerializer.Serialize(ReadMccHalo3VideoSettings(), Json) + ");");
             await core.AddScriptToExecuteOnDocumentCreatedAsync("window.HaloMccFrameCadence=Object.freeze(" + JsonSerializer.Serialize(ReadMccFrameCadence(), Json) + ");");
+            if (Environment.GetEnvironmentVariable("MCC_DIRECT_OUTER") == "0") await core.AddScriptToExecuteOnDocumentCreatedAsync("window.HaloDirectOuter=false;");
+            if (Environment.GetEnvironmentVariable("MCC_TWO_PHASE") == "0") await core.AddScriptToExecuteOnDocumentCreatedAsync("window.HaloEmbedTwoPhase=false;");
+            if (Environment.GetEnvironmentVariable("MCC_EARLY_MODULES") == "0") await core.AddScriptToExecuteOnDocumentCreatedAsync("window.HaloEarlyModules=false;");
             RecordStartupEvent("webview-injection-ready");
             core.Settings.AreDefaultContextMenusEnabled = false;
             // Manual QA traces need the console without entering a smoke path
@@ -504,6 +516,12 @@ internal sealed class ViewerWindow : Window
             core.Settings.AreDevToolsEnabled = smokeReport != null || Array.IndexOf(args, "--frame-trace-debug") >= 0;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+            if (DirectFiles)
+            {
+                assetFilesRoot = Path.GetDirectoryName(assetStore.Root)!; sceneFilesRoot = CacheStorage.CanonicalPath(Path.Combine(dataRoot, "LocalScenes")); Directory.CreateDirectory(sceneFilesRoot);
+                core.SetVirtualHostNameToFolderMapping(AssetFilesHost, assetFilesRoot, CoreWebView2HostResourceAccessKind.Allow);
+                core.SetVirtualHostNameToFolderMapping(SceneFilesHost, sceneFilesRoot, CoreWebView2HostResourceAccessKind.Allow);
+            }
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
             core.WebResourceRequested += ResourceRequested;
             core.WebMessageReceived += MessageReceived;
@@ -520,15 +538,15 @@ internal sealed class ViewerWindow : Window
             core.NavigationStarting += (_, e) => {
                 if (!IsLocal(e.Uri)) { e.Cancel = true; return; }
                 ResetNativeViewForNavigation();
+                PrepareFilmScene(e.Uri);
                 // The page's views of the lighting query buffers go away with it.
                 foreach (var queryBuffer in lightingQueryBuffers) queryBuffer.Dispose();
                 lightingQueryBuffers.Clear();
-                SetLoadingTitle(null);
                 foreach (var stream in responses.Keys) stream.Dispose();
             };
             core.NewWindowRequested += (_, e) => e.Handled = true;
             core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
-            ready = true; startupTitleTimer.Stop(); SetLoadingTitle(null); status.Text = "Beta \u00B7 Local playback \u00B7 Choose a Halo 3 .mov recording";
+            ready = true; status.Text = "Beta \u00B7 Local playback \u00B7 Choose a Halo 3 .mov recording";
             if (Argument("--prepare-installed-maps-report") != null)
             {
                 var selected = Argument("--prepare-installed-maps-maps")?.Split(',');
@@ -543,13 +561,6 @@ internal sealed class ViewerWindow : Window
             {
                 WriteSmoke(await localScenes.ClearPrepared()); Close(); return;
             }
-            if (Argument("--startup-smoke-report") != null) { Navigate("home.html"); await RunStartupSmoke(); return; }
-            if (Argument("--animation-smoke-report") != null) { await RunAnimationSmoke(); return; }
-            if (Argument("--focused-smoke-report") != null) { await RunFocusedSmoke(); return; }
-            if (Argument("--map-switch-smoke-report") != null) { await RunMapSwitchSmoke(); return; }
-            if (Argument("--local-scene-smoke-report") != null) { await RunLocalSceneSmoke(); return; }
-            if (Argument("--map-smoke-report") != null) { await RunMapSmoke(); return; }
-            if (smokeReport != null) { await RunSmoke(); return; }
             var requestedMap = Argument("--map") ?? args.FirstOrDefault(a => a.EndsWith(".map", StringComparison.OrdinalIgnoreCase));
             if (requestedMap != null) { OpenMap(requestedMap); return; }
             var requested = Argument("--film") ?? args.FirstOrDefault(a => a.EndsWith(".mov", StringComparison.OrdinalIgnoreCase));
@@ -587,6 +598,24 @@ internal sealed class ViewerWindow : Window
     public const int TileFrameHosts = 8;
     private static readonly string[] LocalHosts = new[] { "mcc-theater.local", "mcc-theater-3d.local" }.Concat(Enumerable.Range(1, TileFrameHosts).Select(i => "mcc-theater-3d-" + i + ".local")).ToArray();
     private static readonly string FrameSources = string.Join(" ", LocalHosts.Select(host => "https://" + host));
+    // WebView2 maps these two hosts straight onto the asset bundle and prepared scene folders, and the 3D view reads its
+    // .json and .bin data files from them (web/slice/direct-files.js asks /direct-files/... for the folder address). A
+    // response stream of this process reaches the page at 130-240 MB/s (measured 12-13: 81 MB in 0.63 s alone, four at
+    // once 235 MB/s in all) and a 3D view load reads about 600 MB; the mapped folder gave the same file in 55 ms.
+    // A redirect from the stream path to these hosts does not work: WebView2 maps a host only for a request made to it.
+    // MCC_DIRECT_FILES=0 turns it off.
+    private const string AssetFilesHost = "mcc-theater-files.local", SceneFilesHost = "mcc-theater-scenes.local";
+    private static readonly bool DirectFiles = Environment.GetEnvironmentVariable("MCC_DIRECT_FILES") != "0";
+    private string assetFilesRoot = "", sceneFilesRoot = "";
+    private string? DirectUrl(string file)
+    {
+        foreach (var (root, host) in new[] { (assetFilesRoot, AssetFilesHost), (sceneFilesRoot, SceneFilesHost) })
+        {
+            if (root.Length == 0 || !file.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
+            return "https://" + host + "/" + string.Join("/", file.Substring(root.Length + 1).Split(Path.DirectorySeparatorChar).Select(Uri.EscapeDataString));
+        }
+        return null;
+    }
     private static bool IsLocal(string address) => Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Scheme == "https" && Array.IndexOf(LocalHosts, uri.Host) >= 0 && uri.IsDefaultPort;
     private void Navigate(string path) { if (ready && !closing) { RecordStartupEvent("navigation-start", new { path }); browser.CoreWebView2.Navigate(Origin + "/" + path); } }
     private void RecordStartupEvent(string phase, object? details = null)
@@ -805,12 +834,16 @@ internal sealed class ViewerWindow : Window
         if (!film.CanDecode) { ShowError(film.Reason!); Navigate("home.html"); return; }
         preferences.Recent.RemoveAll(f => string.Equals(f, Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase));
         preferences.Recent.Insert(0, Path.GetFullPath(file)); preferences.Recent = preferences.Recent.Take(20).ToList(); SavePreferences();
-        // The recording header already identifies its map. Begin opening the
-        // prepared scene while the browser decodes the film and builds playback.
-        var sceneMap = Path.Combine(preferences.Maps, film.Map + ".map");
-        if (!File.Exists(sceneMap)) sceneMap = Path.Combine(preferences.Maps, "REMOVED_" + film.Map + ".map");
-        if (File.Exists(sceneMap)) localScenes.Start(film.Map, sceneMap);
+        // Navigating prepares the film's map (PrepareFilmScene).
         status.Text = $"Opening {film.Name} \u00B7 {film.Map}"; Navigate("index.html?film=" + film.Id); await Task.CompletedTask;
+    }
+    // The recording header already identifies its map. Begin opening the prepared scene while the browser decodes the film
+    // and builds playback, for every way a film page opens (file, library, film switcher, reload).
+    private void PrepareFilmScene(string address)
+    {
+        var match = Regex.Match(address, "/index\\.html\\?(?:[^#]*&)?film=([^&#]+)");
+        if (!match.Success || !sources.TryGetValue(Uri.UnescapeDataString(match.Groups[1].Value), out var source)) return;
+        if (source.Entry.CanDecode && File.Exists(source.MapPath)) localScenes.Start(source.Entry.Map.ToLowerInvariant(), source.MapPath);
     }
     private void OpenMap(string fileOrName)
     {
@@ -883,17 +916,91 @@ internal sealed class ViewerWindow : Window
     }
     // A string message is a request whose JSON text the page built itself (library.js __rawRequest: the corpse bake
     // worker serializes its own host requests); it is parsed like any other request.
-    private static string RequestText(string json, Func<string> asString) => json.Length > 0 && json[0] == '"' ? asString() : json;
-    private void MessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e) => HandleMessage(e.Source, RequestText(e.WebMessageAsJson, e.TryGetWebMessageAsString), json => browser.CoreWebView2.PostWebMessageAsJson(json), text => browser.CoreWebView2.PostWebMessageAsString(text), (buffer, json) => browser.CoreWebView2.PostSharedBufferToScript(buffer, CoreWebView2SharedBufferAccess.ReadWrite, json));
+    private static string RequestText(Func<string> asJson, Func<string> asString)
+    {
+        long from = HostStalls.On ? System.Diagnostics.Stopwatch.GetTimestamp() : 0; var json = asJson(); var text = json.Length > 0 && json[0] == '"' ? asString() : json;
+        if (from != 0) HostStalls.Count("message text", (System.Diagnostics.Stopwatch.GetTimestamp() - from) * 1000.0 / System.Diagnostics.Stopwatch.Frequency); return text;
+    }
+    // Every message object adds its size as memory pressure when the WebView2 wrapper makes it and gives it back only in its
+    // finalizer. The corpse bake sends about 2 MB a exchange, so the runtime ran full collections several times a second while bakes
+    // ran (measured 12-14: 26 in 5 s), and the cleanup of the finalized message objects held the window thread 20-70 ms at a time
+    // (stack: InterfaceMarshaler.ConvertToManaged waiting), which is where every picture is taken. A message is read once, here, so its
+    // native object is released and its pressure returned at once. MCC_KEEP_MESSAGE_ARGS=1 leaves them to the finalizer as before.
+    private static readonly System.Reflection.FieldInfo? MessageRaw = typeof(CoreWebView2WebMessageReceivedEventArgs).GetField("_rawNative", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance), MessageUsage = typeof(CoreWebView2WebMessageReceivedEventArgs).GetField("_memoryUsage", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+    private static readonly bool ReleaseMessages = MessageRaw != null && MessageUsage != null && MessageUsage.FieldType == typeof(long) && Environment.GetEnvironmentVariable("MCC_KEEP_MESSAGE_ARGS") != "1";
+    internal static long MessagesReleased;
+    private static (string source, string text) TakeMessage(CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        var source = e.Source; var text = RequestText(() => e.WebMessageAsJson, e.TryGetWebMessageAsString);
+        if (ReleaseMessages)
+        {
+            try
+            {
+                var raw = MessageRaw!.GetValue(e); long usage = (long)MessageUsage!.GetValue(e);
+                if (raw != null && Marshal.IsComObject(raw)) { Marshal.FinalReleaseComObject(raw); if (usage > 0) GC.RemoveMemoryPressure(usage); GC.SuppressFinalize(e); MessagesReleased++; }
+            }
+            catch (Exception error) when (error is ArgumentException or InvalidCastException or FieldAccessException or InvalidOperationException) { }
+        }
+        return (source, text);
+    }
+    private void MessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e) { var (source, text) = TakeMessage(e); HandleMessageFrom(source, text); }
+    private void HandleMessageFrom(string messageSource, string messageText) => HandleMessage(messageSource, messageText, json => browser.CoreWebView2.PostWebMessageAsJson(json), text => browser.CoreWebView2.PostWebMessageAsString(text), (buffer, json) => browser.CoreWebView2.PostSharedBufferToScript(buffer, CoreWebView2SharedBufferAccess.ReadWrite, json));
     // A first-level iframe served from the 3D-frame host (docs/threading-plan.md) talks to the host
     // through the same chrome.webview channel; its replies go back to that frame.
     private void FrameCreated(object? sender, CoreWebView2FrameCreatedEventArgs e)
     {
         var frame = e.Frame;
         frames.Add(frame); frame.Destroyed += (_, _) => frames.Remove(frame);
-        frame.WebMessageReceived += (_, m) => HandleMessage(m.Source, RequestText(m.WebMessageAsJson, m.TryGetWebMessageAsString), json => { try { frame.PostWebMessageAsJson(json); } catch (InvalidOperationException) { /* frame already gone */ } }, text => { try { frame.PostWebMessageAsString(text); } catch (InvalidOperationException) { /* frame already gone */ } }, (buffer, json) => { try { frame.PostSharedBufferToScript(buffer, CoreWebView2SharedBufferAccess.ReadWrite, json); } catch (InvalidOperationException) { /* frame already gone */ } });
+        frame.WebMessageReceived += (_, m) => { var (messageSource, messageText) = TakeMessage(m); HandleMessage(messageSource, messageText, json => { try { frame.PostWebMessageAsJson(json); } catch (InvalidOperationException) { /* frame already gone */ } }, text => { try { frame.PostWebMessageAsString(text); } catch (InvalidOperationException) { /* frame already gone */ } }, (buffer, json) => { try { frame.PostSharedBufferToScript(buffer, CoreWebView2SharedBufferAccess.ReadWrite, json); } catch (InvalidOperationException) { /* frame already gone */ } }); };
     }
-    private async void HandleMessage(string source, string messageJson, Action<string> reply, Action<string> replyString, Action<CoreWebView2SharedBuffer, string>? postShared = null)
+    // Native world operations (12-13). One corpse exchange is ~1.3 MB of operations out and ~1 MB of results back. As one JSON
+    // request it was parsed, re-serialized and answered on the window thread, which also takes every picture: 50-220 ms each
+    // while the rest-of-film bake runs, so pictures came up to half a second apart for the first ~25 s of a film. Now the page
+    // sends the helper's own lines as text in pieces ("X" + id, session, part/parts, then the text) and nobody here reads them;
+    // the results go back in pieces too ("S" + id, part/parts, then the text), one per message-loop turn, so a picture
+    // waits for at most one piece. Order within a session is the page's: it sends the next exchange after the last answer.
+    private readonly Dictionary<string, List<string>> worldParts = new(StringComparer.Ordinal);
+    private void HandleWorldPart(string source, string text, Action<string> reply, Action<string> replyString)
+    {
+        if (!IsLocal(source)) return;
+        string id = "";
+        try
+        {
+            int a = text.IndexOf('\n'), b = a < 0 ? -1 : text.IndexOf('\n', a + 1), c = b < 0 ? -1 : text.IndexOf('\n', b + 1);
+            if (c < 0) return; id = text.Substring(1, a - 1); var session = text.Substring(a + 1, b - a - 1); var place = text.Substring(b + 1, c - b - 1).Split('/');
+            if (place.Length != 2 || !int.TryParse(place[0], out var part) || !int.TryParse(place[1], out var parts) || parts < 1 || part < 0 || part >= parts) throw new InvalidDataException("Malformed native world request.");
+            // Ids are per page and frame (library.js counts from 1 in each): the sender is part of the key.
+            var key = source + "\n" + id;
+            if (part == 0) worldParts[key] = new List<string>(parts);
+            if (!worldParts.TryGetValue(key, out var held) || held.Count != part) throw new InvalidDataException("Native world request pieces out of order.");
+            held.Add(text.Substring(c + 1)); if (part + 1 < parts) return;
+            worldParts.Remove(key); RunWorldRequest(id, session, held, reply, replyString);
+        }
+        catch (Exception ex) { if (!closing) reply(JsonSerializer.Serialize(new { id, ok = false, error = ex.Message }, Json)); }
+    }
+    private async void RunWorldRequest(string id, string session, List<string> held, Action<string> reply, Action<string> replyString)
+    {
+        try
+        {
+            var pieces = await Task.Run(() => nativePhysics.ExecuteText(session, held));
+            for (int i = 0; i < pieces.Count; i++)
+            {
+                if (closing) return;
+                long sent = System.Diagnostics.Stopwatch.GetTimestamp();
+                replyString("S" + id + "\n" + i + "/" + pieces.Count + "\n" + pieces[i]);
+                if (HostStalls.On) HostStalls.Count("world reply piece", (System.Diagnostics.Stopwatch.GetTimestamp() - sent) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+                if (i + 1 < pieces.Count) await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+            }
+        }
+        catch (Exception ex) { if (!closing) reply(JsonSerializer.Serialize(new { id, ok = false, error = ex.Message }, Json)); }
+    }
+    private void HandleMessage(string source, string messageJson, Action<string> reply, Action<string> replyString, Action<CoreWebView2SharedBuffer, string>? postShared = null)
+    {
+        long entered = System.Diagnostics.Stopwatch.GetTimestamp(); bool world = messageJson.Length > 0 && messageJson[0] == 'X';
+        if (world) HandleWorldPart(source, messageJson, reply, replyString); else RunMessage(source, messageJson, reply, replyString, postShared);
+        if (HostStalls.On) HostStalls.Count("message " + (world ? "world part" : HostStalls.Action), (System.Diagnostics.Stopwatch.GetTimestamp() - entered) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+    }
+    private async void RunMessage(string source, string messageJson, Action<string> reply, Action<string> replyString, Action<CoreWebView2SharedBuffer, string>? postShared)
     {
         if (!IsLocal(source)) return;
         string? id = null; long messageStarted = System.Diagnostics.Stopwatch.GetTimestamp(); bool present = false;
@@ -903,20 +1010,26 @@ internal sealed class ViewerWindow : Window
             using var message = JsonDocument.Parse(messageJson); var root = message.RootElement;
             present = messageJson.Length < 400000 && messageJson.Contains("\"renderer-present\""); if (present) nativeView?.Renderer.NoteBridge("parse", PhaseMs(messageStarted));
             id = root.GetProperty("id").GetString(); var action = root.GetProperty("action").GetString(); object? data;
+            HostStalls.Action = action ?? ""; HostStalls.Note("parse", PhaseMs(messageStarted), action + " " + messageJson.Length);
             switch (action)
             {
                 case "catalog": data = Catalog(); break;
-                case "system-memory": data = SystemMemory(); break;
+                case "system-memory": data = await Task.Run(SystemMemory); break;
                 case "native-world-open":
                     if (!sources.TryGetValue(root.GetProperty("filmId").GetString() ?? "", out var nativeSource)) throw new IOException("Open a local replay first.");
                     // extractor/ carries the exporter for maps without packaged native assets.
-                    await Task.Run(() => { assetStore.EnsureGroup("native-physics/"); assetStore.EnsureGroup("extractor/"); assetStore.EnsureGroup("native-world-assets/" + Path.GetFileNameWithoutExtension(nativeSource.MapPath) + "/"); });
-                    var physicsHost = await sharedRuntime.Ensure(text => Dispatcher.Invoke(() => status.Text = text), CancellationToken.None);
-                    data = await nativePhysics.Open(assets, nativeSource.MapPath, root.GetProperty("tickRate").GetInt32(), root.GetProperty("mapSha256").GetString() ?? "",root.TryGetProperty("collisionPolicy",out var nativePolicy)?nativePolicy.GetString()??"default":"default",physicsHost,dataRoot); break;
+                    // Off the window thread: the asset and runtime checks, the helper's process start and its first exchange.
+                    var worldRate = root.GetProperty("tickRate").GetInt32(); var worldHash = root.GetProperty("mapSha256").GetString() ?? ""; var worldPolicy = root.TryGetProperty("collisionPolicy",out var nativePolicy)?nativePolicy.GetString()??"default":"default";
+                    data = await Task.Run(async () =>
+                    {
+                        assetStore.EnsureGroup("native-physics/"); assetStore.EnsureGroup("extractor/"); assetStore.EnsureGroup("native-world-assets/" + Path.GetFileNameWithoutExtension(nativeSource.MapPath) + "/");
+                        var physicsHost = await sharedRuntime.Ensure(text => Dispatcher.Invoke(() => status.Text = text), CancellationToken.None).ConfigureAwait(false);
+                        return await nativePhysics.Open(assets, nativeSource.MapPath, worldRate, worldHash, worldPolicy, physicsHost, dataRoot).ConfigureAwait(false);
+                    });
+                    break;
                 case "native-world-execute": data = await nativePhysics.Execute(root.GetProperty("session").GetString() ?? "", root.GetProperty("operations")); break;
-                case "native-world-close": data = await nativePhysics.Close(root.GetProperty("session").GetString() ?? ""); break;
+                case "native-world-close": { var closingWorld = root.GetProperty("session").GetString() ?? ""; data = await Task.Run(() => nativePhysics.Close(closingWorld)); break; }
                 case "maps": data = geometries.OrderBy(m => m.Key).Select(m => new { name = m.Key, url = Origin + "/" + m.Value }).ToArray(); break;
-                case "scene-settings": data = new { enabled = preferences.LocalVisuals }; break;
                 case "map-storage-report": data = await Task.Run(() => localScenes.StorageReport(InstalledSceneMaps())); break;
                 case "theater-map-targets": data = new { movies = preferences.Movies, maps = TheaterSceneMaps().Select(map => new { name = map.Name, recordings = map.Recordings }).ToArray() }; break;
                 case "map-cache-budget":
@@ -943,7 +1056,6 @@ internal sealed class ViewerWindow : Window
                         break;
                     }
                 case "scene-state": data = localScenes.Status(SceneStateName(root)); break;
-                case "scene-disable": preferences.LocalVisuals = false; SavePreferences(); localScenes.Cancel(); data = null; break;
                 case "scene-prepare":
                     var sceneTarget = SceneTarget(root);
                     preferences.LocalVisuals = true; SavePreferences();
@@ -1019,10 +1131,9 @@ internal sealed class ViewerWindow : Window
                 // Consecutive presented frames as PNGs under <dataRoot>/native-view-record (flicker diagnostics); renderer-status reports record / recordSaved.
                 case "renderer-record": { if (nativeView == null) throw new InvalidOperationException("Native view is not enabled"); var recordDir = Path.Combine(dataRoot, "native-view-record"); data = nativeView.Renderer.StartRecord(root.TryGetProperty("frames", out var rf) && rf.ValueKind == JsonValueKind.Number ? rf.GetInt32() : 60, root.TryGetProperty("stride", out var rs) && rs.ValueKind == JsonValueKind.Number ? rs.GetInt32() : 1, recordDir); break; }
                 // Diagnostic (11-30): the pacing of the pictures on screen; {skipIdentical:false} restores the redraw of every refresh, {reset:true} restarts the statistics.
-                case "renderer-pacing": { if (nativeView != null && root.TryGetProperty("skipIdentical", out var si) && (si.ValueKind == JsonValueKind.True || si.ValueKind == JsonValueKind.False)) nativeView.Renderer.SkipIdentical = si.ValueKind == JsonValueKind.True; data = nativeView?.Renderer.Pacing(root.TryGetProperty("reset", out var pr) && pr.ValueKind == JsonValueKind.True); break; }
-                case "renderer-disable": if (nativeView != null) { SetNativeViewState(NativeViewState.Hidden); rootGrid.Children.Remove(nativeView); nativeView.Dispose(); nativeView = null; } data = null; break;
+                case "renderer-pacing": { if (nativeView != null && root.TryGetProperty("skipIdentical", out var si) && (si.ValueKind == JsonValueKind.True || si.ValueKind == JsonValueKind.False)) nativeView.Renderer.SkipIdentical = si.ValueKind == JsonValueKind.True; if (nativeView != null && root.TryGetProperty("cullObjects", out var co) && (co.ValueKind == JsonValueKind.True || co.ValueKind == JsonValueKind.False)) nativeView.Renderer.CullObjects = co.ValueKind == JsonValueKind.True; data = nativeView?.Renderer.Pacing(root.TryGetProperty("reset", out var pr) && pr.ValueKind == JsonValueKind.True); break; }
+                case "renderer-stalls": { var stallView = nativeView?.Renderer; if (stallView == null) { data = null; break; } if (root.TryGetProperty("on", out var so) && so.ValueKind == JsonValueKind.True) HostStalls.Start(Dispatcher, () => stallView.FramePhase, () => stallView.UiPhase); else if (root.TryGetProperty("on", out so) && so.ValueKind == JsonValueKind.False) HostStalls.Stop(); data = HostStalls.Take(); break; }
                 case "status": status.Text = root.GetProperty("text").GetString(); data = null; break;
-                case "window-title": SetLoadingTitle(root.TryGetProperty("text", out var titleText) && titleText.ValueKind == JsonValueKind.String ? titleText.GetString() : null); data = null; break;
                 default: throw new InvalidOperationException("Unsupported desktop request.");
             }
             // Native world results arrive as finished JSON text built off this thread. They go to the page as a string
@@ -1031,10 +1142,10 @@ internal sealed class ViewerWindow : Window
             // the render thread produced and cloned every exchange).
             // Any renderer message but the read-only ones may change what the native view draws: its frame loop draws on change (NativeRenderer.Invalidate);
             // the side streams (HUD packets, tile arm poses, the grid overlay) ride on the next picture (InvalidateSoft).
-            if (action != null && action.StartsWith("renderer-", StringComparison.Ordinal) && action != "renderer-status" && action != "renderer-memory" && action != "renderer-input" && action != "renderer-draws" && action != "renderer-disable") { if (action == "renderer-hud" || action == "renderer-fp" || action == "renderer-overlay") nativeView?.Renderer.InvalidateSoft(); else nativeView?.Renderer.Invalidate(); }
+            if (action != null && action.StartsWith("renderer-", StringComparison.Ordinal) && action != "renderer-status" && action != "renderer-memory" && action != "renderer-input" && action != "renderer-draws") { if (action == "renderer-hud" || action == "renderer-fp" || action == "renderer-overlay") nativeView?.Renderer.InvalidateSoft(); else nativeView?.Renderer.Invalidate(); }
             if (closing) return;
-            if (data is NativePhysicsBridge.RawJson raw) replyString("R" + id + "\n" + raw.Text);
-            else { long serializeStarted = System.Diagnostics.Stopwatch.GetTimestamp(); var json = JsonSerializer.Serialize(new { id, ok = true, data }, Json); if (present) nativeView?.Renderer.NoteBridge("serialize", PhaseMs(serializeStarted)); reply(json); if (present) { nativeView?.Renderer.NoteBridge("total", PhaseMs(messageStarted)); if (nativeView != null) nativeView.Renderer.UiPhase = "present.replied"; } }
+            if (data is NativePhysicsBridge.RawJson raw) { long rawStarted = System.Diagnostics.Stopwatch.GetTimestamp(); replyString("R" + id + "\n" + raw.Text); HostStalls.Note("reply", PhaseMs(rawStarted), action + " " + raw.Text.Length); }
+            else { long serializeStarted = System.Diagnostics.Stopwatch.GetTimestamp(); var json = JsonSerializer.Serialize(new { id, ok = true, data }, Json); if (present) nativeView?.Renderer.NoteBridge("serialize", PhaseMs(serializeStarted)); reply(json); HostStalls.Count("reply " + action, PhaseMs(serializeStarted)); HostStalls.Note("reply", PhaseMs(serializeStarted), action + " " + json.Length); if (present) { nativeView?.Renderer.NoteBridge("total", PhaseMs(messageStarted)); if (nativeView != null) nativeView.Renderer.UiPhase = "present.replied"; } }
         }
         catch (Exception ex) { if (!closing) reply(JsonSerializer.Serialize(new { id, ok = false, error = ex.Message }, Json)); }
     }
@@ -1103,13 +1214,15 @@ internal sealed class ViewerWindow : Window
     }
     private async void ResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
     {
-        using var deferral = e.GetDeferral();
+        using var deferral = e.GetDeferral(); long requestedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
+            // The two mapped folder hosts are answered by WebView2 itself.
+            if (DirectFiles && e.Request.Method == "GET" && Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out var asked) && asked.Scheme == "https" && (asked.Host == AssetFilesHost || asked.Host == SceneFilesHost)) return;
             if (!IsLocal(e.Request.Uri) || e.Request.Method != "GET") { e.Response = browser.CoreWebView2.Environment.CreateWebResourceResponse(null, 403, "Forbidden", ""); return; }
             var relative = Uri.UnescapeDataString(new Uri(e.Request.Uri).AbsolutePath).TrimStart('/');
             if (relative.Length == 0) relative = "home.html";
-            string file; var parts = relative.Split('/');
+            string file; var parts = relative.Split('/'); long requestResumed = 0;
             if (parts.Length == 3 && parts[0] == "input" && parts[2] == "map-metadata.json" && sources.TryGetValue(parts[1], out var metadataSource))
             {
                 var stat = new FileInfo(metadataSource.MapPath);
@@ -1118,6 +1231,49 @@ internal sealed class ViewerWindow : Window
                 if (closing) return;
                 var buffer = Encoding.UTF8.GetBytes(json);
                 e.Response = browser.CoreWebView2.Environment.CreateWebResourceResponse(new MemoryStream(buffer), 200, "OK", "Content-Type: application/json\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n");
+                return;
+            }
+            if (parts[0] == "image-sizes")
+            {
+                // Width and height of PNG files, from their headers (web/slice/image-sizes.js): /image-sizes/assets?names=a.png,b.png
+                // for slice/assets, /image-sizes/scene/<key>?names=... for a prepared scene. The host renderer draws these images
+                // from its own copy, and the 3D view needs only their size; it downloaded each one whole to learn it (306 files,
+                // 115 MB of a Lockout open, measured 12-14). A name with no readable PNG header is left out of the answer.
+                bool ofScene = parts.Length == 3 && parts[1] == "scene"; if (!ofScene && !(parts.Length == 2 && parts[1] == "assets")) throw new FileNotFoundException();
+                var query = new Uri(e.Request.Uri).Query; var maps = preferences.Maps;
+                var names = (query.StartsWith("?names=", StringComparison.Ordinal) ? query.Substring(7) : "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(Uri.UnescapeDataString).Take(4096).ToArray();
+                var sizes = await Task.Run(async () =>
+                {
+                    var found = new Dictionary<string, int[]>(); var header = new byte[24];
+                    foreach (var name in names)
+                    {
+                        try
+                        {
+                            if (!Regex.IsMatch(name, "^[\\w./-]+\\.png$") || name.Contains("..")) continue;
+                            string path; if (ofScene) path = localScenes.Resolve(parts[2], name); else { var asset = "slice/assets/" + name; path = localBitmaps.Contains(asset) ? await localBitmaps.Ensure(asset, maps) : assetStore.Ensure(asset); }
+                            using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64);
+                            if (input.Read(header, 0, 24) != 24 || header[0] != 0x89 || header[1] != 0x50 || header[2] != 0x4E || header[3] != 0x47 || header[4] != 0x0D || header[5] != 0x0A || header[6] != 0x1A || header[7] != 0x0A
+                                || header[12] != 0x49 || header[13] != 0x48 || header[14] != 0x44 || header[15] != 0x52) continue;
+                            long width = (uint)(header[16] << 24 | header[17] << 16 | header[18] << 8 | header[19]), height = (uint)(header[20] << 24 | header[21] << 16 | header[22] << 8 | header[23]);
+                            if (width < 1 || height < 1 || width > 16384 || height > 16384) continue;
+                            found[name] = new[] { (int)width, (int)height };
+                        }
+                        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or OperationCanceledException) { }
+                    }
+                    return found;
+                });
+                if (closing) return;
+                e.Response = browser.CoreWebView2.Environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(sizes))), 200, "OK", "Content-Type: application/json\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n");
+                return;
+            }
+            if (parts[0] == "direct-files")
+            {
+                // The mapped folder address of the asset bundle, or of one prepared scene (web/slice/direct-files.js).
+                string? folder = !DirectFiles ? null : parts.Length == 2 && parts[1] == "assets" ? DirectUrl(Path.Combine(assetStore.Root, "x"))
+                    : parts.Length == 3 && parts[1] == "scene" ? DirectUrl(localScenes.Resolve(parts[2], "scene.json")) : null;
+                if (folder == null) throw new FileNotFoundException();
+                var answer = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { @base = folder.Substring(0, folder.LastIndexOf('/') + 1) }));
+                e.Response = browser.CoreWebView2.Environment.CreateWebResourceResponse(new MemoryStream(answer), 200, "OK", "Content-Type: application/json\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n");
                 return;
             }
             if (parts.Length >= 2 && parts[0] == "mcc-emblems")
@@ -1132,7 +1288,18 @@ internal sealed class ViewerWindow : Window
                 file = parts[2] switch { "film.mov" => source.FilmPath, "map.map" => source.MapPath, _ => throw new FileNotFoundException() };
             else
             {
-                file = localBitmaps.Contains(relative) ? await localBitmaps.Ensure(relative, preferences.Maps) : await Task.Run(() => assetStore.Ensure(relative));
+                // MCC_HOST_TRACE: where a request's time in this handler goes (window thread before the wait, thread pool queue,
+                // the file lookup, the wait to get back onto the window thread).
+                long awaiting = System.Diagnostics.Stopwatch.GetTimestamp(), pooled = 0, ensured = 0; double Span(long from, long to) => (to - from) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                file = localBitmaps.Contains(relative) ? await localBitmaps.Ensure(relative, preferences.Maps)
+                    : await Task.Run(() => { pooled = System.Diagnostics.Stopwatch.GetTimestamp(); var found = assetStore.Ensure(relative); ensured = System.Diagnostics.Stopwatch.GetTimestamp(); return found; });
+                if (HostStalls.On)
+                {
+                    long resumed = System.Diagnostics.Stopwatch.GetTimestamp(); HostStalls.Count("request 1 window thread before wait", Span(requestedAt, awaiting));
+                    if (pooled != 0) { HostStalls.Count("request 2 thread pool queue", Span(awaiting, pooled)); HostStalls.Count("request 3 file lookup", Span(pooled, ensured)); HostStalls.Count("request 4 back to window thread", Span(ensured, resumed)); }
+                    else HostStalls.Count("request 2-4 local bitmap", Span(awaiting, resumed));
+                    requestResumed = resumed;
+                }
                 if (closing) return;
             }
             var type = Path.GetExtension(file) switch { ".html" => "text/html; charset=utf-8", ".js" or ".mjs" => "text/javascript; charset=utf-8", ".css" => "text/css; charset=utf-8", ".png" => "image/png", ".json" or ".gz" => "application/json", _ => "application/octet-stream" };
@@ -1141,8 +1308,11 @@ internal sealed class ViewerWindow : Window
             var headers = $"Content-Type: {type}\r\nContent-Length: {stream.Length}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n";
             // frame-src: the 3D frame may be served from its own host (docs/threading-plan.md); without this
             // entry default-src blocks the cross-host iframe with a Chromium error page.
-            headers += "Content-Security-Policy: default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' " + FrameSources + ";\r\n";
+            headers += "Content-Security-Policy: default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'" + (DirectFiles ? " https://" + AssetFilesHost + " https://" + SceneFilesHost : "") + "; frame-src 'self' " + FrameSources + ";\r\n";
             e.Response = browser.CoreWebView2.Environment.CreateWebResourceResponse(stream, 200, "OK", headers);
+            if (requestResumed != 0) HostStalls.Count("request 5 open file and answer", (System.Diagnostics.Stopwatch.GetTimestamp() - requestResumed) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+            HostStalls.Count("request total", (System.Diagnostics.Stopwatch.GetTimestamp() - requestedAt) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+            HostStalls.Note("resource", (System.Diagnostics.Stopwatch.GetTimestamp() - requestedAt) * 1000.0 / System.Diagnostics.Stopwatch.Frequency, relative + " " + stream.Length);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or OperationCanceledException)
         { if (!closing) e.Response = browser.CoreWebView2.Environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes("Local file unavailable: " + ex.Message)), 404, "Not Found", "Content-Type: text/plain\r\n"); }
@@ -1153,623 +1323,29 @@ internal sealed class ViewerWindow : Window
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(smokeReport))!);
         File.WriteAllText(smokeReport, JsonSerializer.Serialize(result, new JsonSerializerOptions(Json) { WriteIndented = true }));
     }
-    private async Task RunStartupSmoke()
-    {
-        var timer = Stopwatch.StartNew();
-        JsonElement result = default;
-        while (timer.Elapsed < TimeSpan.FromSeconds(30))
-        {
-            await Task.Delay(100);
-            var response = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({ready:location.pathname==='/home.html'&&document.readyState==='complete'&&!!window.MCCDesktop&&!!document.getElementById('films')&&/recordings found|Choose your MCC|Choose a/.test(document.getElementById('status')?.textContent||''),status:document.getElementById('status')?.textContent,heading:document.querySelector('h1')?.textContent,bodyBackground:getComputedStyle(document.body).backgroundColor,films:document.querySelectorAll('#films button').length,gametypes:Array.from(document.querySelectorAll('#films .film-gametype'),node=>node.textContent)})");
-            var json = JsonSerializer.Deserialize<string>(response);
-            if (json == null) continue;
-            result = JsonSerializer.Deserialize<JsonElement>(json);
-            if (result.GetProperty("ready").GetBoolean()) break;
-        }
-        if (result.ValueKind == JsonValueKind.Undefined || !result.GetProperty("ready").GetBoolean()) throw new TimeoutException("Recording library did not become ready during normal startup.");
-        object? storage = null;
-        if (args.Contains("--startup-smoke-storage"))
-        {
-            while (timer.Elapsed < TimeSpan.FromSeconds(90))
-            {
-                await Task.Delay(250);
-                var response = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({ready:document.querySelectorAll('#storage-list .map-row').length===27&&document.querySelectorAll('#storage-metrics .storage-metric').length===3,estimate:document.querySelector('#storage-metrics .storage-metric strong')?.textContent,stored:document.querySelectorAll('#storage-metrics .storage-metric strong')[1]?.textContent,generated:document.querySelectorAll('#storage-metrics .storage-metric strong')[2]?.textContent,limit:document.getElementById('storage-budget')?.value,rows:document.querySelectorAll('#storage-list .map-row').length,fullRows:document.querySelectorAll('#storage-list .map-state.full').length,clearEnabled:!document.getElementById('clear-storage')?.disabled,status:document.getElementById('storage-status')?.textContent})");
-                var json = JsonSerializer.Deserialize<string>(response);
-                if (json == null) continue;
-                var panel = JsonSerializer.Deserialize<JsonElement>(json);
-                if (!panel.GetProperty("ready").GetBoolean()) continue;
-                storage = new { estimate = panel.GetProperty("estimate").GetString(), stored = panel.GetProperty("stored").GetString(),
-                    generated = panel.GetProperty("generated").GetString(), limit = panel.GetProperty("limit").GetString(),
-                    rows = panel.GetProperty("rows").GetInt32(), fullRows = panel.GetProperty("fullRows").GetInt32(),
-                    clearEnabled = panel.GetProperty("clearEnabled").GetBoolean(), status = panel.GetProperty("status").GetString() };
-                break;
-            }
-            if (storage == null) throw new TimeoutException("Map storage panel did not become ready.");
-        }
-        using (var picture = File.Create(Path.ChangeExtension(smokeReport!, ".png"))) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, picture);
-        WriteSmoke(new { ok = true, seconds = timer.Elapsed.TotalSeconds, library = result, storage,
-            theaterMaps = TheaterSceneMaps().Select(map => new { name = map.Name, recordings = map.Recordings }).ToArray(),
-            executable = Environment.ProcessPath, dataRoot });
-        if (!args.Contains("--startup-smoke-keep-open")) Close();
-    }
-    // ExecuteScriptAsync returns "null" when the page script throws; name the step.
-    private static JsonDocument SmokeJson(string raw, string step) =>
-        JsonDocument.Parse(JsonSerializer.Deserialize<string>(raw) ?? throw new Exception("Animation smoke page probe failed: " + step));
-    private async Task RunAnimationSmoke()
-    {
-        var timer = Stopwatch.StartNew();
-        try
-        {
-            var film = Argument("--film") ?? throw new ArgumentException("--animation-smoke-report requires --film.");
-            await OpenFilm(film);
-            var loaded = false;
-            while (timer.Elapsed < TimeSpan.FromMinutes(3))
-            {
-                await Task.Delay(300);
-                var value = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({ready:document.getElementById('loading')?.classList.contains('hidden')===true,error:document.getElementById('loading')?.innerText})");
-                using var state = SmokeJson(value, "replay-loaded");
-                loaded =state.RootElement.GetProperty("ready").GetBoolean();
-                if (loaded) break;
-            }
-            if (!loaded) throw new TimeoutException("Replay did not load within three minutes.");
-            await browser.CoreWebView2.ExecuteScriptAsync("if(document.getElementById('animatedBeta').getAttribute('aria-pressed')!=='true')document.getElementById('animatedBeta').click()");
-            string? lastJson = null;
-            while (timer.Elapsed < TimeSpan.FromMinutes(6))
-            {
-                await Task.Delay(350);
-                var value = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const frame=document.querySelector('iframe.animated-beta-frame'),api=frame?.contentWindow?.slicePreview;return {ready:!!api?.ready&&Number.isFinite(api.state?.clock),error:api?.error??null,hidden:frame?.hidden??true,view:api?.state?.view??null,clock:api?.state?.clock??null,beta:api?.animationBeta??null,performance:api?.performance??null,startup:api?.startupStage??null}})())");
-                lastJson = JsonSerializer.Deserialize<string>(value);
-                using var state = JsonDocument.Parse(lastJson!);
-                var current = state.RootElement;
-                if (current.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String) throw new Exception("Animation renderer: " + error.GetString());
-                if (current.GetProperty("ready").GetBoolean() && !current.GetProperty("hidden").GetBoolean()) break;
-            }
-            using var lastDocument = JsonDocument.Parse(lastJson ?? "{}");
-            var last = lastDocument.RootElement;
-            if (!last.TryGetProperty("ready", out var readyFrame) || !readyFrame.GetBoolean() || last.GetProperty("hidden").GetBoolean()) throw new TimeoutException("Animation beta did not render a visible film frame within six minutes. Last state: " + (lastJson ?? "none"));
-            var requestedPlayer = Argument("--animation-smoke-player");
-            if (!string.IsNullOrWhiteSpace(requestedPlayer))
-            {
-                var playerName = JsonSerializer.Serialize(requestedPlayer);
-                var selectedJson = await browser.CoreWebView2.ExecuteScriptAsync("(()=>{const button=[...document.querySelectorAll('#roster .player')].find(item=>item.querySelector('strong')?.textContent.includes(" + playerName + "));if(!button)return false;button.click();return true})()");
-                if (!JsonSerializer.Deserialize<bool>(selectedJson)) throw new Exception("Animation smoke player was not found: " + requestedPlayer);
-            }
-            await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('play').click()");
-            await Task.Delay(3500);
-            await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('play').click()");
-            await Task.Delay(400);
-            var seekChecks = new List<JsonElement>();
-            foreach (var seconds in new[] { 15, 45, 90 })
-            {
-                await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('timeline').value=Math.min(HALO_REPLAY.lastClock,HALO_REPLAY.firstClock+" + seconds + "*HALO_REPLAY.rate.value);document.getElementById('timeline').dispatchEvent(new Event('input',{bubbles:true}))");
-                await Task.Delay(700);
-                var sampled = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const api=document.querySelector('iframe.animated-beta-frame')?.contentWindow?.slicePreview;return {clock:api?.state?.clock??null,error:api?.error??null,worldRigs:api?.animationBeta?.worldRigs??null,activeProfile:api?.animationBeta?.activeProfile??null}})())");
-                using var seekDocument = SmokeJson(sampled, "seek-" + seconds + "s");
-                var seek = seekDocument.RootElement;
-                seekChecks.Add(seek);
-                if (seek.GetProperty("error").ValueKind == JsonValueKind.String) throw new Exception("Animation seek: " + seek.GetProperty("error").GetString());
-            }
-            var requestedSecond = int.TryParse(Argument("--animation-smoke-second"), out var second) && second >= 0 && second <= 3600 ? second : 90;
-            var hudClockJson = await browser.CoreWebView2.ExecuteScriptAsync("(()=>{const replay=HALO_REPLAY,id=HaloAnimatedInput?.frame?.tracks?.[0]?.playerId;if(!id)return null;for(const seconds of [" + requestedSecond + ",90,45,15,5]){const clock=Math.min(replay.lastClock,replay.firstClock+seconds*replay.rate.value),actor=HaloPlayback.animatedFocus(replay,id,clock,{interpolate:true,interpolateAim:true,staleAfter:Infinity,order:Infinity});if(actor?.mode!=='death'&&actor?.sample?.position)return clock;}return null})()");
-            var hudClock = JsonSerializer.Deserialize<int?>(hudClockJson);
-            JsonElement hudProbe = default;
-            string? hudPicture = null;
-            if (hudClock.HasValue)
-            {
-                await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('timeline').value=" + hudClock.Value + ";document.getElementById('timeline').dispatchEvent(new Event('input',{bubbles:true}))");
-                var hudTimer = Stopwatch.StartNew();
-                while (hudTimer.Elapsed < TimeSpan.FromSeconds(90))
-                {
-                    await Task.Delay(200);
-                    var hudSample = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const frame=document.querySelector('iframe.animated-beta-frame'),api=frame?.contentWindow?.slicePreview,canvas=frame?.contentDocument?.getElementById('first-person-hud');return {clock:api?.state?.clock??null,view:api?.state?.view??null,error:api?.error??null,pending:api?.pending?.reason??null,lighting:api?.state?.visuals?.lighting?.mode??null,canvasVisible:!!canvas&&!canvas.hidden&&canvas.width>0&&canvas.height>0,hud:api?.state?.hud??null}})())");
-                    using var hudDocument = SmokeJson(hudSample, "first-person-hud");
-                    hudProbe = hudDocument.RootElement;
-                    if (hudProbe.GetProperty("clock").ValueKind == JsonValueKind.Number && hudProbe.GetProperty("clock").GetInt32() == hudClock.Value && hudProbe.GetProperty("view").GetString() == "first" && hudProbe.GetProperty("canvasVisible").GetBoolean() && hudProbe.GetProperty("hud").ValueKind == JsonValueKind.Object && hudProbe.GetProperty("pending").ValueKind == JsonValueKind.Null && hudProbe.GetProperty("lighting").ValueKind == JsonValueKind.String && hudProbe.GetProperty("lighting").GetString() != "pending") break;
-                }
-                hudPicture = Path.ChangeExtension(smokeReport, ".first-person.png");
-                using var hudStream = File.Create(hudPicture!);
-                await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, hudStream);
-            }
-            var deathClockJson = await browser.CoreWebView2.ExecuteScriptAsync("(()=>{const replay=HALO_REPLAY,id=HaloAnimatedInput?.frame?.tracks?.[0]?.playerId;if(!id)return null;for(const track of replay.tracks.filter(t=>t.playerId===id))for(const row of track.vitality||[])if(row.health?.value<=0)for(const delta of [1,15,45,90]){const clock=row.key[0]+delta,actor=HaloPlayback.animatedFocus(replay,id,clock,{interpolate:true,interpolateAim:true,staleAfter:Infinity,order:Infinity});if(actor?.mode==='death'&&actor.sample?.position)return clock;}return null})()");
-            var deathClock = JsonSerializer.Deserialize<int?>(deathClockJson);
-            JsonElement deathProbe = default;
-            var deathSamples = new List<JsonElement>();
-            if (deathClock.HasValue)
-            {
-                await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('timeline').value=" + deathClock.Value + ";document.getElementById('timeline').dispatchEvent(new Event('input',{bubbles:true}))");
-                var deathTimer = Stopwatch.StartNew();
-                while (deathTimer.Elapsed < TimeSpan.FromSeconds(15))
-                {
-                    await Task.Delay(250);
-                    var sampled = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const api=document.querySelector('iframe.animated-beta-frame')?.contentWindow?.slicePreview;return {clock:api?.state?.clock??null,view:api?.state?.view??null,error:api?.error??null,activeDeaths:api?.animationBeta?.activeDeaths??null,animatedCorpses:api?.animationBeta?.animatedCorpses??null,fallbackCorpses:api?.animationBeta?.fallbackCorpses??null,physicsSteps:api?.animationBeta?.physicsSteps??null,deathWorkMs:api?.animationBeta?.deathWorkMs??null,ragdollCalls:api?.animationBeta?.ragdollCalls??null,p95FrameMs:api?.animationBeta?.p95FrameMs??null}})())");
-                    using var deathDocument = SmokeJson(sampled, "death-probe");
-                    deathProbe = deathDocument.RootElement;
-                    deathSamples.Add(deathProbe);
-                    if (deathProbe.GetProperty("error").ValueKind == JsonValueKind.String) throw new Exception("Death animation: " + deathProbe.GetProperty("error").GetString());
-                    if (deathProbe.GetProperty("clock").ValueKind == JsonValueKind.Number && deathProbe.GetProperty("clock").GetInt32() == deathClock.Value && deathProbe.GetProperty("activeDeaths").ValueKind == JsonValueKind.Number && deathProbe.GetProperty("activeDeaths").GetInt32() > 0 && deathProbe.GetProperty("animatedCorpses").GetInt32() == deathProbe.GetProperty("activeDeaths").GetInt32() && deathProbe.GetProperty("fallbackCorpses").GetInt32() == 0) break;
-                }
-            }
-            var final = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const api=document.querySelector('iframe.animated-beta-frame')?.contentWindow?.slicePreview;return {state:api?.state?{clock:api.state.clock,view:api.state.view,visiblePlayers:api.state.visiblePlayers,clip:api.state.clip,drawCalls:api.state.drawCalls,visuals:api.state.visuals}:null,beta:api?.animationBeta??null,performance:api?.performance??null,physics:api?.physics??null}})())");
-            using var document = SmokeJson(final, "final-state");
-            var picture = Path.ChangeExtension(smokeReport, ".png");
-            using (var stream = File.Create(picture!)) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
-            JsonElement cachedDeathProbe = default;
-            var deathSweeps = new List<object>();
-            if (deathClock.HasValue)
-            {
-                await browser.CoreWebView2.ExecuteScriptAsync("document.querySelector('iframe.animated-beta-frame')?.contentWindow?.slicePreview?.setLiveDeaths(false)");
-                await Task.Delay(400);
-                var cached = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const api=document.querySelector('iframe.animated-beta-frame')?.contentWindow?.slicePreview;return {clock:api?.state?.clock??null,mode:api?.animationBeta?.deathMode??null,activeDeaths:api?.animationBeta?.activeDeaths??null,animatedCorpses:api?.animationBeta?.animatedCorpses??null,fallbackCorpses:api?.animationBeta?.fallbackCorpses??null,physicsSteps:api?.animationBeta?.physicsSteps??null,deathWorkMs:api?.animationBeta?.deathWorkMs??null,frameMs:api?.animationBeta?.frameMs??null,p95FrameMs:api?.animationBeta?.p95FrameMs??null}})())");
-                using var cachedDocument = SmokeJson(cached, "cached-deaths");
-                cachedDeathProbe = cachedDocument.RootElement;
-                foreach (var live in new[] { false, true })
-                {
-                    await browser.CoreWebView2.ExecuteScriptAsync("document.querySelector('iframe.animated-beta-frame')?.contentWindow?.slicePreview?.setLiveDeaths(" + (live ? "true" : "false") + ")");
-                    var samples = new List<JsonElement>();
-                    for (var offset = 0; offset < 24; offset++)
-                    {
-                        await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('timeline').value=" + (deathClock.Value + offset) + ";document.getElementById('timeline').dispatchEvent(new Event('input',{bubbles:true}))");
-                        await Task.Delay(80);
-                        var sample = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const api=document.querySelector('iframe.animated-beta-frame')?.contentWindow?.slicePreview;return {clock:api?.state?.clock??null,error:api?.error??null,activeDeaths:api?.animationBeta?.activeDeaths??null,animatedCorpses:api?.animationBeta?.animatedCorpses??null,fallbackCorpses:api?.animationBeta?.fallbackCorpses??null,physicsSteps:api?.animationBeta?.physicsSteps??null,deathWorkMs:api?.animationBeta?.deathWorkMs??null,frameMs:api?.animationBeta?.frameMs??null,drawCalls:api?.animationBeta?.drawCalls??null}})())");
-                        using var sampleDocument = SmokeJson(sample, (live ? "live" : "cached") + "-sweep-" + offset);
-                        samples.Add(sampleDocument.RootElement);
-                    }
-                    deathSweeps.Add(new { mode = live ? "live" : "cached", samples });
-                }
-            }
-            var deathPassed = !deathClock.HasValue || deathProbe.ValueKind == JsonValueKind.Object && deathProbe.GetProperty("clock").ValueKind == JsonValueKind.Number && deathProbe.GetProperty("clock").GetInt32() == deathClock.Value && deathProbe.GetProperty("activeDeaths").ValueKind == JsonValueKind.Number && deathProbe.GetProperty("activeDeaths").GetInt32() > 0 && deathProbe.GetProperty("animatedCorpses").GetInt32() == deathProbe.GetProperty("activeDeaths").GetInt32() && deathProbe.GetProperty("fallbackCorpses").GetInt32() == 0;
-            var hudPassed = hudClock.HasValue && hudProbe.ValueKind == JsonValueKind.Object && hudProbe.GetProperty("clock").ValueKind == JsonValueKind.Number && hudProbe.GetProperty("clock").GetInt32() == hudClock.Value && hudProbe.GetProperty("view").GetString() == "first" && hudProbe.GetProperty("canvasVisible").GetBoolean() && hudProbe.GetProperty("hud").ValueKind == JsonValueKind.Object && hudProbe.GetProperty("pending").ValueKind == JsonValueKind.Null && hudProbe.GetProperty("lighting").ValueKind == JsonValueKind.String && hudProbe.GetProperty("lighting").GetString() != "pending";
-            WriteSmoke(new { ok = last.GetProperty("ready").GetBoolean() && !last.GetProperty("hidden").GetBoolean() && document.RootElement.GetProperty("beta").ValueKind == JsonValueKind.Object && hudPassed && deathPassed, seconds = timer.Elapsed.TotalSeconds, seeks = seekChecks, hudClock, hudProbe, hudScreenshot = hudPicture, deathClock, deathProbe, deathSamples, cachedDeathProbe, deathSweeps, result = document.RootElement, screenshot = picture, executable = Environment.ProcessPath, dataRoot });
-        }
-        catch (Exception error) { WriteSmoke(new { ok = false, seconds = timer.Elapsed.TotalSeconds, error = error.ToString(), executable = Environment.ProcessPath, dataRoot }); }
-        Close();
-    }
-    // Map-specific fidelity probes use the same follow script contract as the
-    // broad smoke without depending on its film-specific scoreboard fixtures.
-    private async Task RunFocusedSmoke()
-    {
-        var film = Argument("--film") ?? throw new ArgumentException("--focused-smoke-report requires --film.");
-        var followScript = Argument("--follow-smoke-script") ?? throw new ArgumentException("--focused-smoke-report requires --follow-smoke-script.");
-        // Opt-in bridge for WGC diagnostics. Stopwatch uses the Windows QPC
-        // clock; the JS sample must execute between these two host readings.
-        var calibrateQpc = args.Contains("--focused-smoke-qpc-calibration");
-        var clockSamples = new List<object>();
-        async Task SampleParentClock(string phase)
-        {
-            if (!calibrateQpc || clockSamples.Count >= 1536) return;
-            var before = Stopwatch.GetTimestamp();
-            var response = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({nowMs:performance.now(),timeOriginMs:performance.timeOrigin,url:location.href,traceSchema:window.HaloFrameTrace?.schema??null})");
-            var after = Stopwatch.GetTimestamp();
-            var inner = JsonSerializer.Deserialize<string>(response);
-            if (inner == null) throw new InvalidDataException("WebView clock sample was unavailable.");
-            using var sample = JsonDocument.Parse(inner);
-            var value = sample.RootElement;
-            var now = value.GetProperty("nowMs").GetDouble();
-            var origin = value.GetProperty("timeOriginMs").GetDouble();
-            if (after < before || double.IsNaN(now) || double.IsInfinity(now) ||
-                double.IsNaN(origin) || double.IsInfinity(origin))
-                throw new InvalidDataException("WebView/QPC clock sample was invalid.");
-            clockSamples.Add(new { phase, qpcBeforeTicks = before, qpcAfterTicks = after,
-                performanceNowMs = now, timeOriginMs = origin,
-                url = value.GetProperty("url").GetString(), traceSchema = value.GetProperty("traceSchema").GetString() });
-        }
-        await OpenFilm(film);
-        var timer = Stopwatch.StartNew();
-        while (timer.Elapsed < TimeSpan.FromMinutes(3))
-        {
-            await Task.Delay(300);
-            var stateJson = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({ready:document.getElementById('loading')?.classList.contains('hidden')===true,error:document.getElementById('loading')?.firstElementChild?.textContent==='Unable to open replay'?document.getElementById('loading').innerText:null})");
-            var inner = JsonSerializer.Deserialize<string>(stateJson);
-            if (inner == null) continue;
-            using var state = JsonDocument.Parse(inner);
-            if (state.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String) throw new Exception(error.GetString());
-            if (state.RootElement.GetProperty("ready").GetBoolean()) break;
-        }
-        if (timer.Elapsed >= TimeSpan.FromMinutes(3)) throw new TimeoutException("Desktop replay did not become ready.");
-        await SampleParentClock("before-follow");
-        await browser.CoreWebView2.ExecuteScriptAsync(File.ReadAllText(Path.GetFullPath(followScript)));
-        var followTimer = Stopwatch.StartNew();
-        var preparationTimer = Stopwatch.StartNew();
-        JsonElement follow = default;
-        while (followTimer.Elapsed < TimeSpan.FromSeconds(60))
-        {
-            await Task.Delay(250);
-            await SampleParentClock("follow-poll");
-            if (await browser.CoreWebView2.ExecuteScriptAsync("window.__mccScenePreparationEvidence?.phase === 'preparing'") == "true")
-            {
-                if (preparationTimer.Elapsed >= TimeSpan.FromMinutes(5)) throw new TimeoutException("MCC scene preparation did not finish within five minutes.");
-                followTimer.Restart();
-            }
-            var value = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify(window.__mccFollowCheck || null)");
-            var inner = JsonSerializer.Deserialize<string>(value);
-            if (inner == null || inner == "null") continue;
-            follow = JsonSerializer.Deserialize<JsonElement>(inner);
-            break;
-        }
-        if (follow.ValueKind != JsonValueKind.Object) throw new TimeoutException("Focused follow check did not finish.");
-        await SampleParentClock("after-follow");
-        var picture = Path.ChangeExtension(smokeReport, ".follow.png");
-        using (var stream = File.Create(picture!)) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
-        WriteSmoke(new { ok = follow.GetProperty("passed").GetBoolean(), seconds = timer.Elapsed.TotalSeconds, followCamera = follow,
-            clockCalibration = calibrateQpc ? new { schema = "halo3-webview-qpc-brackets/v1", qpcFrequency = Stopwatch.Frequency,
-                stopwatchHighResolution = Stopwatch.IsHighResolution, samples = clockSamples } : null,
-            screenshot = picture, executable = Environment.ProcessPath, dataRoot });
-        Close();
-    }
-    // Run a map A -> B -> A diagnostic in one host/WebView process. Each step
-    // navigates normally, so map-owned scene and child-frame state must reload.
-    private async Task RunMapSwitchSmoke()
-    {
-        var planPath = Argument("--map-switch-plan") ?? throw new ArgumentException("--map-switch-smoke-report requires --map-switch-plan.");
-        var timer = Stopwatch.StartNew();
-        var completed = new List<object>();
-        try
-        {
-            using var plan = JsonDocument.Parse(File.ReadAllText(Path.GetFullPath(planPath)));
-            if (plan.RootElement.GetProperty("schema").GetString() != "mcc-map-switch-smoke-plan/v1") throw new InvalidDataException("Unsupported map-switch plan.");
-            var steps = plan.RootElement.GetProperty("steps").EnumerateArray().Select(item => new
-            {
-                Film = item.GetProperty("film").GetString() ?? "",
-                FilmHash = item.GetProperty("filmSha256").GetString() ?? "",
-                MapHash = item.GetProperty("mapSha256").GetString() ?? "",
-                Script = item.GetProperty("followScript").GetString() ?? "",
-                Weather = item.GetProperty("expectedWeatherState").GetString() ?? ""
-            }).ToArray();
-            if (steps.Length != 3 || steps[0].FilmHash != steps[2].FilmHash || steps[0].MapHash != steps[2].MapHash ||
-                steps[0].MapHash == steps[1].MapHash || steps.Any(step =>
-                    !Regex.IsMatch(step.FilmHash, "^[0-9a-f]{64}$") || !Regex.IsMatch(step.MapHash, "^[0-9a-f]{64}$") ||
-                    !new[] { "ready", "absent", "pending", "unsupported" }.Contains(step.Weather)))
-                throw new InvalidDataException("Map-switch plan must name pinned map A, distinct map B, then map A with expected weather states.");
-            var fingerprints = new List<string?>();
-            var states = new List<string>();
-            var passed = new List<bool>();
-            for (var index = 0; index < steps.Length; index++)
-            {
-                var step = steps[index];
-                var stepTimer = Stopwatch.StartNew();
-                await OpenFilm(Path.GetFullPath(step.Film));
-                var readyTimer = Stopwatch.StartNew();
-                while (readyTimer.Elapsed < TimeSpan.FromMinutes(3))
-                {
-                    await Task.Delay(300);
-                    var response = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({ready:document.getElementById('loading')?.classList.contains('hidden')===true,error:document.getElementById('loading')?.firstElementChild?.textContent==='Unable to open replay'?document.getElementById('loading').innerText:null,film:window.HALO_REPLAY?.film?.sha256??null,map:window.HALO_REPLAY?.map?.sha256??null})");
-                    var inner = JsonSerializer.Deserialize<string>(response);
-                    if (inner == null) continue;
-                    using var state = JsonDocument.Parse(inner);
-                    if (state.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String) throw new InvalidDataException(error.GetString());
-                    if (state.RootElement.GetProperty("ready").GetBoolean() &&
-                        state.RootElement.GetProperty("film").GetString() == step.FilmHash &&
-                        state.RootElement.GetProperty("map").GetString() == step.MapHash) break;
-                }
-                if (readyTimer.Elapsed >= TimeSpan.FromMinutes(3)) throw new TimeoutException("Map-switch film did not become ready: " + step.Film);
-                await browser.CoreWebView2.ExecuteScriptAsync(File.ReadAllText(Path.GetFullPath(step.Script)));
-                var followTimer = Stopwatch.StartNew();
-                var preparationTimer = Stopwatch.StartNew();
-                JsonElement follow = default;
-                while (followTimer.Elapsed < TimeSpan.FromSeconds(60))
-                {
-                    await Task.Delay(250);
-                    if (await browser.CoreWebView2.ExecuteScriptAsync("window.__mccScenePreparationEvidence?.phase === 'preparing'") == "true")
-                    {
-                        if (preparationTimer.Elapsed >= TimeSpan.FromMinutes(5)) throw new TimeoutException("Map-switch scene preparation timed out.");
-                        followTimer.Restart();
-                    }
-                    var value = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify(window.__mccFollowCheck || null)");
-                    var inner = JsonSerializer.Deserialize<string>(value);
-                    if (inner == null || inner == "null") continue;
-                    follow = JsonSerializer.Deserialize<JsonElement>(inner);
-                    break;
-                }
-                if (follow.ValueKind != JsonValueKind.Object) throw new TimeoutException("Map-switch follow check did not finish: " + step.Film);
-                JsonElement weather = default;
-                JsonElement pairs = default;
-                if (follow.TryGetProperty("weather", out var direct)) weather = direct;
-                else if (follow.TryGetProperty("pairs", out pairs))
-                {
-                    var first = pairs.EnumerateArray().FirstOrDefault();
-                    if (first.ValueKind == JsonValueKind.Object) weather = first.GetProperty("on").GetProperty("weather");
-                }
-                var observed = weather.ValueKind == JsonValueKind.Object ? weather.GetProperty("state").GetString() ?? "" : "unavailable";
-                var stepPassed = follow.GetProperty("passed").GetBoolean() && observed == step.Weather;
-                var fingerprint = pairs.ValueKind == JsonValueKind.Array && pairs.EnumerateArray().Any() ?
-                    Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(pairs)))).ToLowerInvariant() : null;
-                var picture = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(smokeReport!))!,
-                    Path.GetFileNameWithoutExtension(smokeReport) + "." + (index + 1) + ".png");
-                using (var stream = File.Create(picture)) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
-                completed.Add(new { index = index + 1, filmSha256 = step.FilmHash, mapSha256 = step.MapHash,
-                    expectedWeatherState = step.Weather, observedWeatherState = observed, passed = stepPassed,
-                    fingerprint, seconds = stepTimer.Elapsed.TotalSeconds, followCamera = follow, screenshot = picture });
-                states.Add(observed); passed.Add(stepPassed);
-                fingerprints.Add(fingerprint);
-            }
-            var returnMatches = fingerprints.Count == 3 && fingerprints[0] != null && fingerprints[0] == fingerprints[2];
-            WriteSmoke(new { ok = passed.All(value => value) && returnMatches, schema = "mcc-map-switch-smoke/v1",
-                seconds = timer.Elapsed.TotalSeconds, processId = Process.GetCurrentProcess().Id, stages = completed,
-                weatherStates = states, returnFingerprintMatches = returnMatches, executable = Environment.ProcessPath, dataRoot });
-        }
-        catch (Exception error)
-        {
-            WriteSmoke(new { ok = false, schema = "mcc-map-switch-smoke/v1", seconds = timer.Elapsed.TotalSeconds,
-                processId = Process.GetCurrentProcess().Id, stages = completed, error = error.ToString(), executable = Environment.ProcessPath, dataRoot });
-        }
-        finally { Close(); }
-    }
-    private async Task RunSmoke()
-    {
-        var film = Argument("--film") ?? throw new ArgumentException("--smoke-report requires --film.");
-        await OpenFilm(film);
-        var timer = Stopwatch.StartNew();
-        string snapshot = "null";
-        while (timer.Elapsed < TimeSpan.FromMinutes(3))
-        {
-            await Task.Delay(300);
-            snapshot = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({ready:document.getElementById('loading')?.classList.contains('hidden')===true,error:document.getElementById('loading')?.firstElementChild?.textContent==='Unable to open replay'?document.getElementById('loading').innerText:null,players:window.HALO_REPLAY?.players?.length,positions:window.HALO_REPLAY?.counts?.explicitPositions,geometry:window.HALO_MAP?.hasGeometry,view:document.getElementById('view3d')?.getAttribute('aria-pressed'),firstPerson:document.getElementById('animatedBeta')?.getAttribute('aria-pressed')})");
-            var inner = JsonSerializer.Deserialize<string>(snapshot);
-            if (inner == null) continue;
-            using var doc = JsonDocument.Parse(inner);
-            if (doc.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String) throw new Exception(error.GetString());
-            if (doc.RootElement.GetProperty("ready").GetBoolean()) break;
-        }
-        if (timer.Elapsed >= TimeSpan.FromMinutes(3)) throw new TimeoutException("Desktop replay did not become ready.");
-        var start = JsonSerializer.Deserialize<string>(snapshot);
-        // The native-world smoke option traverses the real WebView host bridge
-        // after ordinary decoding. It does not certify character animation.
-        object? nativeWorldSmoke = null;
-        if (args.Contains("--check-native-world")) {
-            await browser.CoreWebView2.ExecuteScriptAsync("window.__nativeWorldSmoke={pending:true};(async()=>{if(HALO_REPLAY.nativeFilmInputs?.physicsInputVersion!==1)throw Error('Physics inputs missing');const inputs=HALO_REPLAY.nativeFilmInputs.records.filter(r=>r.kind==='unit-physics-input').length;if(!inputs)throw Error('No native world inputs');const opened=await MCCDesktop.native('native-world-open',{filmId:new URLSearchParams(location.search).get('film'),tickRate:HALO_REPLAY.rate.value,mapSha256:HALO_REPLAY.map.sha256});const response=await MCCDesktop.native('native-world-execute',{session:opened.session,operations:[{id:1,op:'step',tick:0,velocityChanges:[]}]});window.__nativeWorldSmoke={ok:response.results[0].ok&&response.results[0].result.tick===0,physicsInputs:inputs,ordinaryReplayNativeJumpVerified:false};})().catch(e=>window.__nativeWorldSmoke={ok:false,error:e.message})");
-            var nativeTimer=Stopwatch.StartNew();
-            while(nativeTimer.Elapsed<TimeSpan.FromSeconds(45)) {
-                await Task.Delay(200);
-                var nativeJson=await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify(window.__nativeWorldSmoke)");
-                var value=JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(nativeJson)!);
-                if(value.TryGetProperty("pending",out _))continue;
-                if(!value.GetProperty("ok").GetBoolean())throw new Exception("Native world bridge check failed: "+nativeJson);
-                nativeWorldSmoke=value;break;
-            }
-            if(nativeWorldSmoke==null)throw new TimeoutException("Native world bridge check timed out.");
-        }
-        var combatOpening = new List<JsonElement>();
-        // Scoreboard is now closed by default; open it explicitly for this check.
-        await browser.CoreWebView2.ExecuteScriptAsync("if(document.getElementById('objectiveHud').hidden)document.getElementById('viewScoreboard').click()");
-        foreach (var seconds in new[] { 10, 20, 30, 10, 30 })
-        {
-            await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('timeline').value=window.HALO_REPLAY.firstClock+" + (seconds * 60) + ";document.getElementById('timeline').dispatchEvent(new Event('input',{bubbles:true}))");
-            await Task.Delay(200);
-            var combatJson = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const s=HaloScoreboard.sample(HALO_REPLAY,Number(document.getElementById('timeline').value));const rows=[...document.querySelectorAll('#objectiveRoster tr')].map(r=>[...r.children].map(c=>c.textContent));const expected=s.players.map(p=>[p.gamertag,...[p.score,p.kills,p.deaths].map(v=>v===null?'\u2014':String(v)),HaloScoreboard.formatRatio(p.kills,p.deaths),p.shotsFired===null?'\u2014':'\u2265'+p.shotsFired,...[p.damageDone,p.damageTaken].map(v=>v===null?'\u2014':'\u2248'+v.toFixed(1)),HaloScoreboard.formatRatio(p.damageDone,p.damageTaken)]);return {clock:Number(document.getElementById('timeline').value),mode:s.mode,rows,visible:!document.getElementById('objectiveHud').hidden,matched:JSON.stringify(rows)===JSON.stringify(expected),available:s.available}})())");
-            var combatResult = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(combatJson)!);
-            if (!combatResult.GetProperty("matched").GetBoolean() || !combatResult.GetProperty("visible").GetBoolean() || !combatResult.GetProperty("available").GetBoolean()) throw new Exception("Native scoreboard did not match decoded cursor state.");
-            combatOpening.Add(combatResult);
-        }
-        await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('viewHeatmap').click()"); await Task.Delay(600);
-        var heat3d = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({on:document.getElementById('viewHeatmap').getAttribute('aria-pressed'),view:document.getElementById('view3d').getAttribute('aria-pressed'),summary:document.getElementById('heatCoverage').textContent,error:document.getElementById('loading').classList.contains('hidden')?null:document.getElementById('loading').innerText})");
-        var picture = Path.ChangeExtension(smokeReport, ".png"); using (var stream = File.Create(picture!)) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
-        await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('view2d').click()"); await Task.Delay(350);
-        var heat2d = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({on:document.getElementById('viewHeatmap').getAttribute('aria-pressed'),view:document.getElementById('view2d').getAttribute('aria-pressed'),summary:document.getElementById('heatCoverage').textContent})");
-        await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('timeline').value=Math.min(window.HALO_REPLAY.lastClock,4200);document.getElementById('timeline').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('heatWindow').value='60';document.getElementById('heatWindow').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('heatScope').value='0';document.getElementById('heatScope').dispatchEvent(new Event('input',{bubbles:true}))"); await Task.Delay(350);
-        var filtered = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({summary:document.getElementById('heatSummary').textContent,coverage:document.getElementById('heatCoverage').textContent,before:Number(document.getElementById('timeline').value)})");
-        var playbackStart = double.Parse(await browser.CoreWebView2.ExecuteScriptAsync("Number(document.getElementById('timeline').value)"), System.Globalization.CultureInfo.InvariantCulture);
-        await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('play').click()");
-        var played = "0";
-        for (var attempt = 0; attempt < 120; attempt++)
-        {
-            await Task.Delay(250);
-            played = await browser.CoreWebView2.ExecuteScriptAsync("Number(document.getElementById('timeline').value)");
-            if (double.Parse(played, System.Globalization.CultureInfo.InvariantCulture) > playbackStart) break;
-        }
-        await browser.CoreWebView2.ExecuteScriptAsync("if(document.getElementById('play').textContent.trim()==='Pause')document.getElementById('play').click()");
-        await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('viewHeatmap').click();document.getElementById('view3d').click()"); await Task.Delay(250);
-        var off = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({on:document.getElementById('viewHeatmap').getAttribute('aria-pressed'),view:document.getElementById('view3d').getAttribute('aria-pressed')})");
-        var a = JsonSerializer.Deserialize<JsonElement>(start!); var b = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(heat3d)!);
-        var c = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(heat2d)!); var d = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(off)!);
-        var f = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(filtered)!);
-        var advanced = double.Parse(played, System.Globalization.CultureInfo.InvariantCulture) > playbackStart;
-        var ok = a.GetProperty("view").GetString() == "true" && a.GetProperty("players").GetInt32() > 0 && b.GetProperty("on").GetString() == "true" && b.GetProperty("view").GetString() == "true" && b.GetProperty("error").ValueKind == JsonValueKind.Null && c.GetProperty("on").GetString() == "true" && c.GetProperty("view").GetString() == "true" && d.GetProperty("on").GetString() == "false" && d.GetProperty("view").GetString() == "true" && advanced && f.GetProperty("summary").GetString()!.Contains("Red team");
-        var followCamera = JsonSerializer.Deserialize<JsonElement>("null");
-        var followScript = Argument("--follow-smoke-script");
-        if (followScript != null)
-        {
-            await browser.CoreWebView2.ExecuteScriptAsync("if(!document.getElementById('objectiveHud').hidden)document.getElementById('viewScoreboard').click()");
-            await browser.CoreWebView2.ExecuteScriptAsync(File.ReadAllText(Path.GetFullPath(followScript)));
-            var followTimer = Stopwatch.StartNew();
-            var preparationTimer = Stopwatch.StartNew();
-            while (followTimer.Elapsed < TimeSpan.FromSeconds(60))
-            {
-                await Task.Delay(250);
-                // Cold native extraction is a separate phase from playback.
-                // The readiness script reports this phase explicitly; its own
-                // 5-minute deadline and the host cap both remain bounded.
-                var preparing = await browser.CoreWebView2.ExecuteScriptAsync("window.__mccScenePreparationEvidence?.phase === 'preparing'") == "true";
-                if (preparing)
-                {
-                    if (preparationTimer.Elapsed >= TimeSpan.FromMinutes(5)) throw new TimeoutException("MCC scene preparation did not finish within five minutes.");
-                    followTimer.Restart();
-                }
-                var result = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify(window.__mccFollowCheck || null)");
-                var inner = JsonSerializer.Deserialize<string>(result);
-                if (inner == null || inner == "null") continue;
-                followCamera = JsonSerializer.Deserialize<JsonElement>(inner);
-                break;
-            }
-            if (followCamera.ValueKind == JsonValueKind.Null) throw new TimeoutException("Follow Camera smoke did not finish.");
-            ok = ok && followCamera.GetProperty("passed").GetBoolean();
-            var followPicture = Path.ChangeExtension(smokeReport, ".follow.png");
-            using (var stream = File.Create(followPicture!)) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
-        }
-        WriteSmoke(new { ok, seconds = timer.Elapsed.TotalSeconds, nativeWorldSmoke, combatOpening, startup = a, heat3d = b, heat2d = c, heatOff = d, filter = f, playbackAdvanced = advanced, followCamera, screenshot = picture, executable = Environment.ProcessPath, dataRoot });
-        Close();
-    }
-    private async Task RunMapSmoke()
-    {
-        var results = new List<JsonElement>();
-        foreach (var name in geometries.Keys.OrderBy(n => n))
-        {
-            OpenMap(name); var timer = Stopwatch.StartNew();
-            while (true)
-            {
-                await Task.Delay(150);
-                var response = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({name:window.HaloMapPreview?.name,error:document.getElementById('message-title')?.textContent==='Unable to display this map'?document.getElementById('message-detail').textContent:null})");
-                var text = JsonSerializer.Deserialize<string>(response);
-                if (text != null)
-                {
-                    using var state = JsonDocument.Parse(text);
-                    if (state.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String) throw new IOException(name + ": " + error.GetString());
-                    if (state.RootElement.TryGetProperty("name", out var current) && current.GetString() == name) break;
-                }
-                if (timer.Elapsed > TimeSpan.FromSeconds(60)) throw new TimeoutException("Map did not render: " + name);
-            }
-            var script = "JSON.stringify((()=>{const v=HaloMapPreview,c=document.getElementById('map-canvas'),gl=c.getContext('webgl2');const samples=[];for(const mode of ['3d','2d']){v.camera.mode=mode;v.draw();const p=new Uint8Array(c.width*c.height*4);gl.readPixels(0,0,c.width,c.height,gl.RGBA,gl.UNSIGNED_BYTE,p);let colored=0;for(let i=0;i<p.length;i+=4)if(Math.abs(p[i]-11)+Math.abs(p[i+1]-17)+Math.abs(p[i+2]-24)>12)colored++;samples.push({mode,colored,error:gl.getError()});}v.camera.mode='3d';v.draw();return {name:v.name,triangles:v.triangles,samples,passed:samples.every(s=>s.colored>100&&s.error===0)}})())";
-            var sampled = await browser.CoreWebView2.ExecuteScriptAsync(script);
-            var result = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(sampled)!);
-            if (!result.GetProperty("passed").GetBoolean()) throw new IOException("Empty or invalid map rendering: " + name);
-            results.Add(result);
-            if (name == "construct" || name == "s3d_edge" || name == "s3d_waterfall" || name == "sandbox")
-            {
-                var picture = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(smokeReport!))!, "maps-" + name + ".png");
-                Directory.CreateDirectory(Path.GetDirectoryName(picture)!);
-                using var stream = File.Create(picture); await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
-            }
-        }
-        WriteSmoke(new { ok = results.Count == 27, maps = results, executable = Environment.ProcessPath }); Close();
-    }
-    private async Task RunLocalSceneSmoke()
-    {
-        var results = new List<JsonElement>();
-        foreach (var name in (Argument("--local-scene-smoke-maps") ?? "construct,guardian,construct").Split(','))
-        {
-            preferences.LocalVisuals = false; OpenMap(name); var timer = Stopwatch.StartNew();
-            while (timer.Elapsed < TimeSpan.FromSeconds(60))
-            {
-                await Task.Delay(200);
-                if (await browser.CoreWebView2.ExecuteScriptAsync("window.HaloMapPreview?.name === '" + name + "' && !!document.getElementById('local-visuals')") == "true") break;
-            }
-            // A map with authored animated sky must use the same material clock
-            // for each baked-lighting comparison in this smoke check.
-            await browser.CoreWebView2.ExecuteScriptAsync("(()=>{const proto=HaloRenderer.Renderer.prototype,draw=proto.draw;proto.draw=function(camera,bounds,units,options){return draw.call(this,camera,bounds,units,{...options,effectTime:140});}})()");
-            var sample = "JSON.stringify((()=>{HaloMapPreview.draw();const c=document.getElementById('map-canvas'),g=c.getContext('webgl2'),p=new Uint8Array(c.width*c.height*4);g.readPixels(0,0,c.width,c.height,g.RGBA,g.UNSIGNED_BYTE,p);let sum=0;for(let i=0;i<p.length;i+=4)sum=(sum+p[i]*3+p[i+1]*5+p[i+2]*7)>>>0;return {sum,error:g.getError(),enhanced:HaloMapPreview.enhanced}})())";
-            var before = await browser.CoreWebView2.ExecuteScriptAsync(sample);
-            var profileScript = @"(function() {
-                const api = window.HaloLocalScene;
-                const profile = { startedAt: performance.now(), events: [] };
-                window.__mccLoadProfile = profile;
-                for (const method of ['loadSource', 'load']) {
-                    const original = api[method];
-                    api[method] = async function(...args) {
-                        profile.events.push({ stage: method + '-start', elapsedMs: performance.now() - profile.startedAt });
-                        if (method === 'load') {
-                            const options = args[3] || {}, report = options.onProgress;
-                            args[3] = { ...options, onProgress: progress => {
-                                profile.events.push({ stage: 'load-' + progress.phase, elapsedMs: performance.now() - profile.startedAt,
-                                    resourcesReady: progress.resourcesReady, programsReady: progress.programsReady });
-                                report?.(progress);
-                            } };
-                        }
-                        try {
-                            const result = await original.apply(this, args);
-                            profile.events.push({ stage: method + '-ready', elapsedMs: performance.now() - profile.startedAt,
-                                textureTimings: method === 'load' ? result.textureTimings : null,
-                                sourceCacheTimings: method === 'load' ? result.sourceCacheTimings : null });
-                            return result;
-                        } catch (error) {
-                            profile.events.push({ stage: method + '-error', elapsedMs: performance.now() - profile.startedAt, error: error.message });
-                            throw error;
-                        }
-                    };
-                }
-            })()";
-            await browser.CoreWebView2.ExecuteScriptAsync(profileScript);
-            await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('local-visuals').click()");
-            timer.Restart(); bool loaded = false;
-            while (timer.Elapsed < TimeSpan.FromSeconds(45))
-            {
-                await Task.Delay(300);
-                if (await browser.CoreWebView2.ExecuteScriptAsync("window.HaloMapPreview?.enhanced === true") == "true") { loaded = true; break; }
-                var statusText = JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('local-visuals-status').textContent"));
-                if (statusText != null && (statusText.Contains("could not") || statusText.Contains("retained"))) throw new IOException(statusText);
-            }
-            if (!loaded) {
-                var diagnostic = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify({status:document.getElementById('local-visuals-status')?.textContent,events:window.__mccLoadProfile?.events})");
-                throw new TimeoutException("Local scene did not become ready: " + name + " " + diagnostic);
-            }
-            var loadProfile = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify(window.__mccLoadProfile)");
-            RecordStartupEvent("browser-local-scene", JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(loadProfile)!));
-            if (Argument("--local-scene-smoke-upgrade") != null)
-            {
-                var firstSeconds = timer.Elapsed.TotalSeconds;
-                var firstUrl = JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('local-visuals').dataset.sourceUrl"));
-                var firstPixels = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync(sample))!);
-                using (var stream = File.Create(Path.ChangeExtension(smokeReport, ".first.png"))) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
-                using (var initial = JsonDocument.Parse(JsonSerializer.Serialize(localScenes.Status(name))))
-                    if (!initial.RootElement.GetProperty("upgrading").GetBoolean())
-                    {
-                        WriteSmoke(new { ok = firstPixels.GetProperty("error").GetInt32() == 0, firstReadySeconds = firstSeconds,
-                            fullReadySeconds = firstSeconds, firstPixels, fullPixels = firstPixels, firstUrl, fullUrl = firstUrl, cachedFull = true,
-                            state = localScenes.Status(name) });
-                        Close(); return;
-                    }
-                bool upgraded = false;
-                while (timer.Elapsed < TimeSpan.FromMinutes(3))
-                {
-                    await Task.Delay(300);
-                    using var state = JsonDocument.Parse(JsonSerializer.Serialize(localScenes.Status(name)));
-                    if (state.RootElement.GetProperty("upgrading").GetBoolean() || state.RootElement.GetProperty("url").GetString() == new Uri(firstUrl!).AbsolutePath) continue;
-                    var source = JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('local-visuals').dataset.sourceUrl"));
-                    var active = JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('local-visuals').dataset.activeUrl"));
-                    if (source == active && source != firstUrl && source != null) { upgraded = true; break; }
-                }
-                var fullPixels = upgraded ? JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync(sample))!) : default;
-                if (upgraded) using (var stream = File.Create(Path.ChangeExtension(smokeReport, ".full.png"))) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
-                WriteSmoke(new { ok = upgraded && firstPixels.GetProperty("error").GetInt32() == 0 && fullPixels.GetProperty("error").GetInt32() == 0,
-                    firstReadySeconds = firstSeconds, fullReadySeconds = timer.Elapsed.TotalSeconds, firstPixels, fullPixels, firstUrl, fullUrl = JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('local-visuals').dataset.sourceUrl")), state = localScenes.Status(name) });
-                Close(); return;
-            }
-            // Hold gain at one while comparing lighting modes; temporal adaptation is tested separately.
-            await browser.CoreWebView2.ExecuteScriptAsync("HaloMapPreview.setAutoExposure(false)");
-            var after = await browser.CoreWebView2.ExecuteScriptAsync(sample);
-            var a = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(before)!);
-            var b = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(after)!);
-            if (a.GetProperty("sum").GetDouble() == b.GetProperty("sum").GetDouble() || b.GetProperty("error").GetInt32() != 0) throw new IOException("Local visuals did not change rendered pixels cleanly.");
-            await browser.CoreWebView2.ExecuteScriptAsync("HaloMapPreview.setBakedLighting(false)");
-            var unlitJson = await browser.CoreWebView2.ExecuteScriptAsync(sample);
-            var unlit = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(unlitJson)!);
-            if (unlit.GetProperty("sum").GetDouble() == b.GetProperty("sum").GetDouble() || unlit.GetProperty("error").GetInt32() != 0) throw new IOException("Baked lighting did not change rendered pixels.");
-            using (var stream = File.Create(Path.ChangeExtension(smokeReport, "." + name + ".approximate.png"))) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
-            var coverageJson = await browser.CoreWebView2.ExecuteScriptAsync("JSON.stringify(HaloMapPreview.setBakedLighting(true))");
-            var coverage = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(coverageJson)!);
-            var restoredJson = await browser.CoreWebView2.ExecuteScriptAsync(sample);
-            var restored = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(restoredJson)!);
-            if (restored.GetProperty("sum").GetDouble() != b.GetProperty("sum").GetDouble()) throw new IOException("Baked lighting did not restore deterministically: before=" + b.GetProperty("sum").GetDouble() + ", restored=" + restored.GetProperty("sum").GetDouble() + ".");
-            var autoExposure = await browser.CoreWebView2.ExecuteScriptAsync("HaloMapPreview.exposure");
-            await browser.CoreWebView2.ExecuteScriptAsync("HaloMapPreview.setAutoExposure(false)");
-            var fixedJson = await browser.CoreWebView2.ExecuteScriptAsync(sample);
-            var fixedExposure = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(fixedJson)!);
-            using (var stream = File.Create(Path.ChangeExtension(smokeReport, "." + name + ".fixed.png"))) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
-            await browser.CoreWebView2.ExecuteScriptAsync("HaloMapPreview.setAutoExposure(true)");
-            var info = JsonSerializer.Serialize(new { name, seconds = timer.Elapsed.TotalSeconds, before = a, after = b, approximate = unlit, fixedExposure, autoExposure, coverage, state = localScenes.Status(name) }, Json);
-            results.Add(JsonSerializer.Deserialize<JsonElement>(info));
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(smokeReport!))!);
-            using (var stream = File.Create(Path.ChangeExtension(smokeReport, "." + name + ".png"))) await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
-            if (name == "snowbound")
-            {
-                for (var direction = 0; direction < 4; direction++)
-                {
-                    await browser.CoreWebView2.ExecuteScriptAsync("Object.assign(HaloMapPreview.camera,{perspective:true,center:[0,0,2],distance:8,fov:1.15,azimuth:" + (direction * Math.PI / 2).ToString(System.Globalization.CultureInfo.InvariantCulture) + ",elevation:0});HaloMapPreview.draw()");
-                    using var horizon = File.Create(Path.ChangeExtension(smokeReport, ".snowbound.horizon-" + direction + ".png"));
-                    await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, horizon);
-                }
-            }
-            if (name == "construct")
-            {
-                await browser.CoreWebView2.ExecuteScriptAsync("Object.assign(HaloMapPreview.camera,{perspective:true,center:[0,2,7.1],distance:11,fov:.9273,azimuth:0,elevation:.025});HaloMapPreview.draw()");
-                using var inside = File.Create(Path.ChangeExtension(smokeReport, ".construct.inside.png"));
-                await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, inside);
-            }
-        }
-        WriteSmoke(new { ok = true, results }); Close();
-    }
 }
 
 // WebView2 consumes responses asynchronously and does not own managed streams.
 // Release the file at EOF; canceled requests are released on navigation/close.
+// SetProcessInformation(ProcessPowerThrottling): execution speed and timer resolution never throttled for the process.
+internal static class FullSpeed
+{
+    [StructLayout(LayoutKind.Sequential)] private struct PowerThrottling { public uint Version, ControlMask, StateMask; }
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, int id);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool SetProcessInformation(IntPtr process, int information, ref PowerThrottling value, uint size);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+    public static bool Apply(int processId)
+    {
+        var handle = OpenProcess(0x0200, false, processId); if (handle == IntPtr.Zero) return false;
+        try
+        {
+            // Windows 10 knows execution speed (1) only and refuses the timer bit (4).
+            var both = new PowerThrottling { Version = 1, ControlMask = 1 | 4, StateMask = 0 }; if (SetProcessInformation(handle, 4, ref both, 12)) return true;
+            var speed = new PowerThrottling { Version = 1, ControlMask = 1, StateMask = 0 }; return SetProcessInformation(handle, 4, ref speed, 12);
+        }
+        finally { CloseHandle(handle); }
+    }
+}
 internal sealed class ResponseStream : Stream
 {
     private readonly Stream source;
@@ -1798,7 +1374,9 @@ internal sealed class ResponseStream : Stream
     public override int Read(byte[] buffer, int offset, int count)
     {
         if (disposed != 0) return 0;
+        long from = HostStalls.On ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         var read = source.Read(buffer, offset, count); position += read;
+        if (from != 0) HostStalls.Count((System.Windows.Threading.Dispatcher.FromThread(Thread.CurrentThread) != null ? "file read on window thread " : "file read ") + count, (System.Diagnostics.Stopwatch.GetTimestamp() - from) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
         if (read == 0 && count > 0) Dispose(); return read;
     }
     public override long Seek(long offset, SeekOrigin origin) { position = source.Seek(offset, origin); return position; }

@@ -35,24 +35,36 @@ export function equipmentBasis(sample){
 // world's environment objects): the bubble shield's shell is a closed sphere of radius 1.43 drawn with both windings, its
 // collision_model (H3EK objects\equipment\bubbleshield) a closed shell between radius 1.47 and 1.53 about z 0.09, so a line
 // from outside to inside is blocked by both. cache: optional Map (key = definition + pose).
+// 12-13: one hierarchy per definition and scale (object space); a pose only turns the line into that space. A hierarchy per
+// pose cost 5-100 ms on the first frame after a jump. The line's parameter t and its facing are the same in both spaces.
 export function equipmentLineWorlds(samples,partsOf,createWorld,cache=null){
  const out=[];
  for(const s of samples||[]){
   const parts=partsOf(s.definition);if(!parts?.length||!s.position?.every(Number.isFinite))continue;
-  const basis=equipmentBasis(s),k=s.placement?.scale||1,p=s.position,key=s.definition.tagIndex+'|'+p.join(',')+'|'+basis.flat().join(',')+'|'+k;
-  let world=cache?.get(key);
-  if(world===undefined){
+  const basis=equipmentBasis(s),k=s.placement?.scale||1,key=s.definition.tagIndex+'|'+k;
+  let local=cache?.get(key);
+  if(local===undefined||local&&local.parts!==parts[0].vertices){
    let nv=0,ni=0;for(const q of parts){nv+=q.vertices.length/8;ni+=q.indices.length;}
    const positions=new Float32Array(nv*3),indices=new Uint32Array(ni);let v=0,i=0;
    for(const q of parts){const base=v;
-    for(let s8=0;s8<q.vertices.length;s8+=8,v++){const x=q.vertices[s8]*k,y=q.vertices[s8+1]*k,z=q.vertices[s8+2]*k;for(let a=0;a<3;a++)positions[v*3+a]=p[a]+basis[0][a]*x+basis[1][a]*y+basis[2][a]*z;}
+    for(let s8=0;s8<q.vertices.length;s8+=8,v++)for(let a=0;a<3;a++)positions[v*3+a]=q.vertices[s8+a]*k;
     for(let j=0;j<q.indices.length;j++)indices[i++]=base+q.indices[j];}
-   const count=Math.floor(ni/3);world=count>0?createWorld({positions,indices:indices.subarray(0,count*3),flags:new Uint8Array(count),sources:new Uint8Array(count).fill(255)}):null;
-   if(cache){if(cache.size>=64)cache.clear();cache.set(key,world);}
+   const count=Math.floor(ni/3);local=count>0?{parts:parts[0].vertices,world:createWorld({positions,indices:indices.subarray(0,count*3),flags:new Uint8Array(count),sources:new Uint8Array(count).fill(255)})}:null;
+   if(cache){if(cache.size>=64)cache.clear();cache.set(key,local);}
   }
-  if(world)out.push(world);
+  if(local)out.push(posedLineWorld(local.world,s.position,basis));
  }
  return out;
+}
+// world (object space) at position p with the unit axes basis (rows: the object's x / y / z axes in world space). A mirrored
+// basis turns the triangles' winding, so the facing changes sign with it.
+function posedLineWorld(world,p,basis){
+ const [X,Y,Z]=basis,dot3=(a,x,y,z)=>a[0]*x+a[1]*y+a[2]*z;
+ const mirror=dot3(X,Y[1]*Z[2]-Y[2]*Z[1],Y[2]*Z[0]-Y[0]*Z[2],Y[0]*Z[1]-Y[1]*Z[0])<0?-1:1;
+ const local=q=>{const x=q[0]-p[0],y=q[1]-p[1],z=q[2]-p[2];return [dot3(X,x,y,z),dot3(Y,x,y,z),dot3(Z,x,y,z)];};
+ return {triangleCount:world.triangleCount,nodeCount:world.nodeCount,flags:world.flags,sources:world.sources,
+  segment(p0,p1,accept){const hit=world.segment(local(p0),local(p1),mirror<0?(t,facing)=>accept(t,-facing):accept);return hit&&mirror<0?{...hit,facing:-hit.facing}:hit;},
+  normalOf(t){const n=world.normalOf(t);return n&&[0,1,2].map(a=>mirror*(n[0]*X[a]+n[1]*Y[a]+n[2]*Z[a]));}};
 }
 export function equipmentInventoryAt(timeline,track,clock,order=Infinity){
  const key=[clock,order],u=(timeline?.units||[]).find(u=>u.datum===track?.datum&&le(u.start,key)&&(!u.end||!le(u.end,key)));

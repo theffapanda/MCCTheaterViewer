@@ -1,8 +1,10 @@
+import {loadEffectTextureViews,effectTextureSrgb} from './effect-texture-views.js';
 import * as T from './three.module.js';
 import {equipmentParticles,equipmentParticleEndAge,equipmentParticleCapacity} from './equipment-particles.js';
 import {nativeEquipmentParticle,modelVertexAttributes,equipmentModelFade} from './equipment-scene.js';
 import {nativeSurfaceBasis,nativeSurfaceDirection} from './native-surface-effects.js';
 import {lightColor} from './native-dynamic-lights.js';
+import {layerLightmapTint} from './native-particle-tint.js';
 import {responseEffectParts,partCreationKey} from './object-response-effects.js';
 import {impactEffectTimeline,effectParticlePlan,effectEventSpan,detonationMaterialCreations,meleeImpactCreations,animationEffectCreations} from './native-impact-effects.js';
 let meleeStruckBundle=null,distortionParticleBundle=null,distortionParticleTable=null;
@@ -12,7 +14,7 @@ import {parseMapCollision,mapCollisionTriangleEnabled,mapShotImpactRecords} from
 import {timedParticleLayer,particleResourceLayer,markEffectResourcesChanged} from './particle-resource-identity.js';
 import {PreparationScheduler} from './preparation-scheduler.js';
 import {screenEffectCatalog,detonationScreenRecords,clangScreenRecords,effectScreenDatums,surfacePartPosition} from './screen-effect-sources.js';
-import {particleRowsEnabled,ParticleRowSystem,ModelRowCollector,particleSortInputs,systemKey,loadParticleSortTable,particleRowHolder} from './particle-rows.js';
+import {poseModelParticle,particleRowsEnabled,ParticleRowSystem,ModelRowCollector,particleSortInputs,systemKey,loadParticleSortTable,particleRowHolder} from './particle-rows.js';
 
 // Renders recorded projectile impact effects (queue events 5/6) from the scene's
 // impact-dispatch.json (MapEffects.ExportImpactDispatch). Stateless per frame:
@@ -37,6 +39,11 @@ function seedOf(key){let x=2166136261;for(const c of key){x^=c.charCodeAt(0);x=M
 // Particle shader category 2 "specialized_rendering" (shadersparticle.render_method_definition): 0 none, 1 distortion, 2 distortion_expensive,
 // 3 distortion_diffuse, 4 distortion_expensive_diffuse. Options 1 and 2 only displace the scene behind them and draw no colour; sprite
 // distortion is not composed here, so those layers are left out instead of being shown as their offset map.
+// The layer time at which a sample was born.
+const elapsedBirth=(e,age,p)=>age-e.delay-p.age;
+// equipment-particles.js transform of a world-space layer: frameAt(born) -> Matrix4; segment: the map ray of colliding particles.
+function worldTransform(frameAt,segment){const v3=new T.Vector3(),m3=new T.Matrix3();
+ return {signature:born=>frameAt(born).elements,segment:segment??null,point:(v,born)=>v3.set(v[0],v[1],v[2]).applyMatrix4(frameAt(born)).toArray(),vector:(v,born)=>v3.set(v[0],v[1],v[2]).applyMatrix3(m3.setFromMatrix4(frameAt(born))).toArray()};}
 const distortionOnly=e=>e.shaderOptions?.[2]===1||e.shaderOptions?.[2]===2;
 export class NativeImpactScene{
  constructor(scene,refresh){this.group=new T.Group();this.group.name=this.constructor.name;this.group.userData.nativeParticleGroup=true;scene.add(this.group);this.refresh=refresh;this.instances=new Map();this.resources=[];this.generation=0;this.pool=new Map();this.reservedParticles=new Map();this.particleCounts=new Map();this.particleStats={created:0,reused:0};this.state={status:'unavailable',visible:0,particles:0};}
@@ -76,7 +83,7 @@ export class NativeImpactScene{
     if(!this.recordSupported(record,{}))continue;
     if(!plan)continue;
     for(const [i,e]of plan.layers.entries()){
-     if(distortionOnly(e)&&!this.spriteDistortion(e))continue;
+     if(distortionOnly(e)&&!this.spriteDistortion(e)||this.batchedLayer(e))continue;
      const seed=seedOf(record.rngKey+':'+i);let capacity;try{capacity=equipmentParticleCapacity(e,seed);}catch{continue;}
      // Planning already evaluated the exact birth schedule for this seed. Keep
      // its scalar end age, not its particle/integration history: a first far
@@ -117,11 +124,17 @@ export class NativeImpactScene{
  // P-6: a layer's seed and emission end age are pure functions of (record rngKey,
  // layer). Cache them on the record's plan instead of rehashing the key and
  // re-entering the bounded birth LRU for every past record on every frame.
- layerLife(plan,record,i,e){const lives=plan.layerLives??=[];let life=lives[i];
-  if(!life||life.layer!==e||life.rngKey!==record.rngKey){life={layer:e,rngKey:record.rngKey,seed:seedOf(record.rngKey+':'+i),end:null,error:null};
+ // A layer spawned at several markers (native-firing-scene.js) lives until its last copy ends.
+ layerCopies(){return 1;}
+ // Layers another path of the scene presents (native-firing-scene.js: shell casings).
+ batchedLayer(){return false;}
+ copySeed(record,i,copy,seed){return copy?seedOf(record.rngKey+':'+i+':'+copy):seed;}
+ layerLife(plan,record,i,e){const lives=plan.layerLives??=[],copies=this.layerCopies(record,i);let life=lives[i];
+  if(!life||life.layer!==e||life.rngKey!==record.rngKey){life={layer:e,rngKey:record.rngKey,seed:seedOf(record.rngKey+':'+i),end:null,error:null};if(this.batchedLayer(e)){life.end=0;life.copies=Infinity;return lives[i]=life;}
    try{life.end=equipmentParticleEndAge(e,life.seed);}catch(error){life.error=error;}lives[i]=life;}
+  for(let copy=life.copies??1;copy<copies&&!life.error;copy++){life.copies=copy+1;try{life.end=Math.max(life.end,equipmentParticleEndAge(e,this.copySeed(record,i,copy,life.seed)));}catch(error){life.error=error;}}
   return life;}
- recordEndAge(record){const plan=this.particlePlans.get(record.id);if(!plan)return null;if(plan.endAge!==undefined)return plan.endAge;let end=0;
+ recordEndAge(record){const plan=this.particlePlans.get(record.id);if(!plan)return null;if(plan.endAge!==undefined&&plan.copyRevision===this.copyRevision)return plan.endAge;plan.copyRevision=this.copyRevision;let end=0;
   for(const [i,e]of plan.layers.entries()){const life=this.layerLife(plan,record,i,e);if(life.error){end=null;break;}end=Math.max(end,life.end);}return plan.endAge=end;}
  disposePool(){for(const pools of [this.pool,this.reservedParticles]){for(const list of pools.values())for(const s of list)disposeParticle(s);pools.clear();}this.particleCounts.clear();for(const holders of this.rowHolders?.values()||[])for(const holder of holders)holder.dispose();this.rowHolders=null;if(this.warmup){this.warmup.removeFromParent();this.warmup=null;markEffectResourcesChanged();}this.resourcePreparation=null;}
  setEnvironmentProfile(profile){if(this.environmentProfile!==profile){this.environmentProfile=profile;this.timelineKey=null;}}
@@ -319,7 +332,7 @@ export class NativeImpactScene{
    if(!basis)return {unsupportedLocation:true,reason:'effect-marker-not-posed'};
    const [f,l,u]=basis,p=posed.point;return {matrix:new T.Matrix4().set(f[0],l[0],u[0],p[0],f[1],l[1],u[1],p[1],f[2],l[2],u[2],p[2],0,0,0,1)};
   }
-  // Map shot hits have no scale A (inputs 13/14) to reproduce; skip layers that read it.
+  // A map shot hit scaled by its angle has no scale A (inputs 13/14) to reproduce; skip layers that read it.
   if(record.scaleA===null&&equipmentParticleInputs(e).some(slot=>slot===13))return {restricted:true,reason:'map-hit-layer-needs-scale-a'};
   if(record.positionSpace!=='map'){
    const node=record.eventType===6?context.objectNodeWorld?.(record.sourceObjectId,record.node,record.key):null;
@@ -344,8 +357,9 @@ export class NativeImpactScene{
    // Distortion particles (tools/build-distortion-particles.cjs): which warp maps are signed. Absent from older archives.
    this.distortionParticles=await (distortionParticleBundle??=fetch(new URL('./assets/native-distortion-particles.json',import.meta.url)).then(r=>r.ok?r.json():null).then(b=>b?.schema==='halo3-distortion-particles/v1'?b:null).catch(()=>null));distortionParticleTable=this.distortionParticles;
    this.meleeStruck=await (meleeStruckBundle??=fetch(new URL('./assets/melee-struck-materials.json',import.meta.url)).then(r=>r.ok?r.json():null).then(b=>b?.schema==='melee-struck-materials/v1'?b:null).catch(()=>null));
+   await loadEffectTextureViews();const srgb=effectTextureSrgb(dispatch.definitions.flatMap(d=>d.nativeParticles));
    const files=new Set();for(const d of dispatch.definitions)for(const e of d.nativeParticles){files.add(e.texture);for(const t of e.shaderTextures||[])if(t)files.add(t.file);}
-   const loads=await Promise.allSettled([...files].map(async file=>{if(!/^effect-\d+-\d+\.png$/.test(file))throw Error('Invalid impact texture');const u=new URL(file,local.sourceUrl);if(u.origin!==location.origin)throw Error('Impact textures must be local');const texture=await loader.loadAsync(u.href);resources.push(texture);texture.flipY=false;texture.wrapS=texture.wrapT=T.RepeatWrapping;texture.colorSpace=T.SRGBColorSpace;textures.set(file,texture);}));
+   const loads=await Promise.allSettled([...files].map(async file=>{if(!/^effect-\d+-\d+\.png$/.test(file))throw Error('Invalid impact texture');const u=new URL(file,local.sourceUrl);if(u.origin!==location.origin)throw Error('Impact textures must be local');const texture=await loader.loadAsync(u.href);resources.push(texture);texture.flipY=false;texture.wrapS=texture.wrapT=T.RepeatWrapping;texture.colorSpace=srgb.get(file)===false?T.NoColorSpace:T.SRGBColorSpace;textures.set(file,texture);}));
    const failed=loads.find(r=>r.status==='rejected');if(failed)throw failed.reason;
    // The map collision only adds unrecorded shot hits: a failure leaves recorded impacts intact.
    let mapCollision=null,mapCollisionError=null;
@@ -398,10 +412,15 @@ export class NativeImpactScene{
     if(placement.reason)diagnostics.add(placement.reason);
     if(placement.restricted){restricted++;continue;}
     if(!placement.matrix){unsupportedLocations++;continue;}
-    const m=placement.matrix.multiply(new T.Matrix4().fromArray(e.basis));
-    const world=e.coordinateSystem===0?{signature:()=>m.elements,point:v=>new T.Vector3(...v).applyMatrix4(m).toArray(),vector:v=>new T.Vector3(...v).applyMatrix3(new T.Matrix3().setFromMatrix4(m)).toArray()}:null;
-    let samples;try{samples=equipmentParticles(e,age,seed,world);}catch(error){diagnostics.add(e.source+': '+error.message);continue;}
+    const copies=placement.matrices??[placement.matrix];let modelRows=null;
+    for(const [copy,matrix]of copies.entries()){
+    const m=matrix.multiply(new T.Matrix4().fromArray(e.basis));
+    // World particles keep the frame they were born in; placement.birthFrame(born, copy) when that is not this picture's (firing effects).
+    const world=e.coordinateSystem===0?worldTransform(placement.birthFrame?born=>placement.birthFrame(born,copy)??m:()=>m,context.particleSegment):null;
+    let samples;try{samples=equipmentParticles(e,age,this.copySeed(record,layerIndex,copy,seed),world);}catch(error){diagnostics.add(e.source+': '+error.message);continue;}
     if(!samples.length)continue;
+    const tint=layerLightmapTint(record,e,[m.elements[12],m.elements[13],m.elements[14]]);
+    if(tint)for(const p of samples)p.color=p.color.map((v,j)=>v*tint[j]);
     if(!item){item={root:new T.Group(),sprites:[]};this.group.add(item.root);this.instances.set(record.id,item);}
     if(rows&&!e.model){
      const key=systemKey(e),lit=(e.shaderOptions?.[3]||0)>0;item.rowSystems??=new Map();let system=item.rowSystems.get(key);
@@ -421,7 +440,7 @@ export class NativeImpactScene{
        if((system.material.userData.nativeLighting===2||flat)&&sh?.length===40&&Array.prototype.every.call(sh,Number.isFinite))system.setLighting(sh);
        else{system.setLighting(null);diagnostics.add(!sh?'particle-effect-lightprobe-unresolved':'particle-lit-geometry-unsupported');}}}
      for(const p of samples){if(p.unrendered||!p.position.every(Number.isFinite))continue;
-      if(!world){const position=new T.Vector3(...p.position).applyMatrix4(m);p.position=position.toArray();}
+      if(!world){const position=new T.Vector3(...p.position).applyMatrix4(m);p.position=position.toArray();if(p.axis)p.axis=new T.Vector3(...p.axis).applyMatrix3(new T.Matrix3().setFromMatrix4(m)).toArray();}
       system.push(p,e,clock);alive++;
       if(e.appearanceFlags&4096&&!system.material.userData.nativeUniforms.nativeDepthAvailable.value)diagnostics.add('Native soft depth fade requires the shared depth capture');
      }
@@ -430,7 +449,6 @@ export class NativeImpactScene{
     // Particle-model layers (debris chunks: e.model) also go to the native view as model rows (particle-rows.js ModelRowCollector,
     // host ModelVS over the model as a section 1 geometry), one collector per layer of this record, as equipment-scene.js does.
     // The browser keeps drawing its meshes; the capture skips them ('particle model').
-    let modelRows=null;
     if(e.model){item.modelRows??=new Map();modelRows=item.modelRows.get(layerIndex);
      if(!modelRows){modelRows=new ModelRowCollector(e,item.root,this.particleGeometry(e),{fade:equipmentModelFade(e),edgeFade:!!(e.appearanceFlags&128),doubleSided:!!(e.appearanceFlags&512)});item.modelRows.set(layerIndex,modelRows);}
      if(!modelRows.begun){rowOrigin.setFromMatrixPosition(m);modelRows.begin(rowOrigin.toArray(),particleSortInputs(e,definition.path??null));modelRows.begun=true;}}
@@ -443,8 +461,8 @@ export class NativeImpactScene{
      const frame=e.frames[p.frameIndex]||[0,0,1,1],uniforms=sprite.material.userData.nativeUniforms;
      uniforms.nativeFrame.value.fromArray(frame);uniforms.nativeFrameNext.value.fromArray(e.frames[(p.frameIndex+1)%e.frames.length]||frame);uniforms.nativeFrameBlend.value=e.shaderOptions?.[8]&&!(e.animationFlags&4)?p.frameBlend:0;
      uniforms.nativeMirror.value.set(p.mirrorU?1:0,p.mirrorV?1:0);uniforms.nativePaletteV.value=p.palette;uniforms.nativeBlackPoint.value=p.blackPoint;uniforms.nativeScroll.value.set((e.uvScroll?.[0]||0)*clock/60,(e.uvScroll?.[1]||0)*clock/60);
-     const position=new T.Vector3(...p.position);if(!world)position.applyMatrix4(m);sprite.position.copy(position);
-     if(e.model){sprite.scale.set(p.size*p.aspect,p.size,p.size);sprite.quaternion.setFromRotationMatrix(m);sprite.rotateZ(p.rotation);}
+     const position=new T.Vector3(...p.position);if(!world){position.applyMatrix4(m);if(p.axis)p.axis=new T.Vector3(...p.axis).applyMatrix3(new T.Matrix3().setFromMatrix4(m)).toArray();}sprite.position.copy(position);
+     if(e.model){const at=sprite.position,emitter=(world&&placement.birthFrame?.(elapsedBirth(e,age,p),copy)||m).elements;sprite.matrixAutoUpdate=false;poseModelParticle(sprite,e,p,emitter,[at.x,at.y,at.z]);}
      else{const bounds=e.spriteBounds?.[0]||[-1,-1,2,2];sprite.center.set(-bounds[0]/bounds[2],-bounds[1]/bounds[3]);sprite.scale.set(p.size*bounds[2]*p.aspect,p.size*bounds[3],1);sprite.material.rotation=p.rotation;}
      sprite.material.color.setRGB(...p.color);sprite.material.opacity=Math.max(0,Math.min(1,p.alpha));
      // particle_render lighting (rmdf option 1 per_pixel_ravi_order_3, 2 per_vertex_ravi_order_0).
@@ -455,7 +473,8 @@ export class NativeImpactScene{
       if((lit===2||flat)&&sh?.length===40&&Array.prototype.every.call(sh,Number.isFinite)){uniforms.nativeLightingSH.value.set(sh);uniforms.nativeLightingEnabled.value=1;}
       else{uniforms.nativeLightingEnabled.value=0;diagnostics.add(!sh?'particle-effect-lightprobe-unresolved':'particle-lit-geometry-unsupported');}}
      if(e.appearanceFlags&4096&&!uniforms.nativeDepthAvailable.value)diagnostics.add('Native soft depth fade requires the shared depth capture');
-     if(modelRows){sprite.updateWorldMatrix(true,false);modelRows.push(sprite,sprite.material);}
+     if(modelRows)modelRows.push(sprite,sprite.material);
+    }
     }
    }
    if(item){for(let i=index;i<item.sprites.length;i++)this.releaseParticle(item.sprites[i]);item.sprites.length=index;

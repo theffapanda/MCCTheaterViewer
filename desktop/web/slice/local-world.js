@@ -1,8 +1,7 @@
 // Reuse the desktop's MCC shaders and asset validation in the animated WebGL
 // context. Sharing color AND depth preserves map occlusion for animated actors.
-import {NativeWorldPass} from './native-world-pass.js';
-import {NativeFrameState} from './native-frame-state.js';
 import {AuthoredLightingPlayback} from './authored-lighting-playback.js';
+import {prefetchLightingQueries} from './native-object-lighting.js';
 import {PreparationScheduler} from './preparation-scheduler.js';
 import { gpuLog } from './gpu-log.js';
 export class LocalWorld {
@@ -60,13 +59,18 @@ export class LocalWorld {
   if(currentReady&&scene&&camera)try{currentReady=this.authoredPlayback.world.snapshotReady(scene,camera);}catch(error){return {url:this.url,revision:this.revision,status:'error',error:error.message,resourcesReady,programsReady,initialReady:false,currentReady:false,exposureReady,exposurePreparation,freshDrawHistory};}
   return {url:this.url,revision:this.revision,status:error?'error':this.status,error,resourcesReady,programsReady,initialReady,currentReady,exposureReady,exposurePreparation,freshDrawHistory};
  }
+ // The object-lighting query data of a map takes about two seconds to read and index and needs nothing but the loaded
+ // scene, so it starts with the scene; the first preparation (prepareInitial) used to start it and then wait for it.
+ beginObjectLighting(scene){this.dropObjectLighting();if(this.disposed||window.HaloPrototype?.earlyObjectLighting===false)return;this.earlyObjects={scene,objects:AuthoredLightingPlayback.objectLighting(scene)};}
+ dropObjectLighting(){const early=this.earlyObjects;this.earlyObjects=null;early?.objects?.dispose();}
+ createAuthoredPlayback(){const early=this.earlyObjects?.scene===this.scene?this.earlyObjects:null;if(early)this.earlyObjects=null;return new AuthoredLightingPlayback(this.renderer,this.scene,this.refresh,early?early.objects:undefined);}
  sync(settings){
   if(this.disposed)return;
   this.exposure=settings?.exposure??1;const url=settings?.url??null,revision=settings?.revision??0;
   if(url===this.url&&revision===this.revision)return;
-  this.url=url;this.revision=revision;const generation=++this.generation;this.loadingAbort?.abort();this.loadingAbort=null;this.nativeFrameState=null;this.initialPreparation=null;this.currentPreparation=null;this.nativeProjectionPreparation=null;this.requestedNativeProjection=false;this.loadingPromise=null;this.loadTimings=url?{startedAt:performance.now(),phase:'source',resourcesReady:false,programsReady:false}:null;if(this.sceneMaterialTimings){this.sceneMaterialTimings=null;if(window.slicePreview)window.slicePreview.sceneMaterialTimings=null;}
+  this.url=url;this.revision=revision;const generation=++this.generation;this.loadingAbort?.abort();this.loadingAbort=null;this.initialPreparation=null;this.currentPreparation=null;this.nativeProjectionPreparation=null;this.requestedNativeProjection=false;this.loadingPromise=null;this.loadTimings=url?{startedAt:performance.now(),phase:'source',resourcesReady:false,programsReady:false}:null;if(this.sceneMaterialTimings){this.sceneMaterialTimings=null;if(window.slicePreview)window.slicePreview.sceneMaterialTimings=null;}
   gpuLog('info',`Generation bump → ${generation}`);
-  this.authoredPlayback?.dispose();this.authoredPlayback=null;this.scene?.dispose();this.scene=null;this.error=null;
+  this.authoredPlayback?.dispose();this.authoredPlayback=null;this.dropObjectLighting();this.scene?.dispose();this.scene=null;this.error=null;
   this.contextPrograms?.dispose();this.contextPrograms=null;
   gpuLog('info','Context programs disposed');
   this.status=url?'loading':'embedded';
@@ -84,11 +88,13 @@ export class LocalWorld {
   // Decided at load: a live nativeViewMirror toggle then mirrors without a browser map. Opt-out HaloPrototype.hostDrawnMap=false.
   const p=window.HaloPrototype,hostDrawn=!frameTile&&p?.nativeView===true&&p?.nativeViewMirror!==true&&p?.nativeTiles!==false&&p?.hostDrawnMap!==false;
   this.hostDrawn=hostDrawn;
+  // The scene's lighting query files are read by the host while the scene itself loads (same cached source as Scene.load).
+  if(window.HaloPrototype?.earlyObjectLighting!==false)Scene.loadSource(url,this.hash).then(source=>{if(generation===this.generation)prefetchLightingQueries(window.HaloHost||window.parent,source.scene);},()=>{});
   this.loadingPromise=Scene.load(this.adapter,url,this.hash,{preparedPrograms:this.contextPrograms,signal:this.loadingAbort.signal,hostDrawn,tile:frameTile?{index:frameTile.index,width:frameTile.width,height:frameTile.height}:null,onProgress:progress=>{
    if(generation!==this.generation)return;Object.assign(this.loadTimings,progress);refreshLoading();
   },onShaderProgress:shaderPreparation=>{if(generation===this.generation){this.loadTimings.shaderPreparation=shaderPreparation;refreshLoading();}}}).then(scene=>{
    if(generation!==this.generation){scene.dispose();return;}
-   this.scene=scene;scene.refresh=this.refresh;this.status='ready';this.loadTimings={...this.loadTimings,elapsedMs:performance.now()-this.loadTimings.startedAt,textureTimings:scene.textureTimings,sourceCacheTimings:scene.sourceCacheTimings,textureDiet:scene.textureDietStats??null};this.refresh();
+   this.scene=scene;scene.refresh=this.refresh;this.beginObjectLighting(scene);this.status='ready';this.loadTimings={...this.loadTimings,elapsedMs:performance.now()-this.loadTimings.startedAt,textureTimings:scene.textureTimings,sourceCacheTimings:scene.sourceCacheTimings,textureDiet:scene.textureDietStats??null};this.refresh();
   }).catch(e=>{if(generation===this.generation){this.status='error';this.error=e.message;this.loadTimings.phase='error';this.loadTimings.elapsedMs=performance.now()-this.loadTimings.startedAt;this.refresh();}});
  }
  // This readiness route is independent of whole-film corpse preparation. It
@@ -103,7 +109,7 @@ export class LocalWorld {
    state.promise=(async()=>{
     await this.loadingPromise;check();state.timings.sceneLoadedMs=performance.now()-state.timings.startedAt;
     if(!this.scene)throw Error(this.error||'Authored map unavailable for initial scene preparation');
-    this.authoredPlayback??=new AuthoredLightingPlayback(this.renderer,this.scene,this.refresh);
+    this.authoredPlayback??=this.createAuthoredPlayback();
     const playback=this.authoredPlayback;
     state.timings.authoredStages=[];
     let authoredStage=null;
@@ -206,46 +212,22 @@ export class LocalWorld {
  }
  async prepare(scene,camera,{nativeProjection=false}={}){
   if(!this.scene)return;
-  this.authoredPlayback??=new AuthoredLightingPlayback(this.renderer,this.scene,this.refresh);
+  this.authoredPlayback??=this.createAuthoredPlayback();
   await this.authoredPlayback.prepare(scene,undefined,{visibleOnly:false,nativeProjection});
   if(camera)await this.authoredPlayback.world.prepare(scene,camera,{allMaterials:true});
- }
- // Complete native frame entry: map + explicitly registered world materials
- // share radiance/depth before the existing bloom/composite. The caller passes
- // recovered camera state and receives the next checkpoint; no scope resets.
- restoreNativeFrame(checkpoint){
-  this.nativeFrameState??=new NativeFrameState();this.nativeFrameState.restore(checkpoint);
  }
  observeExposureTarget(camera,effectTime,environment,world){if(this.scene)this.scene.exposure=this.exposure;this.authoredPlayback?.observeExposureTarget(camera,effectTime,environment,world);}
  ensureExposurePrepared(camera,effectTime,environment,world){
   if(!this.scene)return true;this.scene.exposure=this.exposure;
-  this.authoredPlayback??=new AuthoredLightingPlayback(this.renderer,this.scene,this.refresh);
+  this.authoredPlayback??=this.createAuthoredPlayback();
   return this.authoredPlayback.ensureExposurePrepared(camera,effectTime,environment,world);
  }
  draw(camera,effectTime,environment,world){
   if(!this.scene)return false;
   this.scene.exposure=this.exposure;
-  this.authoredPlayback??=new AuthoredLightingPlayback(this.renderer,this.scene,this.refresh);
+  this.authoredPlayback??=this.createAuthoredPlayback();
   try{return this.authoredPlayback.draw(camera,effectTime,environment,world);}
   catch(error){this.renderer.resetState();Object.assign(this.authoredPlayback.status,{mode:'unsupported',unsupported:error.message});this.error=error.message;throw error;}
  }
- drawNativeFrame(identity,viewId,camera,effectTime,environment,input,participants){
-  if(!this.nativeFrameState)throw Error('Native frame checkpoint must be restored before rendering');
-  return this.nativeFrameState.submit(identity,viewId,input,native=>this.drawNative(camera,effectTime,environment,native,participants));
- }
- drawNative(camera,effectTime,environment,native,{scene,worldCamera,materials,post,output,geometry,shadows,actorPasses}){
-  if(!this.scene)throw Error('Native local world is not loaded');
-  if(!post||!output)throw Error('Resolved native postprocess and output required');
-  if(!geometry||!actorPasses||['geometry','beforeShadows','afterShadows'].some(stage=>typeof actorPasses[stage]!=='function'))throw Error('Resolved native actor geometry and radiance passes required');
-  let drawWorld;
-  if(scene){
-   if(!Array.isArray(materials)||!worldCamera)throw Error('Resolved native world participants required');
-   this.nativeWorldPass??=new NativeWorldPass(this.renderer);
-   for(const entry of materials)this.nativeWorldPass.register(entry.material,entry.contract);
-   drawWorld=frame=>this.nativeWorldPass.draw(scene,worldCamera,frame);
-  }else if(worldCamera||materials?.length)throw Error('Generic world inputs require a world scene');
-  try{return this.scene.drawNativeCamera(camera,this.scene.scene.bounds,{clipGeometry:false,effectTime,environment,managedState:true,nativeGameMode:2,nativeGeometry:geometry,nativeShadows:shadows,actorPasses,drawWorld},native,post,null,output);}
-  finally{this.renderer.resetState();}
- }
- dispose(){this.disposed=true;this.generation++;this.contextCanvas?.removeEventListener?.('webglcontextrestored',this.restoreContext);this.loadingAbort?.abort();this.loadingAbort=null;this.initialPreparation=null;this.currentPreparation=null;this.nativeProjectionPreparation=null;this.loadingPromise=null;this.authoredPlayback?.dispose();this.authoredPlayback=null;this.nativeWorldPass?.dispose();this.nativeWorldPass=null;this.scene?.dispose();this.scene=null;this.contextAbort.abort();this.contextPrograms?.dispose();this.contextPrograms=null;}
+ dispose(){this.disposed=true;this.generation++;this.contextCanvas?.removeEventListener?.('webglcontextrestored',this.restoreContext);this.loadingAbort?.abort();this.loadingAbort=null;this.initialPreparation=null;this.currentPreparation=null;this.nativeProjectionPreparation=null;this.loadingPromise=null;this.authoredPlayback?.dispose();this.authoredPlayback=null;this.dropObjectLighting();this.nativeWorldPass?.dispose();this.nativeWorldPass=null;this.scene?.dispose();this.scene=null;this.contextAbort.abort();this.contextPrograms?.dispose();this.contextPrograms=null;}
 }

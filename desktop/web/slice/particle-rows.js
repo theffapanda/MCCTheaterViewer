@@ -1,5 +1,6 @@
 import * as T from './three.module.js';
 import {rowFields,rowStride,rowQuadPositions,rowQuadUvs,rowQuadIndex,writeSampleRow,writeSpriteRow,writeRowView} from './particle-row-layout.js';
+import {modelParticleAxes} from './equipment-particles.js';
 const ZERO_MV=new Float64Array(16);
 import {rowMaterialFor,rowLitMaterialFor,releaseRowLitMaterial} from './particle-batches.js';
 
@@ -62,9 +63,29 @@ export class ModelRowCollector{
   out[b]=e[8];out[b+1]=e[9];out[b+2]=e[10];out[b+3]=e[0];out[b+4]=e[1];out[b+5]=e[2];out[b+6]=0;out[b+7]=e[4];out[b+8]=e[5];out[b+9]=e[6];out[b+10]=0;out[b+11]=0;material.color.toArray(out,b+12);out[b+15]=material.opacity;
   u.nativeFrame.value.toArray(out,b+16);u.nativeFrameNext.value.toArray(out,b+20);u.nativeFrameUvScales.value.toArray(out,b+24);u.nativeMirror.value.toArray(out,b+26);u.nativeScroll.value.toArray(out,b+28);out[b+30]=u.nativePaletteV.value;out[b+31]=u.nativeBlackPoint.value;out[b+32]=u.nativeFrameBlend.value;
  }
+ // A finished row of an earlier picture (particle-debris.js: a casing at rest).
+ pushRow(row,world){
+  if(this.count>=this.capacity){const capacity=Math.max(4,2**Math.ceil(Math.log2(this.count+1))),data=new Float32Array(capacity*rowStride),points=new Float64Array(capacity*3);if(this.data.array){data.set(this.data.array);points.set(this.world);}this.data.array=data;this.world=points;this.capacity=capacity;}
+  const i=this.count++;this.data.array.set(row,i*rowStride);this.world[i*3]=world[0];this.world[i*3+1]=world[1];this.world[i*3+2]=world[2];
+ }
  end(){if(!this.count)this.material=null;}
  dispose(){liveMesh.delete(this);this.count=0;this.data.array=null;this.world=null;this.material=null;}
 }
+// World matrix of a particle model: modelParticleAxes (type and tumble axis), the particle's size, aspect along the model's x.
+const object4=new T.Matrix4(),axisX=new T.Vector3(),axisY=new T.Vector3(),axisZ=new T.Vector3();
+export function poseModelParticle(mesh,e,p,emitter,position){
+ const [x,y,z]=modelParticleAxes(e.style,p,emitter),w=p.size*p.aspect,s=p.size;
+ object4.makeBasis(axisX.set(x[0]*w,x[1]*w,x[2]*w),axisY.set(y[0]*s,y[1]*s,y[2]*s),axisZ.set(z[0]*s,z[1]*s,z[2]*s)).setPosition(position[0],position[1],position[2]);
+ mesh.matrix.copy(object4);mesh.matrixWorld.copy(object4);mesh.matrixWorldNeedsUpdate=false;
+}
+// Effects move step 1 (12-11): when `on` (native-only main view), equipment-particles layers of a row system are stepped by the host:
+// the system keeps {layer, seed, age, clock, start, end, matrix} per emitter in `programs` (native-view-objects.js section 18) and no
+// rows. `check`: the browser also evaluates its rows; the host steps the programs and compares, drawing the browser's rows.
+export const hostParticlePrograms={on:false,check:false};
+// A definition for the host with every number as its float64 bits (hex): the host never re-parses a decimal.
+const programBits=new Float64Array(1),programWords=new Uint32Array(programBits.buffer);
+export const programHex=v=>{programBits[0]=v;return programWords[1].toString(16).padStart(8,'0')+programWords[0].toString(16).padStart(8,'0');};
+export const programJson=o=>JSON.stringify(o,(k,v)=>typeof v==='number'?programHex(v):v);
 export const systemKey=layer=>(layer.eventIndex??0)+':'+(layer.systemIndex??0);
 const live=new Set();
 export const liveParticleRowSystems=()=>live;
@@ -75,19 +96,23 @@ export class ParticleRowSystem{
   geometry.setAttribute('position',new T.Float32BufferAttribute(rowQuadPositions,3));geometry.setAttribute('uv',new T.Float32BufferAttribute(rowQuadUvs,2));geometry.setIndex(rowQuadIndex);geometry.instanceCount=0;
   this.material=lit?rowLitMaterialFor(layer,textures):rowMaterialFor(layer,textures);
   const mesh=this.mesh=new T.Mesh(geometry,this.material);mesh.frustumCulled=false;mesh.visible=false;mesh.name=layer.source||'particle-rows';mesh.userData.particleRows=this;
-  this.origin=new T.Vector3();this.biasUnits=0;this.sortResolved=false;live.add(this);
+  this.origin=new T.Vector3();this.biasUnits=0;this.sortResolved=false;this.programs=[];live.add(this);
  }
  reserve(count){
   if(count<=this.capacity)return;
   const capacity=Math.max(16,2**Math.ceil(Math.log2(count))),data=new T.InstancedInterleavedBuffer(new Float32Array(capacity*rowStride),rowStride).setUsage(T.DynamicDrawUsage),world=new Float64Array(capacity*3),near=new Float32Array(capacity*2);
   if(this.data){data.array.set(this.data.array);world.set(this.world);near.set(this.near);}
+  // A grown system swaps in a larger interleaved buffer. Three frees only the buffers a geometry holds when it is disposed,
+  // so each replaced buffer stayed allocated in GL for the session (12-12: ~8,000 buffers / 160 MB after 2 min of Assembly).
+  // Disposing first frees the current buffers; three uploads the new ones on next use (dynamic-effect-geometry.js does the same).
+  if(this.data)this.geometry.dispose();
   this.near=near;
   let offset=0;for(const [name,size]of Object.entries(rowFields)){this.geometry.setAttribute(name,new T.InterleavedBufferAttribute(data,size,offset));offset+=size;}
   this.data=data;this.world=world;this.capacity=capacity;
  }
  // A system's rows for one presented tick: begin, push every rendered sample in emission order
  // (emitters in layer order), end.
- begin(origin,sort){this.count=0;this.origin.fromArray(origin);this.biasUnits=sort.biasUnits;this.sortResolved=sort.resolved;this.mesh.renderOrder=sort.renderOrder;}
+ begin(origin,sort){this.count=0;this.programs.length=0;this.effectProgram=null;this.origin.fromArray(origin);this.biasUnits=sort.biasUnits;this.sortResolved=sort.resolved;this.mesh.renderOrder=sort.renderOrder;}
  // near: per row {1 / near range, near cutoff} of the row's particle system (particle_render: alpha *= saturate(near_range x
  // (depth - near_cutoff)), every particle that is not first person); 0 = no fade data. Read by native-view-objects.js.
  push(p,e,clock){if(this.count>=this.capacity)this.reserve(this.count+1);const i=this.count++;writeSampleRow(this.data.array,i*rowStride,this.world,i*3,p,e,clock);this.near[i*2]=e.nearRange>0?1/e.nearRange:0;this.near[i*2+1]=e.nearCutoff||0;}

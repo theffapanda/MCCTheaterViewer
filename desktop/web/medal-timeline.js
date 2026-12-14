@@ -176,13 +176,13 @@
  }
  // Audio manager can schedule these by replay key using existing map sound assets.
  // Sampling this list never itself triggers sound on pause, seek or selection.
- function soundCues(timeline){return (timeline.recorded??timeline.events).filter(e=>e.definition.sound&&!e.reconstructed).map(e=>({id:e.id,key:e.key,clock:e.key[0]+e.definition.soundDelay*RATE,dispatchClock:e.key[0],event:e.payload,order:e.key[1],audiencePlayerId:e.playerId,soundPath:e.definition.sound,category:'announcer',source:'recorded-medal-event',sourceBit:e.sourceBit}));}
+ function soundCues(timeline){return timeline.events.filter(e=>e.definition.sound).map(e=>({id:e.id,key:e.key,clock:e.key[0]+e.definition.soundDelay*RATE,dispatchClock:e.key[0],event:e.payload,order:e.key[1],audiencePlayerId:e.playerId,soundPath:e.definition.sound,category:'announcer',source:e.reconstructed?'reconstructed-medal':'recorded-medal-event',sourceBit:e.sourceBit}));}
  // ---------------------------------------------------------------------------------------------
  // Reconstructed medals (2026-12-02, user decision). A film holds medal events only for the player
  // who recorded it (the host sends an award to the players it concerns), so every other player's
  // view had none. These are INFERRED from the film's kills and damage events, for the other players
- // only; the recorder's medals stay the recorded ones. Each event carries reconstructed:true, has no
- // payload and plays no announcer sound (soundCues). HaloPrototype.reconstructedMedals=false: off.
+ // only; the recorder's medals stay the recorded ones. Each event carries reconstructed:true and has no
+ // payload; its announcer sound is the medal's own, heard from that player's view (soundCues). HaloPrototype.reconstructedMedals=false: off.
  // Rules and their measured fit (91 films, recorders' recorded medals as truth; held-out films with
  // damage names: 344 of 365 reproduced, 5 extra): docs/reconstructed-medals.md.
  //  - kills: HaloPlayback.deaths (killer, not a suicide, not a betrayal in a team game).

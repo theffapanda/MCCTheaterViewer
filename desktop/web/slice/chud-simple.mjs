@@ -11,9 +11,16 @@ export function chudDisplayColor(rgb){return rgb.map(c=>Math.round(chudDisplayCh
 // and A is coverage. Packed RGB is shader data, not the displayed color.
 export function chudSimplePixels(pixels,{primary,secondary,highlight,opacity=1}){
  const result=new Uint8ClampedArray(pixels.length);
+ // The colour depends on the texel's G and B alone and neighbours mostly repeat them: a repeated pair copies its result.
+ let last=-1,from=0;
  for(let i=0;i<pixels.length;i+=4){
-  const g=pixels[i+1]/255,b=pixels[i+2]/255;
-  for(let c=0;c<3;c++)result[i+c]=chudDisplayChannel((primary[c]*g+secondary[c]*(1-g)+highlight[c]*b)/255);
+  const pair=pixels[i+1]<<8|pixels[i+2];
+  if(pair===last){result[i]=result[from];result[i+1]=result[from+1];result[i+2]=result[from+2];}
+  else{
+   const g=pixels[i+1]/255,b=pixels[i+2]/255;
+   for(let c=0;c<3;c++)result[i+c]=chudDisplayChannel((primary[c]*g+secondary[c]*(1-g)+highlight[c]*b)/255);
+   if(Number.isInteger(pixels[i+1])&&Number.isInteger(pixels[i+2])){last=pair;from=i;}else last=-1;
+  }
   result[i+3]=pixels[i+3]*opacity;
  }
  return result;

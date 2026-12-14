@@ -1144,6 +1144,28 @@ async function buildReplay(manifest, records) {
             replay.roster.push({ clock: r.clock, order, update: r.update, sourceBit: c.sourceBit,
               ...p, operation: 'swap', fromSlot, playerUpdateType: 1 });
           }
+        } else if (d.playerUpdateType === 0) {
+          // Player left. Native dispatcher 0x51410 case 0 (0x5157A): the slot must
+          // hold a player whose identifier (+0x8) matches and whose left flag
+          // (+0x4 & 0x2) is still clear; then 0xEC624 detaches the unit (+0x28),
+          // clears the machine link (+0x1A) and sets flag 0x2. The caller (0x1D161)
+          // ignores the result, so an update that fails these checks does nothing.
+          // Flag 0x2 is known only after a type-3 apply: 0xE2928 rebuilds +0x4 and
+          // ORs in 0x2 exactly when the update's leftGame byte is set (0xE2CB4).
+          // Film-header players carry no known flag; native swaps (0x51689 needs
+          // 0x2 on both records) of header players that never received a type 0
+          // show they start with it set, so type 0 leaves them unchanged.
+          const prior = roster.get(d.playerSlot);
+          if (prior && prior.nativeLeftFlag === false && prior.identifier === d.playerIdentifier) {
+            const p = { ...prior, leftGame: true, nativeLeftFlag: true };
+            replay.roster.push({ clock: r.clock, order, update: r.update, sourceBit: c.sourceBit, ...p, operation: 'leave', playerUpdateType: 0 });
+            roster.set(p.slot, p); identities.set(p.identifier, p);
+            for (const u of units.values()) if (u.slot === p.slot && !u.deleted) {
+              closeTrack(u, r, 'roster-change');
+              u.slot = -1;
+              openTrack(u, r, 'roster-change');
+            }
+          }
         } else {
         if (![3, 4].includes(d.playerUpdateType)) throw Error(`Unresolved roster operation ${d.playerUpdateType} at update ${r.update}; refusing ambiguous identity playback.`);
         const prior = roster.get(d.playerSlot);
@@ -1153,6 +1175,8 @@ async function buildReplay(manifest, records) {
           throw Error(`Roster identity mismatch at update ${r.update}; refusing ambiguous identity playback.`);
         const p = { slot: d.playerSlot, identifier: d.playerIdentifier, gamertag: d.gamertag, serviceTag: d.appearance.serviceTag,appearance:d.appearance,appearanceSourceBit:c.sourceBit+d.appearance.startBit,
           leftGame: d.playerUpdateType === 3 ? !!d.leftGame : !!prior?.leftGame };
+        // Native player flag 0x2 (see the type-0 branch): set by a type-3 apply, kept by type 4.
+        p.nativeLeftFlag = d.playerUpdateType === 3 ? !!d.leftGame : prior?.nativeLeftFlag;
         replay.roster.push({ clock: r.clock, order, update: r.update, sourceBit: c.sourceBit, ...p });
         roster.set(p.slot, p); identities.set(p.identifier, p);
         for (const u of units.values()) if (u.slot === p.slot && !u.deleted) {
@@ -1869,9 +1893,25 @@ module.exports={inventoryDelta,mergeInventory};
  const before=(a,b)=>a[0]<b[0]||a[0]===b[0]&&a[1]<=b[1];
  function latest(rows,key){let lo=0,hi=rows.length;while(lo<hi){const mid=(lo+hi)>>>1;if(before(rows[mid].key,key))lo=mid+1;else hi=mid;}return rows[lo-1];}
  function create(manifest,profile){
-  const mapHash=manifest.map.sha256,metadata=profile?.maps?.[mapHash],active=new Map(),data={schema:'halo3-environment/v1',mapHash,objects:[],responses:[],limitations:metadata?.limitations||['No verified environmental asset profile for this map revision.']};
+  const mapHash=manifest.map.sha256,metadata=profile?.maps?.[mapHash],active=new Map(),pieces=new Map(),data={schema:'halo3-environment/v1',mapHash,objects:[],wreckage:[],responses:[],limitations:metadata?.limitations||['No verified environmental asset profile for this map revision.']};
+  // Wreckage: entity type 18 is generic-garbage, the crates that destruction effects throw out (vehicle and turret parts,
+  // pallet boards, fusion coil shells). halo3.dll 1E2D0 keeps a client or film game from making them itself: the host
+  // replicates each one, so the film holds its whole life. No asset profile is needed to keep it: the models come from the
+  // prepared scene (MapEffects.cs WreckageAssets). Rows are flat: [clock, order, x, y, z, forward xyz, up xyz, scale].
+  function consumePiece(c,key){
+   const datum=c.entity.datum;
+   if(c.type===2){const open=pieces.get(datum);if(open)open.end=key;const t={id:datum+'@'+key.join(':'),datum,tagIndex:manifest.map.objectTagIndices[c.creation.objectTagOrdinal],entityType:18,start:key,end:null,rows:[]};data.wreckage.push(t);pieces.set(datum,t);}
+   const t=pieces.get(datum);if(!t)return;if(c.type===4||c.deleted){t.end=key;pieces.delete(datum);return;}
+   const s=c.objectState||{},o=s.orientation?.decoded,prior=t.rows.at(-1);if(!c.position&&!o&&s.scaleDefault===undefined)return;
+   const row=prior?prior.slice():[0,0,NaN,NaN,NaN,1,0,0,0,0,1,1];row[0]=key[0];row[1]=key[1];
+   if(c.position)for(let i=0;i<3;i++)row[2+i]=c.position.saturated?NaN:c.position.xyz[i];
+   if(o)for(let i=0;i<3;i++){row[5+i]=o.forward[i];row[8+i]=o.up[i];}
+   if(s.scaleDefault!==undefined)row[11]=s.scaleDefault?1:Math.fround(s.scale*10/127);
+   t.rows.push(row);
+  }
   function consume(c,r,key){
-   if(c.entity&&[17,18,22].includes(c.entity.type)){
+   if(c.entity?.type===18){consumePiece(c,key);return;}
+   if(c.entity&&[17,22].includes(c.entity.type)){
     const datum=c.entity.datum;
     if(c.type===2){const tagIndex=manifest.map.objectTagIndices[c.creation.objectTagOrdinal],definition=metadata?.definitions[tagIndex];if(!definition)return;
      const variantPlacement=c.creation.field4Present?manifest.mapVariant?.scene?.objects.find(p=>p.variantIndex===c.creation.field4&&p.tagIndex===tagIndex):null;

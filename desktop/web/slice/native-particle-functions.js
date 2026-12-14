@@ -8,10 +8,17 @@
   return {properties:raw.Properties.map(p=>p.MConstantValue!==undefined?[p.MConstantValue,p.MInnardsY.FBitfield,p.MInnardsZ.FBitfield,p.MInnardsW.FBitfield]:vec(p)),
    functions:raw.Functions.map(f=>{if(f.Elements){const v=f.Elements.map(vec);return {type:v[0][0],domain:v[0][1],min:v[0][2],max:v[0][3],flags:v[1][0],excludeMin:v[1][1],excludeMax:v[1][2],innards:v.slice(2).flat()};}return {type:f.FunctionType.FunctionType,domain:f.DomainMax,min:f.RangeMin,max:f.RangeMax,flags:f.Flags,excludeMin:f.ExclusionMin,excludeMax:f.ExclusionMax,innards:f.Innards};}),colors:raw.Colors.map(c=>vec(c).slice(0,3))};
  }
+ // evaluate_periodic_internal of the game's function.fx (H3EK function_fx.hlsl_include), types 8 noise, 9 jitter, 10 wander. The
+ // noise hashes a single-precision value, so it is rounded the same way. NlParticlePrograms.cs GpuNoise is the same arithmetic.
+ function gpuNoise(type,t){
+  if(type===8)return frac(Math.fround(Math.fround(Math.pow(2,t))*10000));
+  const w=2*Math.PI*t,half=type===10?.5:1,first=type===10?Math.cos(w)*Math.sin(w/2):Math.cos(w/4)*Math.sin(w/2);
+  return .5*(first+half*Math.cos(w/7)*Math.cos(4*w)+half*Math.sin(w/4)*Math.cos(7*w))+1;
+ }
  function single(f,x){const a=f.innards;
   switch(f.type){case 0:return x;case 1:return a[0];case 4:return a[0]*x+a[1];case 7:case 10:return ((a[0]*x+a[1])*x+a[2])*x+a[3];case 9:return lerp(a[4],a[5],Math.pow(x,a[6]));
    case 2:{let y;switch(a[0]){case 0:y=x;break;case 1:y=Math.sqrt(x);break;case 2:y=Math.sqrt(Math.sqrt(x));break;case 3:y=x*x;break;case 4:y=x*x*x*x;break;case 5:y=Math.cos(2*Math.PI*(x+1));break;case 6:y=1;break;case 7:y=0;break;default:throw Error('native transition '+a[0]);}return lerp(a[4],a[5],y);}
-   case 3:{const t=frac(x*a[4]+a[5]);let y;if(a[0]===0)y=1;else if(a[0]===1)y=0;else if(a[0]===2)y=.5*(Math.cos(2*Math.PI*t)+1);else if(a[0]===4)y=t<.5?2*t:2-2*t;else if(a[0]===6)y=t;else throw Error('unverified native periodic '+a[0]);return lerp(a[6],a[7],y);}
+   case 3:{const t=frac(x*a[4]+a[5]);let y;if(a[0]===0)y=1;else if(a[0]===1)y=0;else if(a[0]===2||a[0]===3)y=.5*(Math.cos(2*Math.PI*t)+1);else if(a[0]===4||a[0]===5)y=t<.5?2*t:2-2*t;else if(a[0]===6||a[0]===7||a[0]===11)y=t;else if(a[0]>=8&&a[0]<=10)y=gpuNoise(a[0],t);else throw Error('unverified native periodic '+a[0]);return lerp(a[6],a[7],y);}
    default:throw Error('native compiled function '+f.type);
   }
  }

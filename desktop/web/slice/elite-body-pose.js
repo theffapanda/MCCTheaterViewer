@@ -327,14 +327,3 @@ function applyEliteBasePose(rig,bundle,{clock,lifeStart=0,localVelocity=[0,0,0],
   provenance:'installed-map-elite-graph/film-clock-reconstruction'};
 }
 
-export function applyEliteReferencePose(rig,bundle,phase='idle') {
- validateRig(rig,bundle);
- const values=phase==='death'?bundle?.deathValues:bundle?.values;
- if(!values)throw Error('Elite reference pose unavailable');
- for(let i=0;i<rig.bones.length;i++){
-  const offset=i*8,bone=rig.bones[i];
-  bone.position.set(values[offset],values[offset+1],values[offset+2]);
-  bone.quaternion.set(values[offset+3],values[offset+4],values[offset+5],values[offset+6]);
-  bone.scale.setScalar(values[offset+7]);
- }
-}

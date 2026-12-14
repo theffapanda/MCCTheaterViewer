@@ -10,62 +10,8 @@
       if(readPlaybackStatus)statusInput={...statusInput,...readPlaybackStatus()};
       const snapshot=statusMonitor.update({...statusInput,observedAt:performance.now()});
       if(statusElement){setText(statusElement,snapshot.status.message);statusElement.title=snapshot.status.message;statusElement.dataset.state=snapshot.status.code;}
-      loadingTitle.observe(snapshot);
     } catch(error) { if(!statusWarning){statusWarning=true;console.warn('Playback status unavailable',error);} }
   }
-  // Window title-bar loading status (host "window-title" message): percent, elapsed time and, once this
-  // map has loaded before, the time left. Percent comes from the opening steps and the playback-status
-  // preparation reasons (with their done/total counts); the remembered duration of the last load of this
-  // map smooths it and gives the estimate. Fully functional = replay open, transport not held and no
-  // blocking preparation (background body detail does not count).
-  const loadingTitle=(()=>{
-    const stagePercent={'renderer-startup':45,'parent-scene':55,'scene-materials':65,'scene-exposure':78,'effect-resources':84,'film-preparation':88,'body-preparation':93,'body-physics':93};
-    const durationsKey='mcc-load-durations-v1';
-    let openingPercent=0,snapshot=null,shown=0,sent=null,firstDone=false,holdStarted=null,readyUntil=0,readyText='',failed=false;
-    const clockText=ms=>{const s=Math.max(0,Math.round(ms/1000));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');};
-    const mapKey=()=>window.HALO_REPLAY?.map?.sha256||null;
-    const durations=()=>{try{return JSON.parse(localStorage.getItem(durationsKey)||'{}')||{};}catch{return {};}};
-    let cachedEstimate,cachedFor;
-    const estimate=()=>{const k=mapKey();if(cachedFor!==k){cachedFor=k;const d=durations();const v=Number(d[k]??d.last);cachedEstimate=v>1000?v:null;}return cachedEstimate;};
-    const remember=ms=>{try{const d=durations();d.last=ms;const k=mapKey();if(k)d[k]=ms;localStorage.setItem(durationsKey,JSON.stringify(d));}catch{}};
-    const send=text=>{if(text===sent)return;sent=text;try{window.MCCDesktop?.native('window-title',{text}).catch(()=>{});}catch{}};
-    // The reason that is holding the view, or null once nothing blocking is left.
-    const loadingReason=s=>{
-      if(!s)return 'opening';
-      if(s.error){failed=true;return null;}
-      if(s.lifecycle==='disposed')return null;
-      if(s.lifecycle!=='ready')return 'opening';
-      for(const r of [s.viewReason,s.transport.blocked?s.transport.blockers.at(-1):null])if(r in stagePercent)return r;
-      const p=s.preparation;
-      if(p.state==='preparing'&&p.nonBlocking!==true)return p.reason in stagePercent?p.reason:'renderer-startup';
-      return null;
-    };
-    function render(){
-      const now=performance.now();
-      if(failed){send('');return;}
-      const reason=loadingReason(snapshot);
-      if(!reason){
-        if(!firstDone){firstDone=true;remember(now);readyText='Ready in '+clockText(now);readyUntil=now+4000;}
-        holdStarted=null;send(now<readyUntil?readyText:'');return;
-      }
-      if(firstDone){
-        // Later holds (seek, POV or map-visual preparation): elapsed timer only, after one second.
-        holdStarted??=now;
-        send(now-holdStarted>=1000?'Preparing '+clockText(now-holdStarted):(now<readyUntil?readyText:''));return;
-      }
-      let percent=reason==='opening'?openingPercent:stagePercent[reason];
-      const p=snapshot?.preparation;
-      if(reason!=='opening'&&p?.state==='preparing'&&p.total>0&&p.done>=0&&p.done<=p.total)percent+=6*p.done/p.total;
-      const total=estimate();
-      if(total)percent=Math.max(percent,100*now/total);
-      shown=Math.max(shown,Math.min(99,Math.floor(percent)));
-      let text='Loading '+shown+'% · '+clockText(now);
-      if(total&&total>now)text+=' · ~'+clockText(total-now)+' left';
-      send(text);
-    }
-    setInterval(render,1000);
-    return {observe(s){snapshot=s;render();},opened(p){openingPercent=Math.max(openingPercent,p);render();}};
-  })();
   const fail = message => { statusInput.error=message;publishPlaybackStatus();$('loading').classList.remove('hidden'); $('loading').firstElementChild.textContent = 'Unable to open replay'; $('loading').lastElementChild.textContent = message; };
   try {
     const {createPlaybackStatus}=await import('./playback-status.mjs');
@@ -86,7 +32,6 @@
     const isolatedFrame=window.HaloAnimatedBetaClient?.isolated()===true;
     if(isolatedFrame){const filmId=new URLSearchParams(location.search).get('film');if(filmId)window.HaloAnimatedBetaClient.preload({filmId,stage:$('stage')});}
     await window.HaloLibrary.load();
-    loadingTitle.opened(25);
     const replay = window.HALO_REPLAY, map = window.HALO_MAP;
     if (!replay || !map) throw Error('Playback assets are missing. Run node tools/build-playback.cjs from the project folder, then reopen this page.');
     // Film time stays at 60 ticks/s; presentation follows display refresh.
@@ -145,17 +90,6 @@
     const vehicleMotionMap=vehicleMotion.maps[replay.map.sha256];
     window.HaloVehicleMotionAssets=vehicleMotionMap?{vehicles:vehicleMotionMap.vehicles,graphs:vehicleMotion.graphs,rate:replay.rate?.value??60}:null;
     window.HaloVisibleVehicleTimeline=replay.vehicles&&window.HaloInteractionAssets?window.HaloVehiclePlayback.create(replay.vehicles,window.HaloInteractionAssets,replay.tracks,window.HaloVehiclePresentation,window.HaloVehicleCameras,window.HaloVehicleMotionAssets):null;
-    const vehicleCatalog=replay.vehicles&&location.protocol!=='file:'?await window.HaloVehicleInstances.load({
-      mapSha256:replay.map.sha256,vehicleTimeline:replay.vehicles,
-      readBytes:async name=>{const response=await fetch('/'+name);if(!response.ok)throw Error('Unable to read vehicle asset '+name);return new Uint8Array(await response.arrayBuffer());}
-    }):null;
-    loadingTitle.opened(35);
-    // A native capture provider may supply exact-frame state. Film fields alone
-    // never supply runtime generation, accepted selection or final node pose.
-    const nativeVehicleFrameAt=(clock,order)=>{
-      const capture=window.HaloNativeVehicleFrames?.sample?.({filmSha256:replay.film.sha256,mapSha256:replay.map.sha256,clock,order})??null;
-      return capture?.filmSha256===replay.film.sha256&&capture.frame?.mapSha256===replay.map.sha256&&capture.frame.clock===clock&&capture.frame.order===order?capture:null;
-    };
     P.retainTeams(replay);
     const objectiveData = window.HaloObjectives.forReplay(replay);
     let objectiveState = null;
@@ -270,7 +204,7 @@
     window.HaloReplayAudioDebug=weaponAudio;
     audioButton.onclick=async()=>{
       audioButton.disabled=true;
-      try{if(weaponAudio.enabled)weaponAudio.disable();else {weaponAudio.setTimeline(animatedBeta.actions);await weaponAudio.enable();syncAudio();}}
+      try{if(weaponAudio.enabled)weaponAudio.disable();else {weaponAudio.setTimeline(animatedBeta.actions,medalHud.timeline);await weaponAudio.enable();syncAudio();}}
       catch(error){audioStatus.textContent=error.message;}
       finally{audioButton.disabled=false;audioButton.setAttribute('aria-pressed',String(weaponAudio.enabled));audioButton.textContent=weaponAudio.enabled?'Mute audio':'Audio: Off';}
     };
@@ -335,8 +269,6 @@
     const nativeKillFeed=window.HaloNativeKillFeed.attach($('killFeed'),()=>{dirty=true;});
     let killFeedEmpty = false;
     const matchTimeline=window.HaloMatchUi.compile(replay);
-    const matchIntro=window.HaloMatchUi.attach($('matchIntro'),()=>{dirty=true;});
-    window.HaloMatchUiDebug={timeline:matchTimeline};
     const playerNavpoints=new window.HaloPlayerNavpointRenderer.Renderer($('stage'),()=>{dirty=true;});
     playerNavpoints.canvas.style.zIndex='4';
     // The names/arrows toggle is an orbit-view declutter. First-person and
@@ -363,7 +295,7 @@
       const hasLabels=runtimeFrame&&window.HaloPlayerNavpointRenderer.runtimeLabels(frame,navpointRoster,[atClock,atOrder],navpointSkin).length>0;
       // A missing native packet or runtime label has no canvas pixels to
       // redraw. Clear once when the last visible label disappears.
-      if(!replay.nativePlayerNavpoints&&!runtimeFrame&&!hasLabels&&navpointCanvasEmpty)return;
+      if(!runtimeFrame&&!hasLabels&&navpointCanvasEmpty)return;
       playerNavpoints.update(replay,atClock,atOrder,selected,view,navpointRoster,viewKey,frame);
       navpointCanvasEmpty=playerNavpoints.diagnostics.submitted===0;
     }
@@ -709,7 +641,7 @@
     // Stats covers the stage. A toolbar button for anything shown on the stage leaves Stats for that thing: Stats closes
     // first, and a button that is already on (the grid, Freecam, Drawing, the scoreboard still up underneath) only shows what
     // it names; it does not also switch it off. Capture: ahead of the buttons' own handlers.
-    const stageTabs=new Set(['view2d','view3d','animatedBeta','thirdPersonCamera','freeCamera','dollyCamera','multiView','theaterModeToggle','cleanFeed','markupToggle','viewScoreboard','viewHeatmap']);
+    const stageTabs=new Set(['view2d','view3d','animatedBeta','thirdPersonCamera','freeCamera','dollyCamera','multiView','cleanFeed','markupToggle','viewScoreboard','viewHeatmap']);
     document.querySelector('.option-one-toolbar').addEventListener('click',event=>{
       const tab=event.target.closest?.('button');
       if(!tab||!stageTabs.has(tab.id)||!matchAnalysis.visible)return;
@@ -730,10 +662,35 @@
     $('weaponRespawnPanel').hidden=!weaponRespawns.count;
     const screenAnnotations=window.HaloAnalysisOverlays.attachAnnotations({
       replay,canvas:$('markupCanvas'),host:$('annotationTimeline'),
-      controls:{toggle:$('markupToggle'),tools:$('markupTools'),color:$('markupColor'),size:$('markupSize'),duration:$('markupDuration'),
+      controls:{toggle:$('markupToggle'),tools:$('markupTools'),measure:$('markupMeasure'),color:$('markupColor'),size:$('markupSize'),duration:$('markupDuration'),
         undo:$('markupUndo'),clear:$('markupClear'),export:$('markupExport'),import:$('markupImport'),file:$('markupImportFile'),status:$('markupStatus'),show:$('showAnnotations')},
-      getClock:()=>clock,pause,seek:at=>seek(at,{preservePlaying:true}),invalidate:()=>{dirty=true;}
+      getClock:()=>clock,pause,seek:at=>seek(at,{preservePlaying:true}),invalidate:()=>{dirty=true;},pick:pickWorldPoint
     });
+    // Measure lines (Drawing > Measure): the world point under a stage pixel = the first map surface on the page camera's ray
+    // through it, the inverse of HaloRenderer.project for the camera drawOverlay projects with. Only the views that camera
+    // drives (2D, 3D orbit and their fallbacks); first person and the following camera have their own camera in the 3D frame.
+    function pickWorldPoint(clientX,clientY){
+      if(animatedBeta.enabled&&!animatedBeta.orbiting&&!animatedBeta.fallback)return null;
+      const r=overlay.getBoundingClientRect();if(!(r.width>0&&r.height>0))return null;
+      const m=R.basis(camera),X=[m[0],m[3],m[6]],Y=[m[1],m[4],m[7]],Z=[m[2],m[5],m[8]];
+      const sx=clientX-r.left-r.width/2,sy=r.height/2-(clientY-r.top);
+      let origin,direction,far;
+      if(camera.perspective){
+        const distance=camera.safeDistance??camera.distance,focal=r.height/(2*Math.tan(camera.fov/2));
+        const d=X.map((v,i)=>(v*sx+Y[i]*sy)/focal-Z[i]),length=Math.hypot(...d);
+        origin=camera.center.map((v,i)=>v+Z[i]*distance);direction=d.map(v=>v/length);far=1000;
+      }else{
+        // Orthographic rays are parallel; the 2D map starts at the top of the shown height slice so a hidden upper floor is not picked.
+        const reach=3000;origin=camera.center.map((v,i)=>v+(X[i]*sx+Y[i]*sy)/camera.scale+Z[i]*reach);direction=Z.map(v=>-v);far=reach*2;
+        if(camera.mode==='2d'){const top=sliceBounds()[2][1]+.06;far-=origin[2]-top;origin[2]=top;}
+      }
+      const hit=map.hasGeometry===false?far:renderer.cameraObstructionDistance(origin,direction,far);
+      if(hit<far)return origin.map((v,i)=>v+direction[i]*hit);
+      // No surface on the ray (a map without geometry, open sky): the level plane at the bottom of the play space (2D) or through the view centre.
+      if(Math.abs(direction[2])<1e-4)return null;
+      const t=((camera.mode==='2d'?replay.viewBounds[2][0]:camera.center[2])-origin[2])/direction[2];
+      return t>0&&t<far?origin.map((v,i)=>v+direction[i]*t):null;
+    }
     $('sliceHeight').min = Math.floor(bounds[2][0]); $('sliceHeight').max = Math.ceil(bounds[2][1]);
     $('sliceHeight').value = (replay.viewBounds[2][0] + replay.viewBounds[2][1]) / 2;
     function sliceBounds() {
@@ -1056,6 +1013,7 @@
         if (markerRecorder && (marker || chosen || label || vitals)) mirrorOverlayMarker(markerRecorder, 'unit:' + markerRecorder.commands.length, box, w, h, dpr, paintUnit, [...s.position, q.x, q.y],
           `${q.x},${q.y},${marker},${uncertain},${chosen},${isBody},${cssColor(s.track, alpha)},${cssColor(s.track, Math.max(.35, alpha))},${alpha}|${arrow ? arrow.a.x + ',' + arrow.a.y : ''}|${label ? label.text + ',' + label.x + ',' + label.y : ''}|${vitals ? vitals.value?.health + ',' + vitals.value?.shield + ',' + vitals.x + ',' + vitals.y : ''}`);
       }
+      screenAnnotations.drawWorld(uc,camera,w,h,R.project,clock);
       // Axis orientation is projected from the same basis as the scene.
       const anchor = [w - 55, h - 60], o = R.project(camera.center, camera, w, h);
       for (const [i, name, tint] of [[0, 'X', '#ea9b91'], [1, 'Y', '#badd82'], [2, 'Z', '#8bc5ee']]) {
@@ -1264,7 +1222,6 @@
       dirty = false;
       const hasFrameSnapshot = sampleParentSnapshot();
       renderer.environmentState=window.HaloEnvironment?.sample(replay.environment,clock,order,replay.mapVariant,$('showSpawnPoints').checked&&!presentation.cleanFeed);
-      renderer.vehicleInstanceSeam=vehicleCatalog?.sample(clock,order,nativeVehicleFrameAt(clock,order))??null;
       window.HaloVisibleVehicleFrame=window.HaloVisibleVehicleTimeline?.sample(clock,order)??null;
       updateObjectives();
       const s = hasFrameSnapshot ? cameraState() : null;
@@ -1299,9 +1256,6 @@
       if(focusedDeath&&animatedBeta.enabled&&!followCamera&&respawnHud?.timerZero!=null&&Math.floor(clock)>3*rate){const ms=(clock-(respawnHud.timerZero-2*rate+1))*1000/rate;boardAlpha=ms>=250?1:ms>125?(ms-125)/125:0;}
       const messageAlpha=1-boardAlpha;
       updateKillFeed(boardAlpha>=1?[]:boardAlpha>0?messages.map(m=>({...m,opacity:(m.opacity??1)*messageAlpha})):messages,boardAlpha>=1?null:boardAlpha>0&&respawnHud?{...respawnHud,opacity:messageAlpha}:respawnHud);
-      const introSelection=window.HaloMatchUi.select(replay,matchTimeline,selectedPlayer(),clock,order,rate);
-      window.HaloMatchUiDebug.selection=introSelection;
-      matchIntro.update(introSelection,$('stage'));
       updateMedalHud(medals);
       updateTileHuds(recent,()=>P.killFeed(deathRecords, clock, { order, rate }));
       if (followCamera && followAnchor?.position) {
@@ -1359,7 +1313,12 @@
        // A temporary child hold must not upload a second map in the parent GL
        // context. A selected parent view or unavailable child still needs it;
        // an attested source failure can leave the child's loading flag set.
-       if(showingFallback&&(!animatedBeta.enabled||!animatedBeta.loading||window.HaloAnimatedPresentation?.visualsError))renderer.ensureLocalScene?.().catch(()=>{});
+       // Native view (12-12): the host draws the orbit view, so an orbit/follow fallback while the detailed view loads keeps the
+       // plain grid map; the page's textured map copy loads only for a page-drawn view (3D view off: free camera, heatmap) or a
+       // failed detailed view. Before, every launch loaded it here at startup (animated-fallback with loading false) and kept it.
+       // Opt-out HaloPrototype.nativePageMapOnDemand=false (local-visuals.js uses the same switch).
+       const nativePageMapOnDemand=window.HaloPrototype?.nativeView===true&&window.HaloPrototype?.nativeViewMirror!==true&&window.HaloPrototype?.nativePageMapOnDemand!==false;
+       if(showingFallback&&(!animatedBeta.enabled||(!nativePageMapOnDemand&&!animatedBeta.loading)||window.HaloAnimatedPresentation?.visualsError))renderer.ensureLocalScene?.().catch(()=>{});
        // Until the detailed 3D view first appears, the grid map (renderer.js map mesh) stays drawn and usable: orbit, zoom,
        // select and play on it while the detailed view loads. A badge says the detailed view is on its way; no full-stage cover
        // (11-24: the cover turned the grid black for the whole detailed load).
@@ -1430,7 +1389,7 @@
       // The enable handler installs the current timeline and calls syncAudio.
       // A muted mixer has no live state to advance, so skip actor sampling.
       if(!weaponAudio.enabled)return;
-      weaponAudio.setTimeline(animatedBeta.actions);
+      weaponAudio.setTimeline(animatedBeta.actions,medalHud.timeline);
       // Audio's listener must be sampled at transport time, not from the last
       // rendered UI snapshot (which may still be preparing a material).
       // A retained visual camera target is not an audio POV after deselection.

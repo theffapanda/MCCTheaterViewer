@@ -1,3 +1,4 @@
+import {imageLoaded} from './image-loaded.js';
 // Installed font-package glyph pixels, bearings, advances and kerning.
 // No browser font substitution or synthetic glyphs.
 export class NativeHudText {
@@ -5,7 +6,7 @@ export class NativeHudText {
   if(data?.schema!=='halo3-native-hud-font/v1')throw Error('Native HUD font data required');
   this.data=data;this.kern=new Map(data.kerning.map(k=>[k.FirstCharacter+':'+k.SecondCharacter,k.Offset]));this.tints=new Map();
  }
- async load(){this.image=new Image();this.image.src=this.data.atlas;await this.image.decode();}
+ async load(){this.image=new Image();this.image.src=this.data.atlas;await imageLoaded(this.image);}
  // CHUD placement addresses the font's layout rectangle, not its baseline.
  // Origins -1, 0, +1 select the leading edge, center and trailing edge.
  placed(ctx,text,ax,ay,placement){

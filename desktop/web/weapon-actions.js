@@ -62,11 +62,13 @@
     if(tags[w(r)?.tagIndex]===a.profileId&&w(p)?.tagIndex===w(r).tagIndex&&w(r).loaded<w(p).loaded)return;}
    suppressedRemoteShots.add(a.trackId+':'+a.slot+':'+(a.payload?.barrel||0)+':'+t);
   };
+  // Tracks by player slot, in film order (the lookup below runs for every input record of the film).
+  const slotTracks=new Map();for(const t of replay.tracks){const list=slotTracks.get(t.slot);if(list)list.push(t);else slotTracks.set(t.slot,[t]);}
   for(const frame of replay.playerInputFrames||[]){
    for(const input of frame.actions||[]){
     const prior=previousInputs.get(input.player),pressed=Math.floor(input.controls/32)%2===1;
     const owner=roster.atSlot(input.player,frame.key);
-    const track=owner&&replay.tracks.find(t=>t.playerId===owner.identifier&&t.slot===input.player&&cmp(t.start,frame.key)<=0&&(!t.end||cmp(frame.key,t.end)<0));
+    const track=owner&&slotTracks.get(input.player)?.find(t=>t.playerId===owner.identifier&&cmp(t.start,frame.key)<=0&&(!t.end||cmp(frame.key,t.end)<0));
     previousInputs.set(input.player,{input,frame,owner,track});
     // E7C68 turns actionFlags bit12's rising edge into bit14; E816A
     // routes that edge to the primary-hand reload. A later magazine refill
@@ -707,8 +709,10 @@
      prev.cancelledBy=a.id;prev.end=[...a.start];
     }
     if(prev&&cmp(a.start,prev.end)<=0){
+     /* The outgoing action's own incoming blend is kept while it was still running at the cut (slice/animations.js bodyActionBlendSeconds: 8/30 s, half into melee, reload and throws), so the snapshot the next action fades from is the pose that was shown. */
+     const blendSeconds=x=>x.kind==='fire'?.06:['melee','reload','grenade','equipment'].includes(x.kind)?4/30:8/30;
      const engineStart=x=>x.start[0]+(['event','recorded-player-control','recorded-melee-damage'].includes(x.source)||x.requestSource==='recorded-player-reload-edge'?1:0),age=Math.max(0,(engineStart(a)-engineStart(prev))/rate);/* engine clock: a film-keyed action starts one tick after its key (preview.js firstPersonEngineAction) */
-     a.blendFrom={clip:prev.clip,kind:prev.kind,profileId:prev.profileId,age,duration:prev.duration,poseDuration:prev.poseDuration,releaseAge:prev.releaseAge,markers:prev.markers,bodyClip:prev.bodyClip,bodyMetadata:prev.bodyMetadata,blendFrom:age<.06?prev.blendFrom:null,chained:true};
+     a.blendFrom={clip:prev.clip,kind:prev.kind,profileId:prev.profileId,age,duration:prev.duration,poseDuration:prev.poseDuration,releaseAge:prev.releaseAge,markers:prev.markers,bodyClip:prev.bodyClip,bodyMetadata:prev.bodyMetadata,blendFrom:age<blendSeconds(prev)?prev.blendFrom:null,chained:true};
      a.previousId=prev.id;prev.nextId=a.id;
     }
     if(cmp(a.start,a.end)<0)actions.push(a);

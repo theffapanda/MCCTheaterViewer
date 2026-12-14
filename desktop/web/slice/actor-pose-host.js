@@ -16,6 +16,7 @@ import {OriginalAnimations} from './animations.js';
 import {createActorPoseSystem} from './actor-pose.js';
 import {importMachineCollision} from './native-machine-scene.js';
 import {MachineCollision, machineStateSource} from './machine-collision.js';
+import {createPlacedSupport} from './machine-physics-shapes.js';
 import {createNativeFilmAccessors} from './native-film-accessors.js';
 import {MapCollision} from './map-collision.js';
 import {accelerateMapRaycast} from './map-raycast.js';
@@ -194,10 +195,10 @@ export function createActorPoseWorld({hostWindow,replay,mapSha256,assets,mapColl
  // First-person poses (first-person-pose-eval.js) of the lives the render thread watches: the same evaluation it runs itself.
  const fpOwners=new Map();let fpEvaluator=null;const world={firstPersonError:null};
  const firstPersonEvaluator=()=>fpEvaluator??=new FirstPersonPoseEvaluator({replay:()=>replay,actionSource:()=>hostWindow.HaloHost?.HaloFirstPersonActionSource??hostWindow.HaloFirstPersonActionSource??null,weaponBundles:()=>assets.weaponBundles,livingCollision:()=>system.livingCollision(),playerGroundingIndex:()=>assets.playerGroundingIndex,bodyAirborne:(track,tick)=>system.bodyAirborne(track,tick),prototype:()=>hostWindow.HaloPrototype});
- const state={collisionSource,mapCollision,mapMesh:mapCollision?.mesh??new T.Mesh(new T.BufferGeometry()),environmentSignature:'none',environmentModels:null,machines:null,machineKey:'m0',machineError:null};
+ const state={collisionSource,mapCollision,mapMesh:mapCollision?.mesh??new T.Mesh(new T.BufferGeometry()),environmentSignature:'none',environmentModels:null,machines:null,placed:null,machineKey:'m0',machineError:null};
  // The support world identity a pose was computed with (the render thread compares with its own).
  const supportKey=()=>(state.collisionSource?'scene':'map')+'|'+(typeof state.mapMesh.userData.environmentTriangles==='function'?state.environmentSignature:'none')+'|'+state.machineKey;
- const system=createActorPoseSystem({window:hostWindow,embedded,machineSupport:()=>state.machines,data:()=>data,mapData:()=>({sourceMapHash:mapSha256}),mapMesh:()=>state.mapMesh,mapCollision:()=>state.mapCollision?.collision??null,collisionSource:()=>state.collisionSource?.collision??null,
+ const system=createActorPoseSystem({window:hostWindow,embedded,machineSupport:()=>state.machines,placedSupport:()=>state.placed,data:()=>data,mapData:()=>({sourceMapHash:mapSha256}),mapMesh:()=>state.mapMesh,mapCollision:()=>state.mapCollision?.collision??null,collisionSource:()=>state.collisionSource?.collision??null,
   bipedCamera:()=>assets.bipedCamera,playerGroundingIndex:()=>assets.playerGroundingIndex,weaponBundles:()=>assets.weaponBundles,animationLibrary:()=>animationLibrary,actors:()=>actors});
  const bodyKind=(track,clock,order)=>recordedAppearance(track,clock,order)?.model===1?'elite':'spartan';
  // preview.js assignReplayActors: keep a continuing lifetime on its rig; recycle released ones.
@@ -275,8 +276,12 @@ export function createActorPoseWorld({hostWindow,replay,mapSha256,assets,mapColl
  // Device machines from the render thread (native-machine-scene.js exportMachineCollision) over this realm's device
  // assets and film: player support on machines in their pose of each simulated tick. The key counts the rows the
  // render thread has, so both realms name the same support world; a failed import keeps the key and reports the error.
+ // rows.placed: the render thread's placed scenery support ({positions, key}, machine-physics-shapes.js placedPhysicsTriangles),
+ // sent with the machine rows and named in the same key; a map without machines sends it with no rows.
  function setMachineSupport(rows,deviceAssets){
-  state.machines=null;state.machineError=null;state.machineKey='m'+(rows?.rows?.length??0)+(rows?.rows?.length&&rows.physics?.length?'p'+rows.physics.length:'');
+  const placed=rows?.placed?.positions?.length?rows.placed:null;
+  state.machines=null;state.machineError=null;state.machineKey='m'+(rows?.rows?.length??0)+(rows?.rows?.length&&rows.physics?.length?'p'+rows.physics.length:'')+(placed?'s'+placed.key:'');
+  if(state.placed?.key!==(placed?String(placed.key):undefined))state.placed=placed?createPlacedSupport(placed.positions,placed.key):null;
   if(!rows?.rows?.length)return;
   try{if(!deviceAssets)throw Error('Device assets unavailable');state.machines=new MachineCollision(importMachineCollision(rows,deviceAssets),machineStateSource(createNativeFilmAccessors(replay,{deviceAssets})));if(rows.physics?.length)state.machines.setPhysics(rows.physics);}catch(error){state.machineError=String(error?.message??error);}
  }

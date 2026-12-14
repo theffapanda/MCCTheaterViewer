@@ -69,6 +69,7 @@
 !/desktop/tools/build-asset-index.cjs
 !/desktop/tools/desktop-asset-contract.cjs
 !/desktop/tools/retired-web-assets.cjs
+!/desktop/tools/retired-vehicle-assets.json
 !/desktop/tools/web-dependencies.cjs
 !/desktop/tools/verify-runtime-optimizations.cjs
 !/desktop/tools/verify-reticle-respawn-runtime.cjs

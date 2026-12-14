@@ -29,7 +29,7 @@
 //   its own camera's projection of the point minus that one, every frame: app.js orbit names stay on their players while the orbit
 //   turns between packets. A follow key (tile navpoints: player slot + 1) names a point of the presentation's anchorPoints
 //   (renderer-present, preview.js): the host projects that current point instead, so a label moves with its player every picture.
-import { commandVertices, VERTEX_FLOATS, presentationLayerVisible } from './chud-pass.js';
+import { commandVertices, commandVerticesInto, VertexBuilder, VERTEX_FLOATS, presentationLayerVisible } from './chud-pass.js';
 
 export const NVH_MAGIC=0x3148564E,NVH_VERSION=1,HEADER_WORDS=16,TEXTURE_WORDS=8,LAYER_WORDS=16,RUN_WORDS=8,ANCHOR_WORDS=8;
 // The HUD packet lives in the last 16 MiB of the 64 MiB shared buffer (a full-stage source is 8 MB); the object packet keeps the first 48 MiB.
@@ -65,14 +65,18 @@ export class NativeViewHud{
  }
  // Build the frame's HUD picture: layers -> runs + vertices, textures the host lacks -> pixel data.
  record(layers,width,height){
-  const frame={width,height,layers:[],runs:[],vertices:[],textures:[],anchors:[]};
+  // HaloPrototype.hudVertexBuilder=false: the vertex array as before (commandVertices into a JS array); hudVertexCheck=true builds
+  // both and counts commands whose floats differ (stats.vertexCheck).
+  const P=globalThis.window?.HaloPrototype,fast=P?.hudVertexBuilder!==false,check=fast&&P?.hudVertexCheck===true;
+  const B=fast?(this.vertexBuilder??=new VertexBuilder()).reset():null;
+  const frame={width,height,layers:[],runs:[],vertices:B?{get length(){return B.n;}}:[],textures:[],anchors:[]};
   const want=new Map();// id -> {source, version, w, h}
   for(const layer of layers){
    if(layer.kind==='flash'){frame.layers.push({kind:1,mode:0,screenW:width,screenH:height,blendMode:layer.blendMode|0,color:Array.from(layer.color??[0,0,0,0]),runStart:frame.runs.length,runCount:0});continue;}
    if(layer.kind==='blobs'){
     const b=layer.blobs,source=b.micro,[mw,mh]=sourceSize(source);if(!(mw>0&&mh>0))continue;
     const id=this.idOf(source),version=source.chudVersion??0,first=frame.vertices.length/VERTEX_FLOATS;
-    frame.vertices.push(...b.colors,...b.data);
+    if(B){B.pushAll(b.colors);B.pushAll(b.data);}else frame.vertices.push(...b.colors,...b.data);
     frame.runs.push({textureId:id,version,tint:0,flags:0,anchor:0,first,count:4,w:mw,h:mh});
     if(!want.has(id))want.set(id,{source,version,w:mw,h:mh});
     frame.layers.push({kind:2,mode:0,screenW:width,screenH:height,blendMode:0,color:[b.ldrAlpha??1,b.microScale??1,0,0],runStart:frame.runs.length-1,runCount:1});
@@ -82,7 +86,11 @@ export class NativeViewHud{
    const runStart=frame.runs.length,data=frame.vertices,layerStart=data.length;
    let last=null;
    for(const cmd of commands){
-    const before=data.length;commandVertices(cmd,data);if(data.length===before)continue;
+    const before=data.length;
+    if(B){commandVerticesInto(cmd,B);
+     if(check){const ref=commandVertices(cmd,[]),c=this.stats.vertexCheck??(this.stats.vertexCheck={commands:0,differ:0,floats:0});c.commands++;c.floats+=ref.length;let bad=ref.length!==B.n-before;for(let k=0;!bad&&k<ref.length;k++){const x=ref[k],y=B.a[before+k];if(!(Object.is(x,y)||x===undefined&&Number.isNaN(y)))bad=true;}if(bad)c.differ++;}}
+    else commandVertices(cmd,data);
+    if(data.length===before)continue;
     // A tinted copy of a source (chudTint) draws as the source with the tint; a copy of another size keeps its own pixels.
     // A command's own tint (raw quads) applies to its source as is.
     const copyTag=cmd.source.chudTint,tag=cmd.tint??(copyTag&&copyTag.source&&sourceSize(copyTag.source)[0]===cmd.width&&sourceSize(copyTag.source)[1]===cmd.height?copyTag:null),tinted=!!tag;
@@ -97,9 +105,11 @@ export class NativeViewHud{
    const [sw,sh]=layer.screenSize??[width,height];
    frame.layers.push({kind:0,mode:layer.mode==='screen'?1:0,screenW:sw,screenH:sh,blendMode:0,color:[0,0,0,0],runStart,runCount:frame.runs.length-runStart,ldr:layer.ldr===true});
   }
+  if(B)frame.vertices=B.a.slice(0,B.n);
   for(const [id,t] of want){if(this.sent.get(id)===t.version)continue;frame.textures.push({id,...t});}
   // Smaller sources first: they settle at once while a large one takes the leftover space of each packet.
   frame.textures.sort((a,b)=>a.w*a.h-b.w*b.h);
+  if(globalThis.window?.HaloPrototype?.drawPhaseTimings===true){const p=globalThis.__h3HudParts??(globalThis.__h3HudParts={});for(const [k,v] of [['rec:runs',frame.runs.length],['rec:vertexFloats',frame.vertices.length],['rec:textures',frame.textures.length]]){const e=p[k]??(p[k]=[0,0,0]);e[0]++;e[1]+=v;}}
   this.stats.layerKinds=frame.layers.map(l=>l.kind);this.stats.wanted=frame.textures.length;this.stats.wantedBytes=frame.textures.reduce((n,t)=>n+t.w*t.h*4,0);
   return frame;
  }
@@ -126,12 +136,7 @@ export class NativeViewHud{
    const t=textures[i],rowBytes=t.w*4,bytes=t.rows*rowBytes,rec=(texturesOffset>>2)+i*TEXTURE_WORDS,p=this.partial.get(t.id);
    let pixels=null;
    if(p&&p.version===t.version&&t.rowStart>0)pixels=p.pixels;
-   else{
-    const cache=this.pixelCache&&globalThis.window?.HaloPrototype?.nativeHudPixelCache!==false&&t.source&&typeof t.source==='object'?this.pixelCache:null,hit=cache?.get(t.source);
-    if(hit&&hit.version===t.version&&hit.w===t.w&&hit.h===t.h){pixels=hit.pixels;this.stats.cachedReads=(this.stats.cachedReads|0)+1;}
-    else{try{pixels=this.readPixels(t.source,t.w,t.h,this);}catch(error){this.stats.lastError='texture pixels: '+String(error?.message||error);}
-     if(cache&&pixels&&pixels.length===t.w*t.h*4&&pixels.length<=4<<20)cache.set(t.source,{version:t.version,w:t.w,h:t.h,pixels});}
-   }
+   else pixels=this.pixelsOf(t);
    if(!pixels||pixels.length!==t.w*t.h*4){this.partial.delete(t.id);u32[rec]=0;u32[rec+1]=0;u32[rec+2]=0;u32[rec+3]=0;u32[rec+4]=dataAt;u32[rec+5]=0;u32[rec+6]=0;u32[rec+7]=0;dataAt+=pad16(bytes);continue;}
    u32[rec]=t.id;u32[rec+1]=t.version>>>0;u32[rec+2]=t.w;u32[rec+3]=t.h;u32[rec+4]=dataAt;u32[rec+5]=bytes;u32[rec+6]=t.rowStart;u32[rec+7]=t.rows;
    u8.set(pixels.subarray(t.rowStart*rowBytes,t.rowStart*rowBytes+bytes),dataAt);dataAt+=pad16(bytes);
@@ -148,6 +153,21 @@ export class NativeViewHud{
   const h=u32;h[0]=NVH_MAGIC;h[1]=NVH_VERSION;h[2]=frame.width;h[3]=frame.height;h[4]=frame.layers.length;h[5]=textures.length;h[6]=frame.runs.length;h[7]=frame.vertices.length;h[8]=texturesOffset;h[9]=layersOffset;h[10]=runsOffset;h[11]=verticesOffset;h[12]=dataAt-dataStart;h[13]=at;h[14]=frame.anchors.length?anchorsOffset:0;h[15]=frame.anchors.length;
   this.stats.packets++;this.stats.layers=frame.layers.length;this.stats.vertices=frame.vertices.length/VERTEX_FLOATS;
   return {offset,bytes:at,width:frame.width,height:frame.height,layers:frame.layers.length,textures:textures.length,runs:frame.runs.length};
+ }
+ // The pixels of a texture {source, version, w, h}: the kept copy, or a readback that is kept (4 MB at most).
+ pixelsOf(t){
+  const cache=this.pixelCache&&globalThis.window?.HaloPrototype?.nativeHudPixelCache!==false&&t.source&&typeof t.source==='object'?this.pixelCache:null,hit=cache?.get(t.source);
+  if(hit&&hit.version===t.version&&hit.w===t.w&&hit.h===t.h){this.stats.cachedReads=(this.stats.cachedReads|0)+1;return hit.pixels;}
+  let pixels=null;try{pixels=this.readPixels(t.source,t.w,t.h,this);}catch(error){this.stats.lastError='texture pixels: '+String(error?.message||error);}
+  if(cache&&pixels&&pixels.length===t.w*t.h*4&&pixels.length<=4<<20)cache.set(t.source,{version:t.version,w:t.w,h:t.h,pixels});
+  return pixels;
+ }
+ // Reads a source back before any picture needs it (preview.js firstPersonWarmStep): the first first-person picture read back
+ // every HUD bitmap at once (34 ms over its first two pictures, 12-13). False: nothing to read, or already kept.
+ warm(source){
+  const [w,h]=sourceSize(source);if(!this.pixelCache||!(w>0&&h>0)||w*h*4>4<<20)return false;
+  const version=source.chudVersion??0,hit=this.pixelCache.get(source);if(hit&&hit.version===version&&hit.w===w&&hit.h===h)return false;
+  this.pixelsOf({source,version,w,h});return true;
  }
  snapshot(){return {...this.stats,sentTextures:this.sent.size,partial:[...this.partial].map(([id,p])=>[id,p.nextRow])};}
 }
@@ -179,13 +199,3 @@ function defaultReadPixels(source,w,h,hud){
  return new Uint8Array(x.getImageData(0,0,w,h).data.buffer);
 }
 // Read a packet back (tests and diagnostics).
-export function readHudPacket(buffer,offset=0){
- const u32=new Uint32Array(buffer,offset),f32=new Float32Array(buffer,offset);
- if(u32[0]!==NVH_MAGIC)return null;
- const layers=[],runs=[],textures=[];
- for(let i=0;i<u32[4];i++){const w=(u32[9]>>2)+i*LAYER_WORDS;layers.push({kind:u32[w],mode:u32[w+1],screenW:f32[w+2],screenH:f32[w+3],blendMode:u32[w+4],color:[f32[w+5],f32[w+6],f32[w+7],f32[w+8]],runStart:u32[w+9],runCount:u32[w+10],ldr:u32[w+11]===1});}
- for(let i=0;i<u32[6];i++){const w=(u32[10]>>2)+i*RUN_WORDS;runs.push({textureId:u32[w],first:u32[w+1],count:u32[w+2],w:u32[w+3],h:u32[w+4],tint:u32[w+5],flags:u32[w+6],anchor:u32[w+7]});}
- const anchors=[];for(let i=0;i<u32[15];i++){const w=(u32[14]>>2)+i*ANCHOR_WORDS;anchors.push(Array.from(f32.subarray(w,w+5)));}
- for(let i=0;i<u32[5];i++){const w=(u32[8]>>2)+i*TEXTURE_WORDS;textures.push({id:u32[w],version:u32[w+1],w:u32[w+2],h:u32[w+3],dataOffset:u32[w+4],dataBytes:u32[w+5],rowStart:u32[w+6],rowCount:u32[w+7]});}
- return {version:u32[1],width:u32[2],height:u32[3],layers,runs,textures,anchors,vertices:Array.from(f32.subarray(u32[11]>>2,(u32[11]>>2)+u32[7])),totalBytes:u32[13]};
-}

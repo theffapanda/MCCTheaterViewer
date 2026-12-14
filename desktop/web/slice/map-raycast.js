@@ -2,10 +2,16 @@
 export function accelerateMapRaycast(mesh, T) {
  const positions=mesh.geometry.attributes.position, index=mesh.geometry.index;
  const count=index.count/3, ids=new Uint32Array(count), bounds=new Float32Array(count*6);
- for(let t=0;t<count;t++){ids[t]=t;for(let axis=0;axis<3;axis++){let low=Infinity,high=-Infinity;for(let k=0;k<3;k++){const value=positions.array[index.array[t*3+k]*3+axis];low=Math.min(low,value);high=Math.max(high,value);}bounds[t*6+axis]=low;bounds[t*6+axis+3]=high;}}
+ const points=positions.array,corners=index.array;
+ for(let t=0;t<count;t++){ids[t]=t;const p=corners[t*3]*3,q=corners[t*3+1]*3,r=corners[t*3+2]*3;for(let axis=0;axis<3;axis++){const x=points[p+axis],y=points[q+axis],z=points[r+axis];bounds[t*6+axis]=Math.min(x,y,z);bounds[t*6+axis+3]=Math.max(x,y,z);}}
  function build(start,end){
-  const low=[Infinity,Infinity,Infinity],high=[-Infinity,-Infinity,-Infinity],centerLow=[Infinity,Infinity,Infinity],centerHigh=[-Infinity,-Infinity,-Infinity];
-  for(let i=start;i<end;i++)for(let a=0;a<3;a++){const t=ids[i],center=(bounds[t*6+a]+bounds[t*6+a+3])/2;low[a]=Math.min(low[a],bounds[t*6+a]);high[a]=Math.max(high[a],bounds[t*6+a+3]);centerLow[a]=Math.min(centerLow[a],center);centerHigh[a]=Math.max(centerHigh[a],center);}
+  const low=[0,0,0],high=[0,0,0],centerLow=[0,0,0],centerHigh=[0,0,0];
+  // One axis at a time in plain numbers: this walk over every triangle at every level is most of a map's index build.
+  for(let a=0;a<3;a++){
+   let l=Infinity,h=-Infinity,cl=Infinity,ch=-Infinity;
+   for(let i=start;i<end;i++){const o=ids[i]*6+a,x=bounds[o],y=bounds[o+3],center=(x+y)/2;if(x<l)l=x;if(y>h)h=y;if(center<cl)cl=center;if(center>ch)ch=center;}
+   low[a]=l;high[a]=h;centerLow[a]=cl;centerHigh[a]=ch;
+  }
   const node={start,end,box:new T.Box3(new T.Vector3(...low),new T.Vector3(...high))};
   if(end-start<=16)return node;
   // Split centroid bounds, not triangle bounds. A large triangle/outlier used

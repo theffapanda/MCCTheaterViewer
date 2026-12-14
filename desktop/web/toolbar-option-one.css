@@ -41,31 +41,30 @@
 .option-one-ui .option-one-scene-note #local-visuals-status{display:block;max-width:none!important;white-space:normal!important}
 .option-one-ui #optionOneSceneExtras{display:grid;gap:7px;padding:0 10px 8px}
 .option-one-ui #optionOneSceneExtras label{font-size:11px;color:#dce8ef}
-.option-one-ui .option-one-recording-panel{width:380px;max-width:min(80vw,380px)}
-.option-one-ui .option-one-recording-panel .library-bar{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:8px;background:transparent;border:0}
-.option-one-ui .option-one-recording-panel .library-bar>select{width:100%;min-width:0;max-width:none}
-.option-one-ui .option-one-recording-panel .library-bar>button{width:100%;text-align:center}
-.option-one-ui .option-one-recording-panel .library-bar>details{align-self:flex-start}
-.option-one-ui .option-one-recording-panel>a{display:block;padding:8px;color:inherit}
+/* Film switcher: the film name in the header is the menu (index.html #filmSwitcher, library.js renderSwitcher). */
+.option-one-ui .film-switcher>summary{gap:8px;margin-left:-10px;padding:5px 10px;border-color:transparent;background:transparent}
+.option-one-ui .film-switcher>summary:hover{border-color:#405365;background:#1b2a37}
+.option-one-ui .film-switcher>summary h1{margin:0}
+.option-one-ui .film-switcher-panel{left:-10px;right:auto;width:380px;max-width:min(80vw,380px)}
+.option-one-ui .film-switcher-row{width:100%;display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 10px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:12px;text-align:left;cursor:pointer}
+.option-one-ui .film-switcher-row:hover:not(:disabled){background:#263a49}
+.option-one-ui .film-switcher-row[aria-current="true"]{cursor:default}
+.option-one-ui .film-switcher-row:disabled{opacity:.48;cursor:not-allowed}
+.option-one-ui .film-switcher-bar{flex:none;width:3px;height:28px;border-radius:2px;background:#3a473d}
+.option-one-ui .film-switcher-row[aria-current="true"] .film-switcher-bar{background:var(--accent)}
+.option-one-ui .film-switcher-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.option-one-ui .film-switcher-title{font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.option-one-ui .film-switcher-mode,.option-one-ui .film-switcher-when{font-weight:400;color:var(--muted)}
+.option-one-ui .film-switcher-when{font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.option-one-ui .film-switcher-tag{flex:none;font-size:11px;font-family:var(--m-mono,ui-monospace,monospace);color:var(--muted)}
+.option-one-ui .film-switcher-tag.instant,.option-one-ui .film-switcher-tag.first{color:var(--accent)}
+.option-one-ui .film-switcher-tag.ready{color:#badd82}
+.option-one-ui .film-switcher-other{margin-top:6px;border-top:1px solid var(--line)}
+.option-one-ui .film-switcher-back{display:block;margin-top:6px;padding:10px 10px 4px;border-top:1px solid var(--line);font-size:12px;color:var(--accent)}
+.option-one-ui .film-switcher-empty{margin:0;padding:10px;font-size:12px;color:var(--muted)}
 .option-one-ui .stage-caption{top:18px}
 @media(max-width:1180px){.option-one-ui .option-one-header{gap:8px}.option-one-ui .option-one-header .brand{min-width:135px}.option-one-ui .option-one-header h1 span{display:none}.option-one-ui .option-one-modes button{padding:7px 6px}.option-one-ui .option-one-toolbar{gap:5px}}
 @media(max-width:950px){.option-one-ui .option-one-header .brand{width:100%}.option-one-ui .option-one-toolbar{width:100%}.option-one-ui .option-one-panel{max-height:52vh}}
-
-/* The clean Theater view keeps the same replay framebuffer and HUD while
-   placing it in a stable 16:9 viewport. The control pad appears on hover. */
-.option-one-ui #theaterModeExit{display:none}
-.option-one-ui.theater-mode{background:#000}
-.option-one-ui.theater-mode .option-one-header,.option-one-ui.theater-mode .notice,.option-one-ui.theater-mode .roster-panel,.option-one-ui.theater-mode .inspector,.option-one-ui.theater-mode #timelineResizeHandle{display:none}
-.option-one-ui.theater-mode main{display:flex;align-items:center;justify-content:center;background:#000;min-height:0;flex:1}
-.option-one-ui.theater-mode .stage{flex:none;width:min(100vw,177.7778vh);height:min(100vh,56.25vw);min-width:0;background:#000}
-.option-one-ui.theater-mode .stage-caption,.option-one-ui.theater-mode .map-help,.option-one-ui.theater-mode .legend,.option-one-ui.theater-mode #heatLegend,.option-one-ui.theater-mode #markupCanvas,.option-one-ui.theater-mode #markupTools,.option-one-ui.theater-mode #objectiveHud,.option-one-ui.theater-mode .animated-beta-note{display:none!important}
-.option-one-ui.theater-mode #theaterModeExit{display:block;position:absolute;right:14px;top:14px;z-index:12;background:#111b25bb;color:#e3eaf1;border:1px solid #8195a477;font-size:11px;opacity:.55}
-.option-one-ui.theater-mode #theaterModeExit:hover,.option-one-ui.theater-mode #theaterModeExit:focus-visible{opacity:1}
-.option-one-ui.theater-mode footer{position:fixed;left:0;right:0;bottom:0;z-index:20;display:flex;flex-wrap:nowrap;gap:12px;padding:12px 18px;background:#101720e8;border-top:1px solid #566979;transform:translateY(calc(100% - 10px));transition:transform .18s ease}
-.option-one-ui.theater-mode footer:hover,.option-one-ui.theater-mode footer:focus-within{transform:translateY(0)}
-.option-one-ui.theater-mode footer .timeline-heading,.option-one-ui.theater-mode footer .timeline-tracks,.option-one-ui.theater-mode footer .rate,.option-one-ui.theater-mode footer .audio-controls{display:none!important}
-.option-one-ui.theater-mode footer .scrubber{min-width:80px}
-@media(prefers-reduced-motion:reduce){.option-one-ui.theater-mode footer{transition:none}}
 
 .hotkey-row{display:flex;align-items:center;gap:6px;padding:5px 0}
 .hotkey-row span{flex:1;font-size:12px}
@@ -77,7 +76,7 @@
 .selected-player-heading h2{flex:1;min-width:0}
 #deselectPlayer{font-size:18px;padding:2px 8px}
 .no-player-selected #selectedStatus,.no-player-selected #selectedKiller,.no-player-selected #vitalityHud,.no-player-selected .inspector .m-stats,.no-player-selected .player-diagnostics{display:none!important}
-.hide-player-info .roster-panel,.hide-player-info .inspector,.hide-player-info #objectiveHud,.hide-player-info #killFeed,.hide-player-info #matchIntro,.hide-player-info #eventTimeline,.hide-player-info #medalHud,.hide-player-info #heatLegend{display:none!important}
+.hide-player-info .roster-panel,.hide-player-info .inspector,.hide-player-info #objectiveHud,.hide-player-info #killFeed,.hide-player-info #eventTimeline,.hide-player-info #medalHud,.hide-player-info #heatLegend{display:none!important}
 /* Hidden side panels leave their grid tracks behind at every responsive width. */
 .hide-player-info #stage{grid-column:1/-1}
 .option-one-ui.clean-feed{background:#000}

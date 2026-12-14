@@ -27,19 +27,36 @@
    const identity=JSON.stringify(rows);if(identity!==coverageIdentity){coverageIdentity=identity;lightingStatus.title=rows.join('\n');lightingList.replaceChildren(...rows.map(text=>{const li=document.createElement('li');li.textContent=text;return li;}));}
   },500);
   let stopped=false,generation=0,sourceRevision=0,timer,source=null,parentLoad=null,parentAbort=null,acousticsAbort=null;
+  // The badge over the map view (analysis-overlays.css) says what a first preparation is doing: it takes most of a minute, and
+  // the detailed view cannot appear before it ends. A scene that is only being checked or loaded keeps the ordinary badge.
+  const stage=document.getElementById('stage');let preparingSince=null,updatedReady=false;
+  const mapNote=(state,message)=>{if(!stage)return;
+   if(state==='error'){preparingSince=null;stage.dataset.mapNote=/could not be prepared/.test(message)?message:'Map visuals could not be prepared: '+message;stage.classList.add('map-preparing');return;}
+   if(state!=='preparing'||!message||message.startsWith('Checking installed')){preparingSince=null;delete stage.dataset.mapNote;stage.classList.remove('map-preparing');return;}
+   preparingSince??=performance.now();const s=Math.floor((performance.now()-preparingSince)/1000);
+   stage.dataset.mapNote='Preparing this map for the first time \u00b7 '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0')+' \u00b7 '+message.replace(/[.\u2026]+$/,'');stage.classList.add('map-preparing');
+  };
   const say=text=>{if(note.textContent===text)return;note.textContent=text;note.title=text;refresh();};
-  const parentNeeded=()=>!document.getElementById('animatedBeta')||!document.getElementById('stage')?.classList.contains('animated-mode');
-  const texturesReady=()=>{const c=source.scene.lighting.coverage,full=!!source.scene.nativeLightingQuery,pct=((c.atlas+c.perVertex+(c.singleProbe||0)+(c.sky||0))/source.scene.vertexCount*100).toFixed(1);button.textContent='MCC assets';say(full?'MCC textures - baked lighting '+pct+'%':'Baked lighting preview '+pct+'%; completing map details...');const stats=document.getElementById('stats');if(stats)stats.textContent=(map.title||map.name)+' · '+source.scene.triangleCount.toLocaleString()+' triangles · '+(full?'MCC details':'MCC lighting preview');};
+  // Native view (12-12, frame retirement stage A): the host draws the 3D view, so the page's own textured map copy loads only
+  // when a page-drawn view asks for it (app.js: 2D / heatmap switchView, free camera or an unavailable 3D view via
+  // showingFallback). Before, this check also read true at startup, before the stage got 'animated-mode', so every launch
+  // loaded the whole map a second time into the page's GL context and kept it. Opt-out HaloPrototype.nativePageMapOnDemand=false.
+  const nativeOnDemand=()=>window.HaloPrototype?.nativeView===true&&window.HaloPrototype?.nativeViewMirror!==true&&window.HaloPrototype?.nativePageMapOnDemand!==false;
+  const pageView=()=>!document.getElementById('animatedBeta')||!document.getElementById('stage')?.classList.contains('animated-mode');
+  const parentNeeded=()=>!nativeOnDemand()&&pageView();
+  const texturesReady=()=>{mapNote('ready');if(updatedReady)return;const c=source.scene.lighting.coverage,full=!!source.scene.nativeLightingQuery,pct=((c.atlas+c.perVertex+(c.singleProbe||0)+(c.sky||0))/source.scene.vertexCount*100).toFixed(1);button.textContent='MCC assets';say(full?'MCC textures - baked lighting '+pct+'%':'Baked lighting preview '+pct+'%; completing map details...');const stats=document.getElementById('stats');if(stats)stats.textContent=(map.title||map.name)+' · '+source.scene.triangleCount.toLocaleString()+' triangles · '+(full?'MCC details':'MCC lighting preview');};
   renderer.ensureLocalScene=()=>{
    const reference=renderer.localSceneSource;if(!reference||stopped)return Promise.resolve();
    if(reference.error)return Promise.reject(Error(reference.error));
    if(renderer.localScene?.sourceUrl===reference.url)return Promise.resolve(renderer.localScene);
    if(parentLoad)return parentLoad;
+   // Who asked for the page's map copy (diagnostic: window.HaloPageMapLoads, last 4).
+   (window.HaloPageMapLoads??=[]).push({at:performance.now(),stage:document.getElementById('stage')?.className??null,stack:String(new Error().stack).split('\n').slice(2,7).map(l=>l.trim()).join(' | ')});if(window.HaloPageMapLoads.length>4)window.HaloPageMapLoads.shift();
    const token=sourceRevision;parentAbort=new AbortController();renderer.localSceneLoading=true;say('Preparing map view shaders and textures...');
    parentLoad=window.HaloLocalScene.load(renderer,reference.url,map.sourceMapHash,{signal:parentAbort.signal}).then(scene=>{
     if(stopped||token!==sourceRevision){scene.dispose();return;}
     renderer.localScene?.dispose();renderer.localScene=scene;button.dataset.activeUrl=scene.sourceUrl;
-    scene.refresh=refresh;scene.exposure=reference.exposure;refresh();if(parentNeeded())texturesReady();return scene;
+    scene.refresh=refresh;scene.exposure=reference.exposure;refresh();if(pageView())texturesReady();return scene;
    }).catch(error=>{if(!stopped&&token===sourceRevision&&error.name!=='AbortError'){reference.error=error.message;failed(error.message);}throw error;}).finally(()=>{
     if(token===sourceRevision){renderer.localSceneLoading=false;parentLoad=null;parentAbort=null;refresh();}
    });
@@ -56,9 +73,9 @@
    if(visuals?.resourcesReady&&visuals.programsReady&&visuals.initialReady&&visuals.currentReady&&!api.pending&&!api.visualsLoading)texturesReady();
   },250);
   addEventListener('pagehide',()=>{stopped=true;generation++;parentAbort?.abort();acousticsAbort?.abort();clearTimeout(timer);clearInterval(lightingTimer);clearInterval(readinessTimer);});
-  const failed=message=>{button.textContent='Retry MCC assets';button.disabled=false;say(message);};
+  const failed=message=>{mapNote('error',message);button.textContent='Retry MCC assets';button.disabled=false;say(message);};
   async function poll(token){if(stopped||token!==generation)return;
-   try{const status=await native('scene-state',{map:map.name});if(stopped||token!==generation)return;say(status.message);
+   try{const status=await native('scene-state',{map:map.name});if(stopped||token!==generation)return;say(status.message);mapNote(status.state,status.message);
     if(status.state==='ready'){
      const url=new URL(status.url,location.href).href;
      if(renderer.localSceneSource?.url!==url){
@@ -140,6 +157,9 @@
       if(parentNeeded())renderer.ensureLocalScene().catch(()=>{});
      }
      if(status.upgrading)timer=setTimeout(()=>poll(token),700);
+     // A newer preparation of this map differs from the one on screen. It is never swapped in during a view (that reloads the 3D
+     // view); opening the film again uses it.
+     else if(status.updated){updatedReady=true;button.textContent='Load updated map';button.title='Reopen this film with the updated map visuals.';button.disabled=false;button.onclick=()=>location.reload();}
      return;}
     if(status.state==='error'){failed(status.message);return;}
    }catch(error){if(!stopped&&token===generation)failed(error.message);return;}

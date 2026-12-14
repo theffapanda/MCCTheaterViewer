@@ -1,3 +1,4 @@
+import {imageLoaded} from './image-loaded.js';
 // Stateless CHUD scope composition. Accepted zoom state is supplied by mechanics.
 import './native-particle-functions.js';
 import {chudDisplayChannel} from './chud-simple.mjs';
@@ -52,7 +53,7 @@ export class ScopeHud{
  active(weaponId,zoom){return zoom?.active===true&&zoom.supported===true&&['recorded','recorded-playback','inspection'].includes(zoom.source)&&[1,2].includes(zoom.level)&&!!this.profile?.weapons[weaponId]?.widgets.some(w=>w.supported&&w.flags.includes('ExtendBorder')&&(w.zoomFlags&(1<<zoom.level))&&(!w.animation||Number.isFinite(zoom.hudElapsedMs)&&zoom.hudElapsedMs>=0));}
  async load(){
   this.profile=await fetch('assets/scope-hud.json').then(r=>{if(!r.ok)throw Error('Scope HUD unavailable');return r.json();});this.images={};this.tintedImages={};this.rawImages={};this.rawPixels={};this.meterCanvases={};
-  await Promise.all(Object.entries(this.profile.assets).map(async([id,a])=>{const image=new Image();image.src='assets/'+a.file;await image.decode();
+  await Promise.all(Object.entries(this.profile.assets).map(async([id,a])=>{const image=new Image();image.src='assets/'+a.file;await imageLoaded(image);
    // Simple CHUD's alpha is bitmap A, independent of local color alpha.
    // These scope widgets select black LocalA for all three colors.
    const c=document.createElement('canvas');c.width=image.width;c.height=image.height;const x=c.getContext('2d');x.drawImage(image,0,0);x.globalCompositeOperation='source-in';x.fillStyle='#000';x.fillRect(0,0,c.width,c.height);this.images[id]=c;

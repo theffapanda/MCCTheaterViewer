@@ -1,7 +1,8 @@
+import {loadEffectTextureViews,effectTextureSrgb} from './effect-texture-views.js';
 import {ModelGeometryPool} from './prototype-character-resources.js';
-import {NativeViewObjects,rigTransforms,poseTrsRecord,TRS_STRIDE} from './native-view-objects.js';
+import {NativeViewObjects,rigTransforms,poseTrsRecord,TRS_STRIDE,forgetParticlePrograms,forgetEffectBirths} from './native-view-objects.js';
 import {setRenderModelSortingSource} from './render-model-sorting.js';
-import {liveParticleRowSystems,liveMeshRowSystems} from './particle-rows.js';
+import {liveParticleRowSystems,liveMeshRowSystems,hostParticlePrograms} from './particle-rows.js';
 import {liveEffectMeshes,registerEffectOwner,viewEffects} from './native-effect-meshes.js';
 const nativeViewEffectScratch=[];
 import {NativeViewHud,HUD_REGION_OFFSET,HUD_REGION_BYTES} from './native-view-hud.js';
@@ -15,10 +16,8 @@ import '../halo3-player-navpoints.js';
 import '../halo3-objective-navpoints.js';
 import {DrawPhaseTimings,GpuTimer} from './draw-phase-timings.js';
 import {TraversalBone,pruneBoneTraversal} from './bone-traversal.js';
-import {createFramePixelBeacon} from './frame-pixel-beacon.mjs';
 ﻿import {updateModelWorld} from './model-world-matrices.js';
 import * as T from './three.module.js';
-import {installRetainedTraversal} from './retained-traversal.js';
 import {prepareActorBounds} from './animated-bounds.js';
 import {PreparationScheduler} from './preparation-scheduler.js';
 import {currentDeathDescriptors,deathPreparationKey} from './preparation-window.js';
@@ -29,16 +28,18 @@ import { H3EK_FIRST_PERSON_BODY_GATES } from './native-first-person-partition.mj
 import { NativeFirstPersonBody, firstPersonBodyRebase } from './native-first-person-body.js';
 import { NativeMachineScene, exportMachineCollision } from './native-machine-scene.js';
 import { MachineCollision, machineStateSource, machineBakedMask, machineBodyTimeline } from './machine-collision.js';
-import { fetchPlacedPhysicsModels, machinePhysicsRows } from './machine-physics-shapes.js';
+import { fetchPlacedPhysicsModels, machinePhysicsRows, placedPhysicsTriangles, createPlacedSupport } from './machine-physics-shapes.js';
 import { createNativeFilmAccessors } from './native-film-accessors.js';
 import { updateScenarioObjectProbes } from './scenario-object-probes.js';
-import { OriginalAnimations, animationReuseStats, bodyActionLabel, nativeFirstPersonBlendWeight, unitActionPhase, unitHeatAction, unitRoundAction } from './animations.js';
+import { OriginalAnimations, animationReuseStats, bodyActionLabel, bodyActionLabels, nativeFirstPersonBlendWeight, unitActionPhase, unitHeatAction, unitRoundAction } from './animations.js';
 import { dualHands, mergeFirstPersonHands, mirroredLeftGun } from './native-dual-wield.js';
 import {weaponLightingImports} from './shared-firing-inputs.js';
 import { sampleDualHand } from './native-dual-hand-actions.js';
 import { recordedMotion } from './recorded-motion.js';
 import { PlaybackGroundingTimeline, playerCollisionWorld, playerGroundingProfile } from './playback-grounding.js';
 import { BodyPoseHistory, historicalBodySample } from './body-pose-history.js';
+import {beginParticlePicture,pendingParticleCollisions} from './equipment-particles.js';
+import {ownerFrame} from './particle-birth-frames.js';
 import { VehicleSeats } from './vehicle-seats.js';
 import {SHRINE_MONGOOSE_GRIP_TICKS,sampleShrineMongooseGrip} from './vehicle-grip-diagnostic.mjs';
 import { recordedDeathMotion } from './recorded-reactions.js';
@@ -57,8 +58,8 @@ import { accelerateMapRaycast } from './map-raycast.js';
 import { LocalWorld } from './local-world.js';
 import { SentinelForegroundMaterials } from './sentinel-foreground-materials.js';
 import { EliteSourceAlbedo } from './elite-source-albedo.js';
-import { lightingFrameIdentity } from './lighting-frame-identity.js';
 import { EquipmentScene } from './equipment-scene.js';
+import { PlacedEffects,lodView } from './placed-effects.js';
 import { NativeImpactScene } from './native-impact-scene.js';
 import { NativeDecals } from './native-decals.js';
 import { NativeFiringScene } from './native-firing-scene.js';
@@ -258,7 +259,7 @@ function nativeViewHudReply(r){nativeViewHudStatus=r;nativeViewHudForget(r);wind
 // in 5 s and 3 per page, so an error that repeats cannot make the view blink without end.
 let nativeViewObjectsRebuild=false,nativeViewObjectsRebuildAt=-Infinity,nativeViewObjectsRebuilds=0;
 function nativeViewObjectsRejected(r){if(!r?.error)return;const now=performance.now();window.slicePreview.nativeViewObjectsRejected={count:(window.slicePreview.nativeViewObjectsRejected?.count||0)+1,error:String(r.error).slice(0,200),rebuilds:nativeViewObjectsRebuilds};if(nativeViewObjectsRebuilds>=3||now-nativeViewObjectsRebuildAt<5000)return;nativeViewObjectsRebuild=true;nativeViewObjectsRebuildAt=now;nativeViewObjectsRebuilds++;}
-function nativeViewObjectsReply(r){nativeViewObjectsStatus=r;window.slicePreview.nativeViewObjectsHost=r;nativeViewObjectsRejected(r);if(Array.isArray(r?.effectsMissing)&&r.effectsMissing.length)nativeViewObjects?.forgetEffects(r.effectsMissing);}
+function nativeViewObjectsReply(r){nativeViewObjectsStatus=r;window.slicePreview.nativeViewObjectsHost=r;nativeViewObjectsRejected(r);if(Array.isArray(r?.effectsMissing)&&r.effectsMissing.length)nativeViewObjects?.forgetEffects(r.effectsMissing);if(Array.isArray(r?.programsMissing)&&r.programsMissing.length)forgetParticlePrograms(r.programsMissing);if(Array.isArray(r?.birthsMissing)&&r.birthsMissing.length)forgetEffectBirths(r.birthsMissing);}
 // Phase 5 step 2: the sim worker's bone transform arrays applied this draw, by the rig's first bone (the capture ships them as
 // TRS pose records, so the host poses those rigs from the worker's numbers, not from three's matrices).
 const nativeViewWorkerPoses=new Map();const nativeViewMeterResults=new Map();
@@ -287,7 +288,9 @@ function nativeSceneShape(fpLeftGun,fpBody){
 // (seed) draw sends one at once with the current camera and the seed's resolved profile.
 function nativeViewMeterRequest(request){
  nativeViewMeterPending.push({resourceId:request.resourceId,sequence:request.sequence,sensitivity:request.sensitivity});
- if(request.provisional)nativeViewFrame(request.clock??0,{provisional:true});
+ // The host reads the frame clock in replay ticks (map animations); the request carries the effect time in seconds (12-13: a seed
+ // frame sent 107 for tick 6440, and a shown frame taken in the same host intake drew the map animations at that time).
+ if(request.provisional)nativeViewFrame(Number.isFinite(data?.clock)?data.clock:(request.clock??0)*60,{provisional:true});
 }
 // A result not seen yet is asked for with a status request (one in flight): the exposure seed waits on this poll before
 // any frame is presented, so frame replies alone would never bring it.
@@ -429,15 +432,16 @@ function nativeViewTileHudFrame(focusActor){
  nativeTileHudLog.push({at:Math.round(performance.now()),clock:data?.clock??null,player:descriptor.player,layers:frame.layers.length,dead:!!focusActor.dead,mode:data?.mode??null,chud:!!chud});if(nativeTileHudLog.length>256)nativeTileHudLog.shift();
  bridge('renderer-hud',descriptor).then(r=>{nativeViewTileHudStatus=r;nativeViewHudForget(r);},e=>{nativeViewTileHudStatus={error:String(e?.message||e)};}).finally(()=>{nativeViewTileHudBusy[hudSlot]=false;});
 }
+const gatePassed={scene:null,world:null,readiness:0,release:0,skips:0,skipped:0,full:0},GATE_FULL_EVERY=60;
 function nativeViewObjectsFrame(bridge){
  // The world pass that draws the scene: the authored-lighting playback's (local-world.js playback.world) or the plain one.
- const pass=localWorld?.authoredPlayback?.world?.bindless??localWorld?.nativeWorldPass?.bindless;if(!pass){if(nativeViewObjects)nativeViewObjects.stats.noPass=(nativeViewObjects.stats.noPass||0)+1;window.slicePreview.nativeViewObjects={noPass:true};return;}
+ const pass=localWorld?.authoredPlayback?.world?.bindless;if(!pass){if(nativeViewObjects)nativeViewObjects.stats.noPass=(nativeViewObjects.stats.noPass||0)+1;window.slicePreview.nativeViewObjects={noPass:true};return;}
  if(nativeViewObjectsRebuild&&!nativeViewObjectsInFlight){nativeViewObjectsRebuild=false;nativeViewObjects=null;}
  if(!nativeViewObjects){nativeViewObjects=new NativeViewObjects({textureSource:nativeViewTextureSource,cubeIndex:nativeViewCubeIndex});nativeViewObjects.workerPoseOf=(bone,skeleton)=>{const w=nativeViewWorkerPoses.get(bone);return w&&skeleton.bones.length+1===w.transforms.length/10?w:null;};
   nativeViewObjects.viewInputs=()=>({camera,height:renderer.domElement.height,clock:nativeViewPacketClock??window.slicePreview?.nativeViewLast?.clock??0,seekEpoch:nativeViewSeekEpoch,exposure:localWorld?.scene?.lastProfile?.exposure??null,zoneSetIndex:-1,eldoLike:((window.HaloHost||window.parent)?.HALO_REPLAY||window.HALO_REPLAY)?.map?.sceneryLighting?.eldoLikeObjectLighting===true,orderedRoots:nativeViewOrderedRoots??[]});}
  nativeViewObjects.hostLighting=hostLightingRequested();nativeViewObjects.lighting=localWorld?.authoredPlayback?.objects??null;window.slicePreview.nativeViewObjectsInstance=nativeViewObjects;
  setRenderModelSortingSource(()=>localWorld?.scene?.scene?.renderModelSorting??null);
- if(pass.nativeCapture!==nativeViewObjects)pass.nativeCapture=nativeViewObjects;
+ if(pass.nativeCapture!==nativeViewObjects)pass.nativeCapture=nativeViewObjects;nativeViewObjects.retainAllowed=true;
  window.slicePreview.nativeViewObjects={...nativeViewObjects.snapshot(),inFlight:nativeViewObjectsInFlight,frames:(window.slicePreview.nativeViewObjects?.frames||0)+1};
  const combined=nativeViewPresentCombined(),slot=combined?nativeViewClaimSlot():0;if(combined?slot<0:nativeViewObjectsInFlight)return;
  const buffer=(window.MCCDesktop??window.HaloHost?.MCCDesktop)?.sharedBuffer?.('native-view');
@@ -974,7 +978,7 @@ function nativeTileViewList(clockValue){
   // drive its exposure and their terms its composite, so a bubble shield's tint at one player's eye stays in that player's cell.
   let tileScreen=null;if(exposureContext?.screen){try{const ef=cameraEyeForward(c);tileScreen=exposureContext.screen(ef.eye,ef.forward,tileDeath?null:track.id);}catch(e){nativeTileExposure.stats.screenError=String(e?.message||e);}}
   const tileContext=tileScreen?{...exposureContext,inputs:{...exposureContext.inputs,additionalStops:tileScreen.additionalStops}}:exposureContext;
-  if(exposureContext){try{const ex=nativeTileExposure.update(String(t.playerId),{position:[c.position.x,c.position.y,c.position.z],clock:clockValue,seekEpoch,rect},tileContext,sequence=>nativeViewMeterResults.get(sequence),nativeViewMeterPending);if(ex.exposure!==null){exposure=ex.exposure;alternate=ex.alternateExposure;}}catch(e){nativeTileExposure.stats.error=String(e?.message||e);}} tv('exposure');
+  if(exposureContext){try{const ex=nativeTileExposure.update(String(t.playerId),{position:[c.position.x,c.position.y,c.position.z],clock:clockValue,seekEpoch,rect,rendered:exposure},tileContext,sequence=>nativeViewMeterResults.get(sequence),nativeViewMeterPending);if(ex.exposure!==null){exposure=ex.exposure;alternate=ex.alternateExposure;}}catch(e){nativeTileExposure.stats.error=String(e?.message||e);}} tv('exposure');
   const entry={rect,view:Array.from(c.matrixWorldInverse.elements),projection:Array.from(c.projectionMatrix.elements),position:c.position.toArray(),main:false,player:String(t.playerId),track:track.id,hideActors:tileDeath||tileSeatBody?[]:[track.id]};
   if(exposure!==null&&exposure!==undefined)entry.exposure=exposure;if(alternate!==null&&alternate!==undefined)entry.alternate=alternate;
   if(tileScreen)entry.composite=tileScreen.composite;
@@ -1055,6 +1059,7 @@ function nativeViewFrame(clockValue,{provisional=false}={}){
  nativeViewPacketClock=clockValue;
  let objectsDescriptor=null;if(!provisional)try{objectsDescriptor=nativeViewObjectsFrame(bridge)??null;}catch(error){window.slicePreview.nativeViewObjectsHost={error:String(error?.message||error)};}
  const views=nativeTileViewList(clockValue),tilesActive=!!(views&&views.length>1);
+ placedEffects?.setViews(tilesActive?views.map(v=>lodView(v.position,v.projection)):null,clockValue);
  // A lone presentation without tile views (a frame composed without the grid layout, an exposure seed between draws) is not the
  // grid closing: releasing on it dropped every tile picture, and the weapons came back one capture round trip at a time with no
  // stale picture to pose (11-25 "flickers all the other players' weapons"). The tiles are released only after
@@ -1063,7 +1068,7 @@ function nativeViewFrame(clockValue,{provisional=false}={}){
  else if(nativeTilesActive){const now=performance.now();nativeTilesInactiveSince??=now;if(now-nativeTilesInactiveSince<NATIVE_TILES_RELEASE_MS)nativeTileArms.stats.releaseHeld=(nativeTileArms.stats.releaseHeld||0)+1;else{nativeTilesInactiveSince=null;nativeTilesActive=false;
  nativeTileExposure?.clear();nativeViewFp=null;nativeViewFpCleared.clear();nativeTileArms.pictures.clear();nativeTileArms.stalePictures.clear();nativeTileArms.pictureBusy=false;nativeTileArms.poseBusy.fill(false);try{bridge('renderer-fp',{release:true}).then(r=>{nativeViewFpStatus=r;},()=>{});}catch{}}}
  if(tilesActive)nativeTilesActive=true;
- const message={view:Array.from(camera.matrixWorldInverse.elements),projection:Array.from(camera.projectionMatrix.elements),position:camera.position.toArray(),clock:clockValue,exposure:localWorld?.scene?.exposure??localWorld?.exposure??1,post,grading,meters:nativeViewMeterPending,nativeOnly:nativeViewOnly,provisional,cameraSeq:tileDraw?null:nativeViewOrbitSeq};nativeViewMeterPending=[];
+ const message={view:Array.from(camera.matrixWorldInverse.elements),projection:Array.from(camera.projectionMatrix.elements),position:camera.position.toArray(),clock:clockValue,exposure:localWorld?.scene?.exposure??localWorld?.exposure??1,post,grading,meters:nativeViewMeterPending,nativeOnly:nativeViewOnly,provisional,hide:provisional&&window.HaloPrototype?.hiddenProvisional!==false,hold:provisional||tileDraw?0:Math.round(localWorld?.authoredPlayback?.presentationHoldMs?.()??0),cameraSeq:tileDraw?null:nativeViewOrbitSeq};nativeViewMeterPending=[];
  if(views){message.views=views;if(data?.multiViewNative?.layout!=null)message.viewsLayout=data.multiViewNative.layout;if(nativeTileAnchorPoints)message.anchorPoints=nativeTileAnchorPoints;}
  // Diagnostics (slicePreview.nativeViewNoViews): presentations sent without tile views while the grid's layout was set (the host then draws one full-window view).
  if(!views&&data?.multiViewNative){const log=window.slicePreview.nativeViewNoViews??=[];log.push({at:Math.round(performance.now()),clock:clockValue,provisional,nativeOnly:nativeViewOnly,tileDraw,main:!!data.multiViewNative.main,tiles:data.multiViewNative.tiles?.length??null});if(log.length>32)log.shift();}
@@ -1305,15 +1310,47 @@ function shotFireInputs(shot){
  let row=null;for(const r of track.inventory||[]){if(r.key[0]>shot.clock)break;row=r;}
  const dualWielding=Number.isInteger(row?.primary)&&row.primary>=0&&Number.isInteger(row?.secondary)&&row.secondary>=0;
  const body=selectActorBodyKind(track,shot.clock,Infinity)==='elite'?eliteBodyData:spartanBodyData;
+ // A shot the fire simulation re-runs (the recorder's own, other players' continuous fire) leaves along the shooter's command of
+ // its tick: in MCC recordings (spiker, brute shot, assault rifle, plasma rifle, 12-12) that is the camera's forward on the frame
+ // the bullet first shows, while the owner's replicated aim rows trail it by up to 6 degrees in a turn.
+ const command=shot.recorderFire?playerTimeline((window.HaloHost||window.parent).HALO_REPLAY.playerInputFrames||[],track).frame(shot.clock,Infinity)?.direction??null:null;
  return {status:'resolved',eye:[s.position[0],s.position[1],s.position[2]+eyeHeight(bipedCamera,crouchAt(crouchTimelineFor(track),shot.clock))],
-  aim:s.aim.direction,dualWielding,hand:dualWielding&&row.secondary===shot.weaponSlot?1:0,seated:!!s.vehicleSeat,unitTag:body?.tag??null};
+  aim:command??s.aim.direction,dualWielding,hand:dualWielding&&row.secondary===shot.weaponSlot?1:0,seated:!!s.vehicleSeat,unitTag:body?.tag??null};
+}
+// A simulated shot's firing ray and shooter velocity on the frame it first shows (shot tick + 1). The film owner's rows are the
+// host's delayed view of them (up to 0.14 wu behind and below the camera in a jump), so their ray starts at the simulated player
+// the first-person camera stands on once that tick is simulated ('final'); until then at the film row. Other players' rows are
+// where the engine has them. Velocity: the simulated one, else the film rows around the shot tick.
+const presentedShotRays=new WeakMap();
+function presentedShotRay(shot){
+ const ray=shot.nativeRay;if(!ray||!shot.recorderFire||!bipedCamera?.supported)return {ray,velocity:null,final:true};
+ const cached=presentedShotRays.get(shot);if(cached?.final)return cached;
+ const track=shooterTrack(shot),owner=!shot.remote,state=track?simulatedPlayerState(track,shot.clock+1):null;let result;
+ if(state&&owner){
+  const eye=[state.position[0],state.position[1],state.position[2]+eyeHeight(bipedCamera,crouchAt(crouchTimelineFor(track),shot.clock))];
+  result={ray:{...ray,eye,origin:eye.map((x,i)=>x+ray.offset[i])},velocity:state.velocity,final:true};
+ }else{
+  if(cached)return cached;
+  const at=clock=>(window.HaloHost||window.parent).HaloPlayback.sampleTrack(track,clock,{order:Infinity,interpolate:true,staleAfter:Infinity})?.position??null;
+  const a=track?at(shot.clock-1):null,b=track?at(shot.clock+1):null;
+  result={ray,velocity:a&&b?b.map((x,i)=>(x-a[i])*30):null,final:!owner};
+ }
+ presentedShotRays.set(shot,result);return result;
 }
 // Barrel depth dot(M - E, D) of a recorder shot from a presented third-person weapon in the firing
 // hand: every barrel marker instance averaged (0x18036868E), that actor's eye and aim. Sources, in
 // order: the shooter holding the fired weapon now; the shooter's last such measurement (the trail
 // outlives a weapon switch or death); another presented actor holding the same weapon in that hand.
 const barrelDepthCache=new Map();
+// One pass over the shots (LocalProjectiles.at) asks for the same actor, weapon and hand once per shot: 83 shots after a seek, each
+// a full matrix update of the rig (3.8 ms, 12-14). The poses do not change inside that pass, so the answer is kept for its length.
+let barrelDepthPass=null;
 function presentedWeaponDepth(actor,tagIndex,hand,markerName){
+ if(!barrelDepthPass||!actor?.track)return measuredWeaponDepth(actor,tagIndex,hand,markerName);
+ const key=actor.track.id+"|"+tagIndex+"|"+hand+"|"+markerName;if(barrelDepthPass.has(key))return barrelDepthPass.get(key);
+ const depth=measuredWeaponDepth(actor,tagIndex,hand,markerName);barrelDepthPass.set(key,depth);return depth;
+}
+function measuredWeaponDepth(actor,tagIndex,hand,markerName){
  if(!actor?.track||!actor.sample?.position||!actor.aim||actor.dead||actor.bodyFallback||!actor.rig.root.parent)return null;
  const state=data?.actorWeapons?.[actor.track.id],hands=hand?dualHands(state):null,gun=hand?actor.leftGun:actor.gun;
  if(!gun?.data?.markers||(hand?hands?.secondaryTagIndex:state?.weaponTagIndex)!==tagIndex)return null;
@@ -1645,8 +1682,6 @@ function unpack(base64,Type){const s=atob(base64),a=new Uint8Array(s.length);for
 const renderer=new T.WebGLRenderer({antialias:!embedded,preserveDrawingBuffer:!embedded||window.HaloPrototype?.preserveDrawingBuffer===true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setClearColor(0x101b29);renderer.localClippingEnabled=true;renderer.outputColorSpace=T.SRGBColorSpace;stage.prepend(renderer.domElement);
 // Focused smoke flags arrive after the embedded document has loaded. Allocate
 // the opt-in marker on its first enabled draw, never during ordinary startup.
-let framePixelBeacon=null;
-window.addEventListener('pagehide',()=>framePixelBeacon?.dispose(),{once:true});
 (window.HaloHost||window.parent)?.HaloGraphicsRecovery?.observe(renderer.domElement);
 const localWorld=embedded?new LocalWorld(renderer,window.HALO_MAP.sourceMapHash,()=>{if(localWorld?.scene!==worldTickScene){worldTickScene=localWorld?.scene??null;worldTick.invalidate('scene');}if(window.slicePreview?.ready)(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).Event('halo-animated-ready'));}):null;
 const foregroundPass=new FirstPersonForegroundPass();
@@ -1697,23 +1732,67 @@ let machineSceneSerial=0,machineBodiesError=null;
 // HaloPrototype.machinePhysicsSupport=false keeps the render triangles. Status: slicePreview.machineCollision.status.physics.
 let machinePhysicsModels=null,machinePhysicsStatus=null;
 function requestMachinePhysics(scene){
- const host=window.HaloHost||window.parent,desktop=host.MCCDesktop,replay=host.HALO_REPLAY,mapSha256=replay?.map?.sha256;
  machinePhysicsStatus=null;
- if(window.HaloPrototype?.machinePhysicsSupport===false||!desktop?.native||!mapSha256||!Number.isInteger(replay?.rate?.value))return;
+ if(window.HaloPrototype?.machinePhysicsSupport===false)return;
  const apply=models=>{
   if(machineScene!==scene||machineCollisionFor!==scene||!machineCollision||scene.disposed)return;
   try{const rows=machinePhysicsRows(scene,models);machinePhysicsStatus={models:models.length,rows:rows.length,triangles:rows.reduce((k,r)=>k+r.shapes.reduce((q,x)=>q+x.positions.length/9,0),0)};
    if(rows.length)machineCollision=new MachineCollision(scene,machineCollision.stateAt).setPhysics(rows);}
   catch(error){machinePhysicsStatus={error:String(error?.message??error)};}
  };
- if(machinePhysicsModels?.map===mapSha256){if(machinePhysicsModels.models)apply(machinePhysicsModels.models);else machinePhysicsModels.waiting.push(apply);return;}
- const entry=machinePhysicsModels={map:mapSha256,models:null,waiting:[apply]};machinePhysicsStatus={loading:true};
- fetchPlacedPhysicsModels(desktop.native,{filmId:new URL(host.location.href).searchParams.get('film'),tickRate:replay.rate.value,mapSha256}).then(models=>{entry.models=models;for(const f of entry.waiting.splice(0))f(models);},
-  error=>{if(machinePhysicsModels===entry)machinePhysicsModels=null;machinePhysicsStatus={error:String(error?.message??error)};});
+ machinePhysicsStatus={loading:true};
+ if(!placedPhysicsModels(apply,error=>{machinePhysicsStatus={error};},true))machinePhysicsStatus=null;
+}
+// A map's placed-object physics models: one read per map through the native physics helper, shared by the machine rows above
+// and the placed scenery support below. A failed read is kept (and answered at once) until a caller asks again with retry.
+// Returns false when the read cannot be made here (no host bridge, no replay).
+function placedPhysicsModels(apply,fail,retry=false){
+ const host=window.HaloHost||window.parent,desktop=host.MCCDesktop,replay=host.HALO_REPLAY,mapSha256=replay?.map?.sha256;
+ if(!desktop?.native||!mapSha256||!Number.isInteger(replay?.rate?.value))return false;
+ let entry=machinePhysicsModels;
+ if(entry?.map===mapSha256&&!(retry&&entry.error)){if(entry.models)apply(entry.models);else if(entry.error)fail(entry.error);else entry.waiting.push([apply,fail]);return true;}
+ entry=machinePhysicsModels={map:mapSha256,models:null,error:null,waiting:[[apply,fail]]};
+ fetchPlacedPhysicsModels(desktop.native,{filmId:new URL(host.location.href).searchParams.get('film'),tickRate:replay.rate.value,mapSha256}).then(models=>{entry.models=models;for(const [f] of entry.waiting.splice(0))f(models);},
+  error=>{entry.error=String(error?.message??error);for(const [,f] of entry.waiting.splice(0))f(entry.error);});
+ return true;
+}
+// Placed scenery a player stands on (machine-physics-shapes.js placedPhysicsTriangles): the physics shapes of every scenery
+// placement the map pass draws (a baked part that the mesh's enabled mask keeps: the game creates it and no film object
+// replaced it), in world space. The structure collision holds none of them, so a player on Blackout's wall shelves had no
+// floor: the motor called them airborne and the film owner's simulated body sank through the shelf.
+// Rebuilt when the enabled mask changes; the key names the set for the pose worker (machineSupportTag).
+// HaloPrototype.placedPhysicsSupport=false leaves it out. Status: slicePreview.placedSupport().
+let placedSupportState=null;
+function placedPhysicsSupport(){
+ if(window.HaloPrototype?.placedPhysicsSupport===false)return null;
+ const mapSha256=(window.HaloHost||window.parent).HALO_REPLAY?.map?.sha256;if(!mapSha256)return null;
+ let s=placedSupportState;
+ if(!s||s.map!==mapSha256)s=placedSupportState={map:mapSha256,requested:false,models:null,rangeKey:undefined,support:null,status:null};
+ if(!s.requested){
+  const available=placedPhysicsModels(models=>{if(placedSupportState===s){s.models=models;s.rangeKey=undefined;}},error=>{if(placedSupportState===s)s.status={error};});
+  if(available){s.requested=true;if(!s.models&&!s.status)s.status={loading:true};}
+ }
+ // Scenery the machine scene poses (hinged: Blackout's lockers) is left to it: its shapes follow the hinges there.
+ const rangeKey=machineSceneSerial+'|'+(mapMesh.userData.environmentRangeKey??'');
+ if(s.models&&s.rangeKey!==rangeKey){
+  s.rangeKey=rangeKey;
+  try{
+   const posed=new Set((machineScene?.rows||[]).filter(row=>row.block==='scenery').map(row=>row.placement.index));
+   const first=new Map();for(const p of mapData.scenarioObjectGeometry?.parts||[])if(p.scenarioPlacement?.kind==='scenery'&&!first.has(p.scenarioPlacement.index))first.set(p.scenarioPlacement.index,p.start/3);
+   const enabled=mapMesh.userData.triangleEnabled;
+   const built=placedPhysicsTriangles(s.models,{kinds:['scenery'],placed:(kind,index)=>{const t=first.get(index);return t!==undefined&&!posed.has(index)&&(typeof enabled!=='function'||enabled(t)!==false);}});
+   let h=2166136261;const bits=new Uint32Array(built.positions.buffer,0,built.positions.length);for(let i=0;i<bits.length;i++){h^=bits[i];h=Math.imul(h,16777619)>>>0;}
+   const key=built.placements+'.'+built.positions.length/9+'.'+h.toString(16);
+   if(s.support?.key!==key)s.support=createPlacedSupport(built.positions,key);
+   s.status={models:s.models.length,placements:built.placements,triangles:built.positions.length/9,skipped:built.skipped,key};
+  }catch(error){s.support=null;s.status={error:String(error?.message??error)};}
+ }
+ return s.support;
 }
 const machineSupportRows=()=>window.HaloPrototype?.machineSupport!==false&&!!nativeMachineCollision();
 // Rows of the support world, and how many of them stand on physics shapes: both realms name the same world by it.
-const machineSupportTag=()=>machineSupportRows()?machineScene.rows.length+(machineCollision?.physicsRows?'p'+machineCollision.physicsRows:''):0;
+// The placed scenery support rides the same key and export ('s' + its key; actor-pose-host.js setMachineSupport).
+const machineSupportTag=()=>{const placed=placedPhysicsSupport();return (machineSupportRows()?machineScene.rows.length+(machineCollision?.physicsRows?'p'+machineCollision.physicsRows:''):0)+(placed?'s'+placed.key:'');};
 const machineSupportKey=()=>machineSceneSerial+':'+machineSupportTag();
 function machineSceneChanged(){
  machineSceneSerial++;
@@ -1824,6 +1903,7 @@ function finishDrawCallAttribution(){
 const shieldCollapse=new ShieldCollapseEffects(scene,camera);
 window.addEventListener('pagehide',()=>shieldCollapse.dispose(),{once:true});
 const equipmentScene=embedded?new EquipmentScene(scene,()=>{worldTick.invalidate('equipment');(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).Event('halo-animated-ready'));}):null;
+let particleCatchUp=0;
 const nativeImpactScene=embedded?new NativeImpactScene(scene,()=>{worldTick.invalidate('impact-effects');(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).Event('halo-animated-ready'));}):null;
 // Unrecorded map shot hits need the shot assets and projectile responses before the impact
 // timeline (and its retained effect pools) is built. Resolved after those load, or on failure.
@@ -1859,7 +1939,7 @@ const effectPreparation=new EffectPreparation(renderer,()=>{worldTick.invalidate
  nativeFiringScene?.sync(nativeImpactScene,replay?.events,replay?.tracks,data.recorderFire?.shots??null);
  nativeAttachmentScene?.sync(nativeImpactScene,replay);unitAttachmentScene?.sync(nativeImpactScene,replay);
  await bipedCollisionReady;check();
- nativeObjectHitScene?.sync(nativeImpactScene,replay,bipedCollision,replayOverlays.nativeShots?.data,replayOverlays.nativeShots?.weaponTags,replayOverlays.recorderShots??null);
+ nativeObjectHitScene?.sync(nativeImpactScene,replay,bipedCollision,replayOverlays.nativeShots?.data,replayOverlays.nativeShots?.weaponTags,replayOverlays.recorderShots??null,replayOverlays.localProjectiles??null);
  await nativeFootstepScene?.loadProfiles();check();
  nativeFootstepScene?.sync(nativeImpactScene,replay,{collision:livingCollision(),eliteBundle:eliteReferencePose,airborneState:bodyAirborne,deferred:window.HaloPrototype?.deferredFootsteps!==false,hold:true});
  nativeObjectResponseScene?.sync(nativeImpactScene,replay,recordedObjectPose(replay,(window.HaloHost||window.parent).HaloVisibleVehicleTimeline));
@@ -1873,7 +1953,8 @@ const effectPreparation=new EffectPreparation(renderer,()=>{worldTick.invalidate
 window.addEventListener('pagehide',()=>effectPreparation.dispose(),{once:true});
 const camoPass=embedded?new NativeCamoPass(renderer,scene,camera):null;
 window.addEventListener('pagehide',()=>camoPass?.dispose(),{once:true});
-window.addEventListener('pagehide',()=>equipmentScene?.dispose(),{once:true});
+const placedEffects=embedded?new PlacedEffects(scene,()=>{worldTick.invalidate('placed-effects');(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).Event('halo-animated-ready'));}):null;
+window.addEventListener('pagehide',()=>{equipmentScene?.dispose();placedEffects?.dispose();},{once:true});
 window.addEventListener('pagehide',()=>nativeFiringScene?.dispose(),{once:true});
 window.addEventListener('pagehide',()=>nativeImpactScene?.dispose(),{once:true});
 // The map keeps its baked lighting and authored postprocess. The ambient light
@@ -1905,9 +1986,12 @@ window.addEventListener('pagehide',()=>particleDepth?.dispose(),{once:true});
 const mapCollision=new MapCollision(mapMesh,accelerateMapRaycast(mapMesh,T));
 // Impact decals clip the map collision triangles around each impact (native-decals.js): the
 // native BSP collision the shot hits were resolved on when the scene has it, else the map mesh.
+const decalTriangles={data:new Float64Array(9*1024),count:0};
 const nativeDecals=embedded?new NativeDecals(scene,(center,radius)=>{
  const native=nativeImpactScene?.mapCollision;
- if(native){const box=new T.Box3().setFromCenterAndSize(v(...center),v(2*radius,2*radius,2*radius)),triangles=[];native.tree.queryTriangles(box,(a,b,c)=>triangles.push([a.toArray(),b.toArray(),c.toArray()]));return triangles;}
+ if(native){const box=new T.Box3().setFromCenterAndSize(v(...center),v(2*radius,2*radius,2*radius)),out=decalTriangles;out.count=0;native.tree.queryTriangles(box,(a,b,c)=>{
+   let o=out.count++*9,d=out.data;if(o+9>d.length){const grown=new Float64Array(d.length*2);grown.set(d);out.data=d=grown;}
+   d[o]=a.x;d[o+1]=a.y;d[o+2]=a.z;d[o+3]=b.x;d[o+4]=b.y;d[o+5]=b.z;d[o+6]=c.x;d[o+7]=c.y;d[o+8]=c.z;});return out;}
  mapMesh.updateMatrixWorld();const world=mapMesh.matrixWorld,box=new T.Box3().setFromCenterAndSize(v(...center),v(2*radius,2*radius,2*radius)).applyMatrix4(world.clone().invert()),triangles=[];
  mapCollision.tree.queryTriangles(box,(a,b,c)=>triangles.push([a,b,c].map(p=>p.clone().applyMatrix4(world).toArray())));return triangles;
 },(position,normal)=>{
@@ -1928,7 +2012,33 @@ const textures=new Map(),loader=new T.TextureLoader(),texturePromises=[];let sou
 // (options[6]). Source-alpha on the additive blend applies that mask (the assault rifle's display plate added its whole backlight
 // at full strength under One/One, washing the ammo counter's cyan). simple (1) and the others keep One.
 function nativeSelfIllumBlendSrc(native){return native?.options?.[6]===8?T.SrcAlphaFactor:T.OneFactor;}
-function texture(file,colorSpace=T.SRGBColorSpace,tiling=[1,1]){if(!file)return null;const key=JSON.stringify([file,colorSpace,tiling]);if(!textures.has(key)){let resolve;texturePromises.push(new Promise(r=>resolve=r));const tex=loader.load('assets/'+file,resolve,undefined,resolve);tex.colorSpace=colorSpace;tex.repeat.fromArray(tiling);tex.wrapS=tex.wrapT=T.RepeatWrapping;tex.anisotropy=renderer.capabilities.getMaxAnisotropy();textures.set(key,tex);}return textures.get(key);}
+// Host-drawn native view (12-12, frame retirement stage A): the host renderer loads these model images itself, by the URL
+// nativeViewTextureSourceOf reads (image.src), so three keeps no GL copy and the decoded image is let go once loaded. The
+// texture turns external (three binds nothing, never uploads) and userData.hostTexture keeps it eligible for the object pass:
+// the rule the object-lighting textures follow (native-material-resources.js hostOwned), under the host-drawn map's condition
+// (local-world.js). Opt-out HaloPrototype.hostModelTextures=false. HaloPrototype.hostModelTexturesCheck=true keeps the uploads
+// and slicePreview.hostModelTextureCheck() compares, per model texture, the object pass's eligibility, class key and the
+// host's file name against the host-owned form.
+function hostModelTexturesOn(){const p=window.HaloPrototype,tile=(window.HaloHost||window.parent)?.HaloFrameTile??null;
+ return !tile&&p?.nativeView===true&&p?.nativeViewMirror!==true&&p?.nativeTiles!==false&&p?.hostDrawnMap!==false&&p?.hostModelTextures!==false&&p?.hostModelTexturesCheck!==true;}
+function hostModelImage(image){return image&&image.width>0&&image.height>0&&typeof image.src==='string'?{src:image.src,width:image.width,height:image.height,data:null}:null;}
+function hostOwnModelTexture(tex){const image=hostModelImage(tex.image);if(!image)return;tex.isExternalTexture=true;tex.userData.hostTexture=true;tex.image=image;hostModelTextureStats.owned++;}
+const hostModelTextureStats={owned:0};
+function hostModelTextureCheck(){
+ const pass=localWorld?.authoredPlayback?.world?.bindless,out={textures:textures.size,compared:0,uploaded:0,skipped:{},differ:[]};if(!pass)return {error:'no object pass'};
+ for(const tex of textures.values()){const image=hostModelImage(tex.image);if(!image){out.skipped.noImage=(out.skipped.noImage||0)+1;continue;}
+  if(!pass.renderer.properties.get(tex)?.__webglTexture){out.skipped.notUploaded=(out.skipped.notUploaded||0)+1;continue;}out.uploaded++;
+  const host=Object.create(tex);host.userData={...tex.userData,hostTexture:true};Object.defineProperty(host,'image',{value:image});
+  const a={why:pass.textureEligibility(tex),key:pass.classKeyOf(tex),file:nativeViewTextureSource(tex)?.file??null},b={why:pass.textureEligibility(host),key:pass.classKeyOf(host),file:nativeViewTextureSourceOf(host,tex.colorSpace==='srgb',null,null,null)?.file??null};
+  out.compared++;if(a.why!==b.why||a.key!==b.key||a.file!==b.file)out.differ.push({src:image.src.slice(-60),a,b});}
+ out.differ=out.differ.slice(0,20).concat(out.differ.length>20?[{more:out.differ.length-20}]:[]);return out;}
+function texture(file,colorSpace=T.SRGBColorSpace,tiling=[1,1]){if(!file)return null;const key=JSON.stringify([file,colorSpace,tiling]);if(!textures.has(key)){let resolve;texturePromises.push(new Promise(r=>resolve=r));const load=into=>loader.load('assets/'+file,t=>{if(into){into.image=t.image;into.needsUpdate=true;t=into;}if(hostModelTexturesOn())hostOwnModelTexture(t);resolve();},undefined,resolve);let tex;
+ // Host-drawn native view, PNG: the host loads the image itself and only its size is kept here (hostOwnModelTexture), so the
+ // size comes from the file's header (image-sizes.js) and the image is neither downloaded nor decoded. No answer: loaded as before.
+ if(hostModelTexturesOn()&&file.endsWith('.png')&&window.HaloImageSizes?.enabled){tex=new T.Texture();window.HaloImageSizes.of('assets',file).then(size=>{if(!size){load(tex);return;}
+  tex.image={src:new URL('assets/'+file,location.href).href,width:size[0],height:size[1],data:null};tex.needsUpdate=true;tex.isExternalTexture=true;tex.userData.hostTexture=true;hostModelTextureStats.owned++;hostModelTextureStats.sized=(hostModelTextureStats.sized||0)+1;resolve();});}
+ else tex=load(null);
+ tex.colorSpace=colorSpace;tex.repeat.fromArray(tiling);tex.wrapS=tex.wrapT=T.RepeatWrapping;tex.anisotropy=renderer.capabilities.getMaxAnisotropy();textures.set(key,tex);}return textures.get(key);}
 // Exported Halo UVs retain DirectX top-origin V, matching the DDS bitmap rows.
 // Lazy weapon/arm rigs reuse these images, including the current player bodies.
 // Only an orientation change invalidates their upload; touching an already
@@ -1947,8 +2057,7 @@ const prototypeFlags=window.HaloPrototype||{};
 const prototypeGeometry=new ModelGeometryPool(T,unpack);
 const coalesceSpartanBody=data=>prototypeFlags.geometryMerge!==false&&data.tag==='objects\\characters\\masterchief\\mp_masterchief\\mp_masterchief';
 const eliteBodyTag='objects\\characters\\elite\\mp_elite\\mp_elite';
-const retainedTraversal=installRetainedTraversal(T);
-window.HaloPrototypeDiagnostics={geometry:prototypeGeometry.stats,retainedTraversal:retainedTraversal.stats};
+window.HaloPrototypeDiagnostics={geometry:prototypeGeometry.stats};
 window.addEventListener('pagehide',()=>prototypeGeometry.dispose(),{once:true});
 function model(data,color=0xffffff){
  const basis=data.nativeModelBasis;
@@ -2025,11 +2134,11 @@ let animationLibrary,animationState=null,data,actors=[],fp,fpGun,time=0,playing=
 let playerGroundingIndex=null;
 // Actor pose data path (slice/actor-pose.js): the same module runs in the frame's sim worker over its own replay.
 // Native player motion comes from the sim worker's simulations (shipped rows, actor-pose.js) once its pose world is
-// up; HaloPrototype.simWorkerMotion=false keeps every life's simulation on this thread.
-const nativeMotionSource=()=>{const sim=(window.HaloHost||window.parent)?.HaloFrameSim;return embedded&&window.HaloPrototype?.simWorkerMotion!==false&&window.HaloPrototype?.simWorkerPoses!==false&&sim?.poses?.ready&&!sim.poses.error?'worker':'local';};
+// up and it has answered a played tick (it is built while the film loads); HaloPrototype.simWorkerMotion=false keeps every life's simulation on this thread.
+const nativeMotionSource=()=>{const sim=(window.HaloHost||window.parent)?.HaloFrameSim;return embedded&&window.HaloPrototype?.simWorkerMotion!==false&&window.HaloPrototype?.simWorkerPoses!==false&&sim?.poses?.ready&&sim.answered>0&&!sim.poses.error?'worker':'local';};
 let nativeTileArmsPass=false;const nativeTileDeathDiag=new Map();
-const actorPose=createActorPoseSystem({window,embedded,data:()=>data,mapData:()=>mapData,mapMesh:()=>mapMesh,mapCollision:()=>mapCollision,collisionSource:()=>nativeImpactScene?.mapCollision?.collision,bipedCamera:()=>bipedCamera,playerGroundingIndex:()=>playerGroundingIndex,weaponBundles:()=>weaponBundles,animationLibrary:()=>animationLibrary,actors:()=>actors,machineSupport:()=>window.HaloPrototype?.machineSupport===false?null:nativeMachineCollision(),motionSource:nativeMotionSource,tileDraw:()=>tileDraw||nativeTileArmsPass});
-const {crouchTimelineFor,bodyStance,withBodyStance,livingCollision,bodyAirborne,bodyPoseAirborne,nativeLegBase,bodyLandingBlend,groundFitTimeline,applyGroundFit,nativeLocomotion,bodyPoseHistory,bodyInputsAt,nativeBodyFacing,eliteStance,bodyUnitAction,filmOwnerSlot,nativeMotionEntry,nativeMotionPose,ownerSimMotion,ownerSimTag,withOwnerSim,nativePlayerPosition,marker,poseStandardBody}=actorPose;
+const actorPose=createActorPoseSystem({window,embedded,placedSupport:()=>placedPhysicsSupport(),data:()=>data,mapData:()=>mapData,mapMesh:()=>mapMesh,mapCollision:()=>mapCollision,collisionSource:()=>nativeImpactScene?.mapCollision?.collision,bipedCamera:()=>bipedCamera,playerGroundingIndex:()=>playerGroundingIndex,weaponBundles:()=>weaponBundles,animationLibrary:()=>animationLibrary,actors:()=>actors,machineSupport:()=>window.HaloPrototype?.machineSupport===false?null:nativeMachineCollision(),motionSource:nativeMotionSource,tileDraw:()=>tileDraw||nativeTileArmsPass});
+const {simulatedPlayerState,crouchTimelineFor,bodyStance,withBodyStance,livingCollision,bodyAirborne,bodyPoseAirborne,nativeLegBase,bodyLandingBlend,groundFitTimeline,applyGroundFit,nativeLocomotion,bodyPoseHistory,bodyInputsAt,nativeBodyFacing,eliteStance,bodyUnitAction,filmOwnerSlot,nativeMotionEntry,nativeMotionPose,ownerSimMotion,ownerSimTag,withOwnerSim,nativePlayerPosition,marker,poseStandardBody}=actorPose;
 // Timeline pre-fill in idle time (actor-pose.js prefillTimelines, 11-28): the lives' grounding / facing / locomotion timelines are
 // filled ahead so a seek does not fill them from each life's start in one draw. requestIdleCallback runs only when this thread has
 // nothing else to do, so playback keeps its frames; each slice takes at most 8 ms of the idle period. Status: slicePreview.timelinePrefill.
@@ -2061,6 +2170,47 @@ function scheduleTimelinePrefill(){
   // Filling: the next idle period; waiting for sources or settling: look again in half a second; complete: the next draw asks again.
   if(r.state==='filling')scheduleTimelinePrefill();else if(r.state!=='complete'&&r.state!=='off'){timelinePrefillIdle=-1;setTimeout(()=>{timelinePrefillIdle=null;scheduleTimelinePrefill();},500);}
  },starvedMs>0?{timeout:starvedMs}:undefined);
+}
+// What the first first-person picture needs and no earlier one does, made ahead while the film is stopped (12-13: those three were
+// 180 of its 216 ms): the observer collision world, the HUD bitmaps' pixels for the host, and every player's damage-response starts.
+// Each is the same cached value the drawing code builds on first use; only when it is built changes. One step per idle period, none
+// while playing. It starts over when the film, the map collision or the equipment parts change. Status: slicePreview.firstPersonWarm.
+// HaloPrototype.firstPersonWarm=false: built on first use.
+const firstPersonWarm={timer:null,replay:null,collision:null,parts:null,steps:null,done:false,worldMs:0,hud:0,hudMs:0,starts:0,startsMs:0,maxMs:0,waits:0,error:null};
+function firstPersonWarmCurrent(){const w=firstPersonWarm;return w.replay===((window.HaloHost||window.parent).HALO_REPLAY??null)&&w.collision===(nativeImpactScene?.mapCollision?.collision??null)&&w.parts===(equipmentScene?.parts??null);}
+function firstPersonWarmSteps(){
+ const w=firstPersonWarm,replay=(window.HaloHost||window.parent).HALO_REPLAY??null,collision=nativeImpactScene?.mapCollision?.collision??null;
+ Object.assign(w,{replay,collision,parts:equipmentScene?.parts??null,done:false});const steps=[];
+ if(collision&&deathCameraWorld?.collision!==collision)steps.push(()=>{ensureObserverWorld(collision);w.worldMs=deathCameraWorld.buildMs;});
+ if(nativeOnlyMode()){
+  const sources=new Set([hud.nativeText?.image,hud.enemyReticles,hud.friendlyReticles,hud.directionalArrow,hud.scoreArrow,...Object.values(hud.assets??{})]);
+  for(const source of sources)if(source&&typeof source==='object'&&source.width>0)steps.push(()=>{const t=performance.now();nativeViewHud??=new NativeViewHud();if(!nativeViewHud.warm(source))return false;w.hud++;w.hudMs+=performance.now()-t;});
+ }
+ const responses=nativeImpactScene?.dispatch?.damageResponses;
+ if(collision&&replay?.events&&replay.tracks&&damageResponse.tables&&directionalDamage&&responses?.schema==='halo3-damage-responses/v1'&&window.HaloPrototype?.damageResponse!==false)
+  for(const track of replay.tracks)if(track?.playerId!=null&&Number.isInteger(track.slot))steps.push(()=>{const t=performance.now(),key=track.id+':'+track.datum,before=damageResponse.startsByKey.get(key);
+   if(damageResponseStartsFor(track,nativeTileTimeline(track),replay,responses,data.rate?.value??60)===before)return false;w.starts++;w.startsMs+=performance.now()-t;});
+ return steps;
+}
+function scheduleFirstPersonWarm(){
+ const w=firstPersonWarm;if(w.timer!==null||!embedded||typeof requestIdleCallback!=='function'||window.HaloPrototype?.firstPersonWarm===false||w.done&&firstPersonWarmCurrent())return;
+ const later=ms=>{w.timer=setTimeout(()=>{w.timer=null;scheduleFirstPersonWarm();},ms);};
+ w.timer=requestIdleCallback(()=>{
+  w.timer=null;
+  try{
+   window.slicePreview.firstPersonWarm={...w,timer:undefined,replay:undefined,collision:undefined,parts:undefined,steps:w.steps?.length??null};
+   if(!data||(window.HaloHost||window.parent).HaloTransport?.running){later(500);return;}
+   if(!w.steps||!firstPersonWarmCurrent())w.steps=firstPersonWarmSteps();
+   // Steps with nothing to do cost nothing; the first one that works ends this turn.
+   while(w.steps.length){const t=performance.now(),worked=w.steps.shift()()!==false;w.maxMs=Math.max(w.maxMs,performance.now()-t);if(worked)break;}
+   if(w.steps.length){scheduleFirstPersonWarm();return;}
+   w.steps=null;
+   // The map collision, the HUD and the equipment parts arrive one after the other while the scene loads (at most a minute's
+   // wait; what comes later than that starts this over from the draw).
+   w.done=window.slicePreview.ready===true&&!!w.collision&&!!w.parts&&!!damageResponse.tables||window.slicePreview.ready===true&&++w.waits>240;
+   if(w.done)w.waits=0;else later(250);
+  }catch(error){w.steps=null;w.done=true;w.error=String(error?.message||error);window.slicePreview.firstPersonWarm={error:w.error};}
+ },{timeout:250});
 }
 // The seated rider's held weapon as its animation labels (vehicle-seats.js route: the seat idle follows the rider's weapon class), or
 // null when the weapon has no loaded profile (the seat then keeps its class-'any' route).
@@ -2310,7 +2460,8 @@ function applyActorWeaponIk(actor,track,clock,{rig,gun,graphKey,mode,dual}){
  // Action channel 0: the body action as the unit plays it (unitBodyAction phase), its playback flags from the graph.
  const rate=data.rate?.value??60,raw=data.actions?.[track.id],action=raw&&library.unitBodyAction?library.unitBodyAction(raw,rate):raw??null;
  const label=action?bodyActionLabel(action):null;
- const route=action?(library.nativeActionClipRoutes?.[action.bodyClip||library.profile?.thirdPersonAnimations?.[label]]||library.nativeActionRoutes?.[label]):null;
+ const labels=action?bodyActionLabels(action):[];
+ const route=action?(library.nativeActionClipRoutes?.[action.bodyClip||labels.map(l=>library.profile?.thirdPersonAnimations?.[l]).find(Boolean)]||labels.map(l=>library.nativeActionRoutes?.[l]).find(Boolean)):null;
  const flags=route?(library.nativeActionGraph?.Animations?.[route.id]?.PlaybackFlags?.value|0):0;
  const on=!dual&&weaponIkAllowed({actionLabel:label,playbackFlags:flags});
  const fader=actor.weaponIkFader??=new WeaponIkFader();
@@ -3523,7 +3674,10 @@ function xrayPlayerBoxes(actors,focus,camera){
  }
  return boxes;
 }
-function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now();drawSequence++;if(!tileDraw)scheduleTimelinePrefill();nativeViewWorkerPoses.clear();
+function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now();drawSequence++;
+ // Effects move step 1 (12-11): the native-only main view hands equipment-particles layers to the host (HaloPrototype.hostParticles
+ // false: the browser steps them; hostParticleCheck true: both, the host compares and the browser rows draw).
+ hostParticlePrograms.on=nativeOnlyMode()&&!tileDraw&&window.HaloPrototype?.hostParticles!==false;hostParticlePrograms.check=hostParticlePrograms.on&&window.HaloPrototype?.hostParticleCheck===true;if(!tileDraw){scheduleTimelinePrefill();scheduleFirstPersonWarm();}nativeViewWorkerPoses.clear();
  if(!tileDraw&&!(window.HaloHost||window.parent)?.HaloGraphicsRecovery?.pending)localWorld?.authoredPlayback?.collectExposureReadback(embedded?data.clock:data.start+time*60,data.pipeline?.epoch??null);
  if(!syncPreviewViewport())return;
  const wasPending=!!window.slicePreview?.pending,strictAnimation=strictNativeAnimation();
@@ -3823,6 +3977,7 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  }
  if(nativeForeground)nativeForeground=nativeForegroundProjection(nativeWorld);
  drawPhase?.mark('setup-camera-pose');
+ const tgp=nativeViewHudParts('tgt:');let tgT=tgp?performance.now():0;const tlap=k=>{if(!tgp)return;const now=performance.now();tgp.add(k,now-tgT);tgT=now;};
  window.slicePreview.zoomState=zoomState;
  window.slicePreview.supportCamera=carriedCameraState;
  configureMapCameraClipping(death);
@@ -3838,7 +3993,7 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  // Native attachment lights stay on the world weapon even while its owner's
  // body is hidden by first-person presentation. Its pose was evaluated above.
  for(const a of actors)if(a.track&&(actorRoot(a).visible||a===focus&&fp.root.visible))publishWeapons(a,'third',a.gun,a.leftGun);
- window.slicePreview.weaponMarkerFrame=weaponMarkerFrame;
+ window.slicePreview.weaponMarkerFrame=weaponMarkerFrame;tlap('markers');
  window.slicePreview.weaponMarkerWorld=(trackId,markerName,cameraMode,frame,identity)=>weaponMarkers.weaponMarkerWorld(trackId,markerName,cameraMode,frame,identity);
  nativeViewOrbitSeq=data.orbitCamera?data.orbitCamera.cameraSeq??0:null;
  if(data.orbitCamera)applyOrbitCamera(camera,data.orbitCamera,renderWidth,renderHeight,(window.HaloHost||window.parent).HaloRenderer.basis);else{camera.isPerspectiveCamera=true;camera.isOrthographicCamera=false;camera.updateProjectionMatrix();}
@@ -3872,7 +4027,7 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
   }
  }
  window.slicePreview.crosshairState=target;
- const targetMs=performance.now()-targetStart;
+ const targetMs=performance.now()-targetStart;tlap('crosshair');
  const interactionVisible=prompt=>{
   const point=v(...prompt.position),direction=point.sub(camera.position),distance=direction.length();if(distance<=.025)return true;
   const probe=new T.Raycaster(camera.position,direction.normalize(),0,distance-.025);
@@ -3922,10 +4077,10 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
     muzzle,parity:{blobPass:!!blobs,blobPlacement:'code-derived-capture-pending',attackerWeaponPosition:!arrows.some(a=>a.directionStandIn),crosshairAnchor:'viewer-reticle-640-360'}};
   }
  }
- if(data.presentation?.playerInfo===false||data.presentation?.cleanFeed)for(const actor of actors)actor.label.visible=false;
+ tlap('directional');if(data.presentation?.playerInfo===false||data.presentation?.cleanFeed)for(const actor of actors)actor.label.visible=false;
  // A tile's first-person capture (multi-view arms) needs no HUD compose unless the tile HUD is on (1.2 ms a turn).
  const hudState=tileDraw&&tileFpCapture&&window.HaloPrototype?.nativeTileHud===false?null:hud.draw(vehicleHudThirdPerson?{...data,vehicleHudThirdPerson}:data,focus.track,clock,ammo,view==='first'||vehicleHudThirdPerson||(data.mode==='death'&&!data.orbitCamera&&!data.followCamera&&!tileDraw?'dead':false),inspection,target,interactionVisible);
- if(!tileDraw)scheduleSensorSettle(hudState?.motionTracker?.settleMs);
+ tlap('hud.draw');if(!tileDraw)scheduleSensorSettle(hudState?.motionTracker?.settleMs);
  drawPhase?.mark('setup-targeting-hud');
  const scoreboardScreenState=tileDraw?{drawn:false,reason:'tile-draw'}:nativeScoreboard.draw(inspection?null:data.nativeScoreboard);
  // observer_camera_list_screen: visible while a player is followed (also during his death camera).
@@ -3947,11 +4102,16 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  // Elite change-color albedo inputs for the object-probe-off route (installEliteAlbedo).
  if(!embedded||prototypeFlags.objectLighting===false)(eliteSourceAlbedo??=new EliteSourceAlbedo(renderer)).sync(localWorld?.scene);
  hud.syncMapSources(localWorld?.scene);mapViewfinders.sync(localWorld?.scene);replayOverlays?.objectives?.syncPalette(localWorld?.scene);
- equipmentScene?.sync(localWorld?.scene);
+ equipmentScene?.sync(localWorld?.scene);placedEffects?.sync(localWorld?.scene);
+ replayOverlays?.environment.syncWreckage(localWorld?.scene,()=>{worldTick.invalidate('wreckage');(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).Event('halo-animated-ready'));});
  drawPhase?.mark('setup-scene-sync');
+ // Location LOD of the effect emitters: the watched camera, or every view of the grid.
+ const lodViews=tileReuse?null:placedEffects?.viewsAt(clock,lodView(camera.position.toArray(),camera.projectionMatrix.elements),!!data.multiViewNative?.main)??null;
+ if(equipmentScene&&!tileReuse)equipmentScene.lodViews=lodViews;
  const equipmentState=tileReuse&&sharedUpdates?sharedUpdates.equipment:equipmentScene?.update(data.equipment,clock,data.order??Infinity,data.rate?.value??60);
  if(!tileReuse)(sharedUpdates??={}).equipment=equipmentState;
  window.slicePreview.equipment=equipmentState;
+ if(!tileReuse)window.slicePreview.placedEffects=placedEffects?.update(localWorld?.scene,clock,data.order??Infinity,data.rate?.value??60,lodViews);
  if(localWorld?.scene){localWorld.scene.equipmentLights=equipmentState?.lights??null;localWorld.scene.setEquipmentLights?.(equipmentState?.lights??null);}
  drawPhase?.mark('setup-equipment');
  // Recorded projectile impact events 5/6 only (native-impact-effects.js). Old caches: no-op.
@@ -4006,7 +4166,13 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
    const bone=actor.rig.bones[m.bone],point=bone.localToWorld(v(...m.position)).toArray(),direction=v(1,0,0).applyQuaternion(m.rotation?q().fromArray(m.rotation):q()).applyQuaternion(bone.getWorldQuaternion(q())).normalize().toArray();
    const matrix=new T.Matrix4().compose(v(...m.position),m.rotation?q().fromArray(m.rotation):q(),v(1,1,1)).premultiply(bone.matrixWorld).toArray();
    r.attached=point.every(Number.isFinite)&&direction.every(Number.isFinite)&&matrix.every(Number.isFinite)?{clock,point,direction,matrix}:null;}}}
- if(!tileReuse)window.slicePreview.nativeImpactEffects=strictAnimation?nativeImpactScene?.hide()??null:nativeImpactScene?.update(clock,data.order??Infinity,{objectNodeWorld:impactObjectNodeWorld,firstPersonTrackId:firstPersonEffectOwner,markerWorld:window.slicePreview.weaponMarkerWorld,markerFrame:weaponMarkerFrame})??null;
+ // World-space particles of every effect scene: the film's tick (particle input 12), the map they collide with, and a player's recorded
+ // frame at any tick (where a weapon's marker was when a particle was born before a seek).
+ beginParticlePicture(clock);
+ const particleSegment=replayOverlays?.localProjectiles?.collision??null;
+ const particleOwnerFrame=(trackId,tick)=>{const track=(window.HaloHost||window.parent).HALO_REPLAY?.tracks?.find(t=>t.id===trackId);if(!track)return null;
+  const sample=historicalBodySample((window.HaloHost||window.parent).HaloPlayback,track,Math.max(tick,track.start?.[0]??tick),(window.HaloHost||window.parent).HALO_REPLAY.rate.value,data.samplingOptions);return sample?.position?ownerFrame(sample.position,sample.aim?.direction):null;};
+ if(!tileReuse)window.slicePreview.nativeImpactEffects=strictAnimation?nativeImpactScene?.hide()??null:nativeImpactScene?.update(clock,data.order??Infinity,{particleSegment,objectNodeWorld:impactObjectNodeWorld,firstPersonTrackId:firstPersonEffectOwner,markerWorld:window.slicePreview.weaponMarkerWorld,markerFrame:weaponMarkerFrame})??null;
  if(!tileReuse)window.slicePreview.nativeDecals=strictAnimation?nativeDecals?.hide()??null:nativeDecals?.update(nativeImpactScene,clock,data.order??Infinity)??null;
  drawPhase?.mark('setup-impact-effects');
  // Recorded damage_section_response effects and object attachment effects holding sefc parts
@@ -4017,7 +4183,7 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  // Their particles (object-response-effects.js); the overlay environment's layer path stands down.
  nativeObjectResponseScene?.sync(nativeImpactScene,(window.HaloHost||window.parent).HALO_REPLAY,recordedObjectPoseAt);
  if(replayOverlays?.environment)replayOverlays.environment.nativeResponseParticles=!!nativeObjectResponseScene?.dispatch;
- if(!tileReuse)window.slicePreview.nativeObjectResponseEffects=strictAnimation?nativeObjectResponseScene?.hide()??null:nativeObjectResponseScene?.update(clock,data.order??Infinity)??null;
+ if(!tileReuse)window.slicePreview.nativeObjectResponseEffects=strictAnimation?nativeObjectResponseScene?.hide()??null:nativeObjectResponseScene?.update(clock,data.order??Infinity,{particleSegment})??null;
  // Their sounds go to the replay mixer as one schedule per timeline (replay-audio.js setEffectSounds).
  const responseSounds=nativeObjectResponseScene?.effectSoundSchedule();
  // Sounds of the effects that unit animations create (hammer swing blast; the first-person graph's own effect for that player's view)
@@ -4032,8 +4198,11 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
    if(base&&(responseSounds||extra.length))(window.HaloHost||window.parent).HaloReplayAudio?.setEffectSounds?.(extra.length?{...base,records:[...(base.records||[]),...extra]}:base);
   }}
  nativeFiringScene?.sync(nativeImpactScene,(window.HaloHost||window.parent).HALO_REPLAY?.events,(window.HaloHost||window.parent).HALO_REPLAY?.tracks,data.recorderFire?.shots??null);
+ // The lighting subject of a presented player; held weapons use their owner's (the rig registrations below).
+ const actorLightingSubject=a=>({id:'player:'+a.track.id+':'+a.track.lifetime,kind:'player',tag:a.rig.data.tag,position:[...a.sample.position],motion:a.motion?.velocity,basis:[[1,0,0],[0,1,0],[0,0,1]].map(x=>new T.Vector3(...x).applyQuaternion(a.rig.root.quaternion).toArray()),up:new T.Vector3(0,0,1).applyQuaternion(a.rig.root.quaternion).toArray(),scale:1});
  // Weapon object lighting (packed lighting_constants[10]) from the presented
- // weapon rig's bound native object material; null when no probe is bound.
+ // weapon rig's bound native object material. With host-owned lighting the page's
+ // materials carry no probe: the owner's lighting is sampled here instead.
  const weaponParentLighting=(trackId,weaponTagIndex,weaponSlot)=>{
   const objects=localWorld?.authoredPlayback?.objects;if(!objects?.entries)return null;
   for(const mode of ['third','first']){
@@ -4041,9 +4210,11 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
    rig?.root?.traverse(o=>{if(sh||!o.isMesh)return;for(const m of Array.isArray(o.material)?o.material:[o.material]){const u=objects.entries.get(m)?.uniforms;if(u?.objectProbeEnabled?.value){sh=u.objectSH.value;break;}}});
    if(sh)return sh;
   }
-  return null;
+  const holder=actors.find(a=>a.track?.id===trackId&&a.sample?.position);
+  return holder?objects.subjectLighting?.(actorLightingSubject(holder),{clock,seekEpoch:data.pipeline?.epoch??null})??null:null;
  };
  window.slicePreview.nativeFiringEffects=strictAnimation?nativeFiringScene?.hide()??null:nativeFiringScene?.update(clock,data.order??Infinity,{
+  particleSegment,ownerFrame:particleOwnerFrame,
   markerWorld:window.slicePreview.weaponMarkerWorld,markerFrame:weaponMarkerFrame,
   markerInstances:(trackId,name,mode,frame,identity)=>weaponMarkers.weaponMarkerInstances(trackId,name,mode,frame,identity),
   firstPersonTrackId:firstPersonEffectOwner,
@@ -4079,12 +4250,13 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  if(!tileReuse&&localWorld?.scene){const flareUnresolved=new Set();let entries=[];
   try{
    const dispatch=nativeImpactScene?.dispatch,lensDefinitions=dispatch===localWorld.scene.dynamicLensFlareDispatch?localWorld.scene.dynamicLensFlareTable:lensDefinitionTable(dispatch),transition=globalThis.HaloNativeFunctions?.transition;
-   localWorld.scene.dynamicLensFlareDispatch=dispatch;localWorld.scene.dynamicLensFlareTable=lensDefinitions;
+   localWorld.scene.dynamicLensFlareDispatch=dispatch;replayOverlays?.setProjectileAttachments?.(dispatch?.projectileAttachments);localWorld.scene.dynamicLensFlareTable=lensDefinitions;
    if(dispatch&&!strictAnimation&&lensDefinitions.size&&transition){
     if(window.HaloPrototype?.weaponAttachmentEffects!==false)entries.push(...(nativeAttachmentScene?.lensSubmissions?.(clock,{weapons:weaponMarkers.published(),markerInstances:(trackId,name,mode,identity)=>weaponMarkers.weaponMarkerInstances(trackId,name,mode,weaponMarkerFrame,identity),
      weaponInputs:data.weaponLightingInputs,powerHistory:data.weaponPowerHistory,weaponDefinitions:localWorld?.authoredPlayback?.objects?.queries?.objectsById,firstPersonTrackId:firstPersonEffectOwner},flareUnresolved)||[]));
     entries.push(...effectLensSubmissions({scene:nativeImpactScene,clock,order:data.order??Infinity,place:(r,d,p)=>impactLensPlace(r,d,p,impactObjectNodeWorld),lensDefinitions,transition,prefix:'impact',unresolved:flareUnresolved}));
     entries.push(...effectLensSubmissions({scene:nativeFiringScene,clock,order:data.order??Infinity,place:firingLensPlace({markerWorld:window.slicePreview.weaponMarkerWorld,markerFrame:weaponMarkerFrame,firstPersonTrackId:firstPersonEffectOwner}),lensDefinitions,transition,prefix:'firing',unresolved:flareUnresolved}));
+    if(window.HaloPrototype?.projectileLens!==false)entries.push(...(replayOverlays?.projectileLensSubmissions?.(lensDefinitions,clock,data.order??Infinity,flareUnresolved)||[]));
     if(nativeObjectResponseScene?.lensPlace)entries.push(...effectLensSubmissions({scene:nativeObjectResponseScene,clock,order:data.order??Infinity,place:(r,d,p)=>nativeObjectResponseScene.lensPlace(r,d,p),lensDefinitions,transition,prefix:'response',unresolved:flareUnresolved}));
    }
   }catch(error){flareUnresolved.add('dynamic-lens-flares: '+error.message);entries=[];}
@@ -4094,7 +4266,7 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  // Object hits use the presented third-person rigs; capsules and hidden rigs are not posed nodes.
  const nativeShots=replayOverlays?.nativeShots,posedRigs=new Set();
  const hitReplay=(window.HaloHost||window.parent).HALO_REPLAY;
- nativeObjectHitScene?.sync(nativeImpactScene,hitReplay,bipedCollision,nativeShots?.data,nativeShots?.weaponTags,replayOverlays?.recorderShots??null);
+ nativeObjectHitScene?.sync(nativeImpactScene,hitReplay,bipedCollision,nativeShots?.data,nativeShots?.weaponTags,replayOverlays?.recorderShots??null,replayOverlays?.localProjectiles??null);
  // The struck object outlives the hit: a round that kills ends the unit's living track on the same tick and the
  // body goes on as the corpse track of the same datum (measured in app, Guardian FDB647AF tick 21538: living
  // track 158 ended at [21538,265000], the actor already held corpse track 164, and every killing round stayed
@@ -4105,7 +4277,7 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
   const living=objectHitTracks.byId.get(trackId);if(!living?.end)return null;
   return actors.find(x=>x.track&&x.dead&&x.track.datum===living.datum&&x.track.start?.[0]===living.end[0]&&x.track.start[1]===living.end[1])??null;
  };
- if(!tileReuse)window.slicePreview.nativeObjectHitEffects=strictAnimation?nativeObjectHitScene?.hide()??null:nativeObjectHitScene?.update(clock,data.order??Infinity,{
+ if(!tileReuse)window.slicePreview.nativeObjectHitEffects=strictAnimation?nativeObjectHitScene?.hide()??null:nativeObjectHitScene?.update(clock,data.order??Infinity,{particleSegment,
   characterKind:(trackId,key)=>{const a=hitActor(trackId);return !a?null:a.track.id!==trackId?a.rigVariant:recordedAppearance(a.track,key[0],key[1])?.model===1?'elite':'spartan';},
   // A body this view alone hides (the viewed player's own body in first person: presentedVisible, the rule viewHiddenRoots uses)
   // is still posed and still takes its hit effects: MCC attaches the impact effect to the viewed unit too (Heretic 5264 / 5268).
@@ -4121,10 +4293,12 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  })??null;
  // Footstep effects at the presented rigs' contact point markers (0x37F3D8).
  nativeFootstepScene?.sync(nativeImpactScene,(window.HaloHost||window.parent).HALO_REPLAY,{collision:livingCollision(),eliteBundle:eliteReferencePose,airborneState:bodyAirborne,deferred:window.HaloPrototype?.deferredFootsteps!==false,hold:!footstepBuildReleased});
- if(!tileReuse)window.slicePreview.nativeFootstepEffects=strictAnimation?nativeFootstepScene?.hide()??null:nativeFootstepScene?.update(clock,data.order??Infinity,{
+ if(!tileReuse)window.slicePreview.nativeFootstepEffects=strictAnimation?nativeFootstepScene?.hide()??null:nativeFootstepScene?.update(clock,data.order??Infinity,{particleSegment,
   markerWorld:(trackId,name)=>{const a=actors.find(x=>x.track?.id===trackId);if(!a||!detailed||a.bodyFallback||!a.rig.root.visible||!marker(a.rig,name))return null;
    if(!posedRigs.has(a)){a.rig.root.updateMatrixWorld(true);posedRigs.add(a);}return markerWorld(a.rig,name).toArray();}
  })??null;
+ // Particles whose collision work did not fit this picture (after a seek) appear in the next ones: a paused view asks for them.
+ if(pendingParticleCollisions()&&!particleCatchUp)particleCatchUp=setTimeout(()=>{particleCatchUp=0;worldTick.invalidate('particle-collisions');(window.HaloHost||window.parent).dispatchEvent(new (window.HaloHost||window.parent).Event('halo-animated-ready'));},30);
  // Keep the existing fallback only where no native sprite covers the same shot.
  drawPhase?.mark('setup-object-hit-effects');
  for(const shot of window.slicePreview.nativeFiringEffects?.coveredShots??[]){const actor=actors.find(a=>a.track?.id===shot.trackId);
@@ -4146,7 +4320,8 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
    else if(a.gun?.root.visible&&a.rig.root.visible&&!a.bodyFallback){a.gun.root.updateWorldMatrix(true,false);heldObjectives[a.track.datum]={kind,matrix:a.gun.root.matrixWorld};}
   }
   // A tile's first-person capture returns before the world: the replay overlays (shots, effects, objectives; 2.5 ms a turn) are not drawn.
-  const overlayState=tileDraw&&tileFpCapture?null:replayOverlays?.update({...data,heldObjectives,animationFidelityMode:animationFidelityMode(),firstPersonLifetime,firstPersonMuzzle,overlays:{...data.overlays,environment:environmentState}},nativeCamera,focus.track.id,handRigs,camera);
+  // Effects-move payoff TEST (12-11, HaloPrototype.testSkipOverlays=true): the replay overlays are not updated (a frozen effect state).
+  const overlayState=tileDraw&&tileFpCapture||window.HaloPrototype?.testSkipOverlays===true?null:replayOverlays?.update({...data,heldObjectives,animationFidelityMode:animationFidelityMode(),firstPersonLifetime,firstPersonMuzzle,overlays:{...data.overlays,environment:environmentState}},nativeCamera,focus.track.id,handRigs,camera);
  drawPhase?.mark('setup-replay-overlays');
  window.slicePreview.shieldCollapse=shieldCollapse.update(strictAnimation?[]:actors,data.shieldInputs,clock,data.order??Infinity,data.rate?.value??60,
   actor=>detailed&&actor.rig.root.visible&&marker(actor.rig,'body')?markerWorld(actor.rig,'body').toArray():null,
@@ -4193,7 +4368,7 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  foregroundPass.configure({scene,worldCamera:camera,worldProjection:nativeWorld,nativeModels:{hands:fp.root,weapons:fpLeftGun?.root.visible?[fpGun.root,fpLeftGun.root]:[fpGun.root],body:fpBody.body??H3EK_FIRST_PERSON_BODY_GATES[recordedAppearance(focus.track,clock,data.order??Infinity)?.model===1?'mp_elite':'mp_masterchief']},effects:[focus.flash],enabled:!!nativeForeground&&fp.root.visible});
  window.slicePreview.frameCamera=frameIdentityCamera({camera,cameraMode:data.orbitCamera?'orbit':data.followCamera?'follow':death?'death':carriedCamera?'carried':view==='first'?(seated?'mounted':'first'):view,focusObjectId:focus.track.datum??null,world:nativeWorld,foreground:nativeForeground,foregroundCamera:foregroundPass.enabled?foregroundPass.camera:null,foregroundRendered:foregroundPass.enabled,viewport:{width:renderWidth,height:renderHeight}});
  const mapEnvironment=replayOverlays?.environment.models?.ready?environmentState:{replaced:environmentState?.removed||[]};
- for(const a of actors){if(!a.track||!a.sample?.position)continue;const subject={id:'player:'+a.track.id+':'+a.track.lifetime,kind:'player',tag:a.rig.data.tag,position:[...a.sample.position],motion:a.motion?.velocity,basis:[[1,0,0],[0,1,0],[0,0,1]].map(x=>new T.Vector3(...x).applyQuaternion(a.rig.root.quaternion).toArray()),up:new T.Vector3(0,0,1).applyQuaternion(a.rig.root.quaternion).toArray(),scale:1};registerLightingSubject(a.rig.root).userData.lightingSubject=subject;registerLightingSubject(a.gun.root).userData.lightingSubject=subject;
+ for(const a of actors){if(!a.track||!a.sample?.position)continue;const subject=actorLightingSubject(a);registerLightingSubject(a.rig.root).userData.lightingSubject=subject;registerLightingSubject(a.gun.root).userData.lightingSubject=subject;
   // Each slot supplies its own native heat/charge inputs and function definition;
   // the inherited lighting subject still selects the owner's spatial probe.
    const state=data.actorWeapons?.[a.track.id],inputs=data.weaponLightingInputs?.[a.track.id],weaponDefinitions=localWorld?.authoredPlayback?.objects?.queries?.objectsById;
@@ -4213,7 +4388,7 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
   // the recorded shots. On by default; HaloPrototype.dynamicLights=false turns them off.
    const dynamicLights=window.HaloPrototype?.dynamicLights!==false?{firstPersonTrackId:firstPersonEffectOwner,weapons:weaponMarkers.published(),markerWorld:(trackId,marker,mode,identity)=>weaponMarkers.weaponMarkerWorld(trackId,marker,mode,weaponMarkerFrame,identity),shots:replayOverlays?.shotInputs??(window.HaloHost||window.parent).HALO_REPLAY?.shots,tracks:(window.HaloHost||window.parent).HALO_REPLAY?.tracks,weaponInputs:data.weaponLightingInputs,order:data.order??Infinity,
     // Effect-part lights of object responses and the deployed equipment's attachment lights (equipment-scene.js lightCandidates).
-    effectLights:strictAnimation?null:(lights,at,order)=>{const sets=[nativeObjectResponseScene?.lightCandidates(lights,at,order),equipmentScene?.lightCandidates(lights,at),nativeImpactScene?.animationEffectLights?.(lights,at,order),nativeImpactScene?.detonationEffectLights?.(lights,at,order)].filter(Boolean);if(sets.length<2)return sets[0];
+    effectLights:strictAnimation?null:(lights,at,order)=>{const sets=[nativeObjectResponseScene?.lightCandidates(lights,at,order),equipmentScene?.lightCandidates(lights,at),window.HaloPrototype?.environmentLights===false?null:replayOverlays?.environment?.lightCandidates?.(lights,localWorld?.authoredPlayback?.objects?.queries?.objectsById,data.overlays?.environment,at),nativeImpactScene?.animationEffectLights?.(lights,at,order),nativeImpactScene?.detonationEffectLights?.(lights,at,order),window.HaloPrototype?.projectileLights===false?null:replayOverlays?.projectileLightCandidates?.(lights,at,order)].filter(Boolean);if(sets.length<2)return sets[0];
      return {candidates:sets.flatMap(s=>s.candidates||[]),unresolved:new Set(sets.flatMap(s=>[...(s.unresolved||[])])),cpu:sets.reduce((n,s)=>n+(s.cpu||0),0)};}}:null;
    nativeViewDynamicInputs=dynamicLights?{weapons:dynamicLights.weapons?.length??0,shots:dynamicLights.shots?.length??0,tracks:dynamicLights.tracks?.length??0,weaponInputs:!!dynamicLights.weaponInputs,effectLights:!!dynamicLights.effectLights}:null;
   // viewHiddenRoots: bodies the posed world shows that this view alone hides (its own third-person body in first
@@ -4270,7 +4445,14 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  // over every visible object (about 1 ms) is owed once per weapon profile per scene, not per tile draw.
  const tileGateKey=tileReuse&&localWorld?.scene?String(data.weaponProfile?.id??'')+(fpLeftGun?.root.visible?'+left':''):null;
  if(tileGateKeys.scene!==localWorld?.scene){tileGateKeys.scene=localWorld?.scene??null;tileGateKeys.keys.clear();}
- if(localWorld&&!(tileGateKey&&tileGateKeys.keys.has(tileGateKey))&&!localWorld.ensureInitialPrepared(scene,camera,{nativeProjection:!!nativeCamera.nativeViewProjection})){
+ // Part 2 (12-11, guarded): in native-only mode the readiness gate (three's programs for the visible materials; three draws nothing here)
+ // is skipped while nothing it depends on changed since it last passed for this scene: the world pass's readiness and release revisions
+ // (register bumps one for every new material, including those the binding guard binds), and at least every GATE_FULL_EVERY draws.
+ // HaloPrototype.nativeSkipGate=false runs it every draw.
+ const gateWorld=localWorld?.authoredPlayback?.world??null;
+ const gateSkip=nativeViewOnly&&window.HaloPrototype?.nativeSkipGate!==false&&!!localWorld&&gatePassed.scene===localWorld.scene&&!!gateWorld&&gatePassed.world===gateWorld&&gatePassed.readiness===(gateWorld.readinessRevision||0)&&gatePassed.release===(gateWorld.releaseRevision||0)&&!gateWorld.bindingsDirty&&++gatePassed.skips<GATE_FULL_EVERY;
+ if(gateSkip)gatePassed.skipped++;
+ if(localWorld&&!gateSkip&&!(tileGateKey&&tileGateKeys.keys.has(tileGateKey))&&!localWorld.ensureInitialPrepared(scene,camera,{nativeProjection:!!nativeCamera.nativeViewProjection})){
    drawPhase?.mark('scene-materials-gate');
    if(drawPhase)window.slicePreview.pendingDrawPhaseTimings={...drawPhase.finish(),pending:'scene-materials'};
   window.slicePreview.pending={clock,reason:'scene-materials'};
@@ -4278,6 +4460,7 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
   return;
  }
   drawPhase?.mark('scene-materials-gate');
+ if(nativeViewOnly&&!gateSkip){const w=localWorld?.authoredPlayback?.world??null;gatePassed.scene=localWorld?.scene??null;gatePassed.world=w;gatePassed.readiness=w?.readinessRevision||0;gatePassed.release=w?.releaseRevision||0;gatePassed.skips=0;gatePassed.full++;}
  if(tileGateKey)tileGateKeys.keys.add(tileGateKey);
  window.slicePreview.initialPreparation=localWorld?.initialPreparation?{state:localWorld.initialPreparation.state,generation:localWorld.initialPreparation.generation,timings:localWorld.initialPreparation.timings}:null;
  window.slicePreview.exposureStatus=localWorld?.authoredPlayback?.status??null;
@@ -4323,13 +4506,6 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  // In-pipeline CHUD (slice/chud-pass.js): CHUD, UI screen, then screen flash over the final composite.
  if(nativeViewOnly)nativeViewHudFrame((window.MCCDesktop??window.HaloHost?.MCCDesktop)?.native);else hud.compose(renderer);
  drawPhase?.mark('hud-compose');
- if(window.HaloPrototype?.framePixelBeacon===true){
-  framePixelBeacon??=createFramePixelBeacon(T,renderer);
-  try{window.slicePreview.framePixelBeacon=framePixelBeacon.draw({enabled:true,
-   frameId:data.frameTraceId,requestId:data.frameTraceRequestId,clock,
-   width:renderer.domElement.width,height:renderer.domElement.height});}
-  catch(error){window.slicePreview.framePixelBeacon={drawn:false,reason:'draw-error',detail:error.message};}
- }else if(framePixelBeacon){framePixelBeacon.dispose();framePixelBeacon=null;window.slicePreview.framePixelBeacon={drawn:false,reason:'disabled'};}
  // A tile draw ends here: the caller copies its picture and drawTile restores the presented view's
  // published state, so the presentation state below (labels, navpoints, diagnostics) is not built for it.
  if(drawPhase?.gpu)gpuTimer.end(drawPhase.gpu);
@@ -4339,7 +4515,6 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  window.slicePreview.characterWork={transforms:transformTransactionStats};
  window.slicePreview.frameIdentity=presentedFrameIdentity({cameraRecord:window.slicePreview.frameCamera,identity:data.nativePoseIdentity,clock,order:data.order,frameId:data.frameTraceId,graphicsSettings:{playerModels:detailed,inspection:!!inspection,worldDepth:'viewer',projection:'native-foreground-multiplier',particleBatches:window.HaloPrototype?.particleBatches!==false},foregroundState:foregroundPass.state});
  if(carriedCamera){const gun=focus.gun;window.slicePreview.supportAttachment={tag:gun.data.tag,origin:world(gun.root).toArray(),hand:markerWorld(focus.rig,'right_hand').toArray(),muzzle:markerWorld(gun,'primary_trigger').toArray()};}
- const lightingFrame=data.nativePoseIdentity?lightingFrameIdentity({identity:data.nativePoseIdentity,clock,order:data.order,camera,viewport:[renderer.domElement.width,renderer.domElement.height],actors}):null;
  pd('identity');
  window.slicePreview.dualWield={firstPerson:window.slicePreview.firstPersonDual??null,thirdPerson:actors.filter(a=>a.track&&a.leftGun?.root.visible).map(a=>({trackId:a.track.id,leftGun:a.leftGun.data.tag,pose:(a.library||animationLibrary).dualPoses?.get(a.track.id)??null,status:a.rigVariant==='elite'?a.dualStatus:null}))};
 window.slicePreview.state={weaponVisible:fpGun.root.visible,armor:actors.filter(a=>a.track).map(a=>({trackId:a.track.id,playerId:a.track.playerId,team:a.track.team,color:a.rig.armorColor})),firstPersonArmor:fp.armorColor,camera:{mode:data.orbitCamera?'orbit':data.followCamera?(data.followCamera.freecam?'freecam':data.followCamera.thirdPerson?'third':'follow'):death?'death':carriedCamera?'third':'first',position:camera.position.toArray(),playerPosition:p.toArray(),trackId:focus.track.id,lifetime:focus.track.lifetime},visuals:localWorld?{status:localWorld.status,error:localWorld.error??null,exposure:localWorld.exposure,baked:!!localWorld.scene?.bakedEnabled,weather:localWorld.scene?.weatherDiagnostics??null,lighting:localWorld.authoredPlayback?.status??{mode:localWorld.error?'unsupported':'pending'}}:null,time,clock,view,weaponDisplay:{loaded:fpGun.displayedAmmo,tens:fpGun.displayedAmmo===null?null:Math.floor(fpGun.displayedAmmo/10),ones:fpGun.displayedAmmo===null?null:fpGun.displayedAmmo%10,flipY:ammoTextures[0].flipY},hud:hudState,scoreboardScreen:scoreboardScreenState,ammo:inspection?null:ammo,originalAnimations:true,inspection:$('clip').value!=='recorded',clip:view==='first'?animationState?.selected:null,clipFrame:view==='first'?animationState?.frame:null,focus:focus.track.name,bodies:actors.filter(a=>actorRoot(a).visible&&a.dead).map(a=>({trackId:a.track.id,position:actorRoot(a).position.toArray(),weaponVisible:a.gun.root.visible,physics:a.ragdoll?{tick:a.ragdoll.tick,...(a.ragdoll instanceof NativeCorpsePose?{presentation:{anchorMode:a.ragdoll.anchorMode,offset:a.ragdoll.presentationOffset.toArray(),freeRootOrigin:a.ragdoll.freeRootOrigin?.toArray()??null}}:{}),parts:a.ragdoll.bodies.map(b=>({name:b.def.name,position:b.position.toArray(),rotation:b.rotation.toArray()}))}:null})),visiblePlayers:actors.filter(a=>actorRoot(a).visible).length,drawCalls:renderer.info.render.calls,particleBatches:renderer.info.particleBatches,triangles:renderer.info.render.triangles,reload:focus.reload<1.9,fire:fireAge(focus.track,clock)<.2};
@@ -4357,7 +4532,6 @@ window.slicePreview.state={weaponVisible:fpGun.root.visible,armor:actors.filter(
  window.slicePreview.state.firstPersonMuzzle=firstPersonMuzzle;
  window.slicePreview.state.mapClipping={planes:(Array.isArray(mapMesh.material)?mapMesh.material[0]:mapMesh.material).clippingPlanes.length,near:camera.near,far:camera.far};
  window.slicePreview.state.navpointViewKey=JSON.stringify([...camera.matrixWorldInverse.elements,...camera.projectionMatrix.elements,renderer.domElement.width,renderer.domElement.height].map(Math.fround));
- window.slicePreview.state.lightingFrame=lightingFrame;
  // Publish label inputs from the same posed actors and camera as this image.
  // The parent must not require a capture-only stream absent from decoded movies.
  pd('state');
@@ -4681,7 +4855,7 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
   startupStageName=stage;startupStageStartedAt=now;
   window.slicePreview.startupStage={stage,elapsedMs:now-startupStartedAt,stageTimings:startupTimings,details};
  };
- window.slicePreview={ready:false,startupStage:{stage:startupStageName,elapsedMs:0,stageTimings:startupTimings},get visualsLoading(){return localWorld?.status==='loading';},get visualsPreparation(){return localWorld?.preparationSnapshot?.(scene,camera)??null;},get canRetainFrame(){const s=this.presentedSurface;return !!s&&s.width===renderer.domElement.width&&s.height===renderer.domElement.height;},setTime(t){playing=false;time=Math.max(0,Math.min(10,t));$('play').textContent='Play';draw();},setView,tileDrawActive:()=>tileDraw,state:null,
+ window.slicePreview={ready:false,hostModelTextureStats,hostModelTextureCheck,startupStage:{stage:startupStageName,elapsedMs:0,stageTimings:startupTimings},get visualsLoading(){return localWorld?.status==='loading';},get visualsPreparation(){return localWorld?.preparationSnapshot?.(scene,camera)??null;},get canRetainFrame(){const s=this.presentedSurface;return !!s&&s.width===renderer.domElement.width&&s.height===renderer.domElement.height;},setTime(t){playing=false;time=Math.max(0,Math.min(10,t));$('play').textContent='Play';draw();},setView,tileDrawActive:()=>tileDraw,state:null,
   vehicleGripDiagnostic:{enabled:false,ticks:SHRINE_MONGOOSE_GRIP_TICKS,last:null,lastContext:null,records:[]}};
  window.slicePreview.animationBeta=animationBeta;
  function updateAnimationStats(){animationBeta.decodedClipMiB=animationReuseStats().uniqueBytes/1048576;}
@@ -4698,7 +4872,7 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
    await embedded.prepareCameraResources();
    window.slicePreview.cameraPreparation={state:'ready',durationMs:performance.now()-startedAt};
   }
-  const initialVisuals=(window.HaloHost||window.parent).HaloAnimatedInput?.frame.visuals;
+  const hostInput=(window.HaloHost||window.parent).HaloAnimatedInput,initialVisuals=hostInput?.frame?hostInput.frame.visuals:hostInput?.visuals;
   markStartupStage('initial-visuals',{url:initialVisuals?.url??null,pending:!!initialVisuals?.pending});
   if(window.HaloPrototype?.nativeView===true&&window.HaloPrototype?.nativeViewEarlyEnable!==false)nativeViewEnableScene((window.MCCDesktop??window.HaloHost?.MCCDesktop)?.native,{early:true});
   localWorld?.sync(initialVisuals);
@@ -4713,7 +4887,7 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
   elitePhysics=await fetch('assets/elite-physics.json').then(r=>r.ok?r.json():null,()=>null);
   if(elitePhysics&&(elitePhysics.source!=='H3EK objects/characters/elite/elite.physics_model'||elitePhysics.bodies?.length!==10))elitePhysics=null;
  const profiles=embedded?(embedded.profiles||[embedded.profile]):[{id:'battle-rifle',assets:{body:'7079.json',world:'2872.json',arms:'6651.json',firstPerson:'2937.json',animations:'animations.json'}}];
- const assets=new Map(),load=file=>{if(!assets.has(file))assets.set(file,fetch('assets/'+file).then(async r=>{if(!r.ok)throw Error(file+' '+r.status);const bytes=await r.arrayBuffer(),data=JSON.parse(new TextDecoder().decode(bytes)),basis=sourceModelBases.entries[file];if(basis){const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');if(hash!==basis.modelSha256||data.tag!==basis.tag)throw Error('Authored model basis identity changed: '+file);data.nativeModelBasis=basis;}return data;}));return assets.get(file);};
+ const assets=new Map(),load=file=>{if(!assets.has(file))assets.set(file,(window.HaloEmbedPreload?.bytes(file)??Promise.reject()).catch(()=>fetch('assets/'+file).then(r=>{if(!r.ok)throw Error(file+' '+r.status);return r.arrayBuffer();})).then(async bytes=>{const data=JSON.parse(new TextDecoder().decode(bytes)),basis=sourceModelBases.entries[file];if(basis){const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');if(hash!==basis.modelSha256||data.tag!==basis.tag)throw Error('Authored model basis identity changed: '+file);data.nativeModelBasis=basis;}return data;}));return assets.get(file);};
   markStartupStage('native-indices-effects');
   sourceModelBases=await load('native-model-tangents.json');
  rifleCompass=new AssaultRifleCompass(T,modelTexture,await load('assault-rifle-compass.json'),window.HALO_MAP.sourceMapHash);
@@ -4740,7 +4914,10 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
  if(replayOverlays){
   const registry=await load('grenades.json'),models={};
   for(const [kind,file]of Object.entries({...registry.assets,...registry.projectileAssets})){
-   const rig=model(await load(file));rig.root.userData.nativeMarkers=Object.fromEntries(rig.data.markers.map(m=>[m.name,rig.bones[m.instances[0].bone].localToWorld(new T.Vector3(...m.instances[0].position)).toArray()]));models[kind]=rig.root;
+   const rig=model(await load(file));rig.root.userData.nativeMarkers=Object.fromEntries(rig.data.markers.map(m=>[m.name,rig.bones[m.instances[0].bone].localToWorld(new T.Vector3(...m.instances[0].position)).toArray()]));
+   // Each marker's rotation in the model too: an effect location is the whole marker frame (projectile-effects.js projectileLocation).
+   rig.root.userData.nativeMarkerRotations=Object.fromEntries(rig.data.markers.map(m=>[m.name,rig.bones[m.instances[0].bone].getWorldQuaternion(new T.Quaternion()).multiply(new T.Quaternion(...m.instances[0].rotation)).normalize().toArray()]));
+   models[kind]=rig.root;
   }
   replayOverlays.setGrenades(registry,models,(window.HaloHost||window.parent).HALO_REPLAY?.map.sha256||window.HALO_MAP.sourceMapHash);
   await replayOverlays.missilePodEffects.load((window.HaloHost||window.parent).HALO_REPLAY?.map.sha256||window.HALO_MAP.sourceMapHash);
@@ -4768,14 +4945,15 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
   const lightVolumeIndex=await load('projectile-light-volumes-index.json'),lightVolumeProfile=lightVolumeIndex.maps[shotMapHash];
   const lightVolumeAssets=lightVolumeProfile?await load(lightVolumeProfile.file):null,lightVolumeTextures={};
   if(lightVolumeAssets&&lightVolumeAssets.sourceMapHash!==shotMapHash)throw Error('Projectile light volume source map mismatch');
-  for(const entry of Object.values(lightVolumeAssets?.projectiles||{}))for(const volume of entry.volumes)if(!volume.unsupported)lightVolumeTextures[volume.texture]??=texture(volume.texture,T.NoColorSpace);
+  await loadEffectTextureViews();const volumeSrgb=effectTextureSrgb(Object.values(lightVolumeAssets?.projectiles||{}).flatMap(entry=>entry.volumes).filter(volume=>!volume.unsupported),'light_volume_system');
+  for(const entry of Object.values(lightVolumeAssets?.projectiles||{}))for(const volume of entry.volumes)if(!volume.unsupported)lightVolumeTextures[volume.texture]??=texture(volume.texture,volumeSrgb.get(volume.texture)?T.SRGBColorSpace:T.NoColorSpace);
   replayOverlays.lightVolumes.setAssets(lightVolumeAssets,lightVolumeTextures);
   if(shotProfile){const joins=nativeEffectTagJoins(shotAssets,shotMapHash);replayOverlays.weaponTags={...replayOverlays.weaponTags,...joins.weapons};replayOverlays.projectileTags={...replayOverlays.projectileTags,...joins.projectiles};}
   window.slicePreview.nativeShotEffectStatus={supported:!!shotProfile,mapHash:shotMapHash,sourceMapHash:shotAssets.sourceMapHash||null,beamRoutes:Object.keys(shotAssets.beams||{}).length,beamAnchorsResolved:false};
   for(const [file,colorSpace] of nativeEffectTextureBindings(shotAssets))shotTextures[file]=texture(file,colorSpace==='srgb'?T.SRGBColorSpace:T.NoColorSpace);
   for(const tex of Object.values(shotTextures)){tex.wrapS=T.RepeatWrapping;tex.wrapT=T.ClampToEdgeWrapping;}
   replayOverlays.nativeShots.setAssets(shotAssets,shotTextures,replayOverlays.weaponTags,(origin,direction,maximum)=>{const ray=new T.Raycaster(origin,direction,0,maximum),hit=ray.intersectObject(mapMesh)[0];return hit?hit.distance:maximum;});
-  replayOverlays.setShotFireInputs(shotFireInputs);replayOverlays.nativeShots.barrelDepth=presentedBarrelDepth;replayOverlays.nativeShots.recordedHitPoint=recordedShotHitPoint;
+  replayOverlays.setShotFireInputs(shotFireInputs);replayOverlays.nativeShots.barrelDepth=presentedBarrelDepth;replayOverlays.nativeShots.shotRay=presentedShotRay;replayOverlays.nativeShots.recordedHitPoint=recordedShotHitPoint;
   if((window.HaloHost||window.parent).HALO_REPLAY)replayOverlays.prepareShots((window.HaloHost||window.parent).HALO_REPLAY,shotAssets);
   if((window.HaloHost||window.parent).HALO_REPLAY)replayOverlays.localProjectiles=new LocalProjectiles((window.HaloHost||window.parent).HALO_REPLAY,shotAssets,(track,clock,order)=>(window.HaloHost||window.parent).HaloPlayback.sampleTrack(track,clock,{order,interpolate:true,interpolateAim:true,staleAfter:Infinity}),(a,b)=>{const origin=v(...a),delta=v(...b).sub(origin),length=delta.length();if(!length)return null;const direction=delta.divideScalar(length);
    // A machine stands in the map mesh at its baked pose, if at all: that surface is not where the machine is at the shot's tick
@@ -4784,11 +4962,12 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
     const baked=nativeMachineCollision()?.bakedDistance(start.toArray(),b)??null;if(baked!==null&&Math.abs(baked-hit.distance)<.02){from+=hit.distance+.01;if(from>=length)return null;continue;}
     return {position:hit.point.toArray(),normal:hit.face.normal.clone().transformDirection(hit.object.matrixWorld).toArray()};}
    return null;},replayOverlays.lightVolumes.tags());
+  if(replayOverlays.localProjectiles){replayOverlays.localProjectiles.beginPass=()=>{barrelDepthPass=window.HaloPrototype?.barrelDepthPass===false?null:new Map();};replayOverlays.localProjectiles.endPass=()=>{barrelDepthPass=null;};}
   if(replayOverlays.localProjectiles)replayOverlays.localProjectiles.machines=(a,b,tick)=>nativeMachineCollision()?.segment(a,b,tick)??null;
   replayOverlays.localProjectiles?.setShotInputs(replayOverlays.shotInputs??[]);
   // Rebuilt projectile bodies (spikes, plasma bolts) are created where the engine creates them: the
   // same barrel-depth point the contrails start at, not the eye.
-  if(replayOverlays.localProjectiles)replayOverlays.localProjectiles.nativeStart=shot=>{const depth=presentedBarrelDepth(shot);return depth&&Number.isFinite(depth.depth)?contrailOrigin(shot.nativeRay,depth.depth,(o,d,m)=>replayOverlays.nativeShots.clipRay(v(...o),v(...d),m)).origin:null;};
+  if(replayOverlays.localProjectiles)replayOverlays.localProjectiles.nativeStart=(shot,finalOnly=false)=>{const {ray,velocity,final}=presentedShotRay(shot);if(finalOnly&&!final)return null;const depth=presentedBarrelDepth(shot);if(!depth||!Number.isFinite(depth.depth))return null;return {origin:contrailOrigin(ray,depth.depth,(o,d,m)=>replayOverlays.nativeShots.clipRay(v(...o),v(...d),m)).origin,velocity,final};};
   // The graphics/action producers must attest this exact map and native output
   // contract. Until available, existing unresolved counters remain explicit.
   const birthLighting=(window.HaloHost||window.parent).HaloNativeParticleLighting;
@@ -4800,12 +4979,13 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
   if(beamState?.sourceMapHash===shotMapHash&&beamState.nativeBeamStateValidated===true&&typeof beamState.sample==='function')replayOverlays.nativeShots.setBeamStateProvider(context=>beamState.sample({...context,mapHash:shotMapHash}));
   await bipedCollisionReady;
   if(shotProfile&&(window.HaloHost||window.parent).HALO_REPLAY){
-   const mapShots={shots:(window.HaloHost||window.parent).HALO_REPLAY.shots||[],weapons:shotAssets.weapons,projectileAssets:bipedCollision?.projectiles??null,machineSegment:(a,b,tick)=>nativeMachineCollision()?.segment(a,b,tick)??null};
+   const mapShots={shots:(window.HaloHost||window.parent).HALO_REPLAY.shots||[],tracks:(window.HaloHost||window.parent).HALO_REPLAY.tracks||[],weapons:shotAssets.weapons,projectileAssets:bipedCollision?.projectiles??null,machineSegment:(a,b,tick)=>nativeMachineCollision()?.segment(a,b,tick)??null};
    nativeImpactScene?.setMapShotSource(mapShots);
    // Surface impacts start at the native firing rays: the recorded shots (replay-overlays.js
-   // recordedShots) and the recorder shots, except shots whose damage reached a unit (unitHit).
-   replayOverlays.onShotInputs=overlays=>{const recorded=overlays.recordedShots??mapShots.shots,rays=(overlays.recorderShots||[]).filter(s=>s.nativeRay&&!s.unitHit);
-    nativeImpactScene?.setMapShotSource(rays.length||recorded!==mapShots.shots?{...mapShots,shots:[...recorded,...rays]}:mapShots);};
+   // recordedShots) and the recorder shots; a round whose damage reached a unit (unitHit) leaves none, its pellets may.
+   replayOverlays.onShotInputs=overlays=>{const recorded=overlays.recordedShots??mapShots.shots,rays=(overlays.recorderShots||[]).filter(s=>s.nativeRay);
+    const rounds=overlays.localProjectiles?.mapRounds?.()??[];
+    nativeImpactScene?.setMapShotSource(rays.length||rounds.length||recorded!==mapShots.shots?{...mapShots,shots:[...recorded,...rays],rounds}:mapShots);};
    replayOverlays.onShotInputs(replayOverlays);
   }
  }
@@ -4870,6 +5050,8 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
   }catch(error){eliteWeaponBundles.clear();console.error('Elite first-person assets failed',error);window.slicePreview.eliteFirstPerson={status:'failed',reason:String(error?.message??error)};}
   animationSources.clear();
   markStartupStage('native-capture-seats');
+  // The first composed frame (embed-boot.js HaloEmbedFrame): everything above ran without it.
+  if(embedded){const waitedAt=performance.now();await window.HaloEmbedFrame;window.slicePreview.firstFrameWaitMs=performance.now()-waitedAt;}
   const slice=embedded?(window.HaloHost||window.parent).HaloAnimatedInput.frame:await fetch('slice.json').then(r=>r.json());data=slice;activateWeapon(data.weaponProfile);
    const armorIndex=await load('armor-customization-index.json'),armorFile=armorIndex.maps?.[mapData.sourceMapHash];
    armorCustomization=armorFile?await load(armorFile):null;
@@ -5014,7 +5196,7 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
  window.addEventListener('pagehide',()=>{for(const actor of actors){actor.capsuleShield?.dispose();actor.capsule.dispose();}},{once:true});
  $('name').textContent=data.tracks.find(t=>t.id===data.focusTrack).name;$('source').textContent=`Film clock ${data.start}\u2013${data.end} \u00b7 ${(data.start/60).toFixed(1)}\u2013${(data.end/60).toFixed(1)} s \u00b7 60 Hz`;
  $('loading').remove();if(embedded){playing=false;view=data.orbitCamera?'orbit':data.followCamera?'follow':data.mode==='death'?'third':'first';time=data.clock/60;assignReplayActors(data.tracks);}
-  const initialView=new URLSearchParams(location.search).get('view');if(['third','first','orbit'].includes(initialView))setView(initialView);resize();markStartupStage('initial-scene-compile');await compilePreparedScene(!!embedded);markStartupStage('complete');window.slicePreview.ready=true;
+  const initialView=new URLSearchParams(location.search).get('view');if(['third','first','orbit'].includes(initialView))setView(initialView);resize();markStartupStage('initial-scene-compile');scheduleFirstPersonWarm();await compilePreparedScene(!!embedded);markStartupStage('complete');window.slicePreview.ready=true;window.HaloEmbedPreload?.release();
  window.slicePreview.setReplayFrame=frame=>{if(!embedded)throw Error('Not an embedded renderer');hasReplayFrame=true;data=frame;if(frame.preparationRequired&&frame.playerModels!==false&&frame.nativePoseIdentity&&!physicsBake&&!physicsBackendPending)queueMicrotask(()=>ensurePhysicsBackend((window.HaloHost||window.parent).HALO_REPLAY).catch(()=>{}));
   const frameMapHash=frame.nativePoseIdentity?.mapSha256??mapData.sourceMapHash;
   if(frameMapHash!==mapData.sourceMapHash)window.slicePreview.vehicleSeatResourceStatus={status:'failed',mapSha256:frameMapHash,
@@ -5069,7 +5251,8 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
  window.slicePreview.exportEnvironmentSupport=()=>exportEnvironmentModels(replayOverlays?.environment?.models);
  // Device machines as player support (actor-pose.js nativeMotionEntry): the sim worker rebuilds the rows from this export.
  window.slicePreview.machineSupportKey=()=>machineSupportKey();
- window.slicePreview.exportMachineSupport=()=>{if(!machineSupportRows())return null;const rows=exportMachineCollision(machineScene);rows.physics=machineCollision.exportPhysics();return rows;};
+ window.slicePreview.exportMachineSupport=()=>{const placed=placedPhysicsSupport(),rows=machineSupportRows()?exportMachineCollision(machineScene):null;if(!rows&&!placed)return null;const out=rows??{rows:[]};if(rows)out.physics=machineCollision.exportPhysics();if(placed)out.placed={positions:placed.positions,key:placed.key};return out;};
+window.slicePreview.placedSupport=()=>placedSupportState?.status??null;
  window.slicePreview.poseWorker=workerPoseStats;
  window.slicePreview.weaponIk=()=>({...weaponIkStats,loaded:!!weaponIkTable,actors:actors.filter(a=>a.track&&a.weaponIk).map(a=>({trackId:a.track.id,...a.weaponIk}))});
  // Native player motion in the worker (frame-boot.js schedule/onmessage): the watched lives and the shipped rows.

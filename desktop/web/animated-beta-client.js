@@ -38,8 +38,6 @@
     cancelPreparation(options) { post({type: 'command', name: 'cancelPreparation', args: options ? [options] : []}); },
     physicsPreparationIdentity() { return api.physicsIdentity; },
     missingPreparedDeaths() { return api.missing; },
-    // Another player's first-person tile of the presented tick: {bitmap: ImageBitmap|null, info}.
-    drawTile(playerId) { return request('drawTile', {playerId}); },
     frameOp(op, args) { return request('frame-op', {op, args}); }
   };
   window.HaloAnimatedFrameApi = () => api;
@@ -260,8 +258,11 @@
       case 'event': window.dispatchEvent(new CustomEvent(m.name, {detail: m.detail ?? null})); break;
       case 'response': { const r = requests.get(m.id); if (!r) return; requests.delete(m.id); m.ok ? r.resolve(m.value) : r.reject(Error(m.error || 'frame request failed')); break; }
       case 'response-progress': requests.get(m.id)?.onProgress?.(m.progress); break;
+      // The frame asks for the film decode running in this page instead of decoding it again (library.js shareDecode).
+      case 'share-decode': { const port = event.ports?.[0]; if (port) { if (!window.HaloLibrary?.shareDecode) port.postMessage({unavailable: true}); else window.HaloLibrary.shareDecode(m.cacheKey, port); } break; }
       case 'tile': { const multi = window.HaloMultiView; if (!multi) return; multi.tileDrawn(m.id, m.bitmap ? {surfaceLayers: () => [m.bitmap]} : null, m.info || {}); break; }
-      case 'effect-sounds': window.HaloReplayAudio?.setEffectSounds?.(m.schedule); break;
+      // The frame may live on its own host, which this page must not fetch from (connect-src 'self'); the same scene files are served here under the same path.
+      case 'effect-sounds': { const samples = m.schedule?.samples && Object.fromEntries(Object.entries(m.schedule.samples).map(([id, s]) => [id, {...s, url: new URL(s.url, location.href).pathname}])); window.HaloReplayAudio?.setEffectSounds?.(samples ? {...m.schedule, samples} : m.schedule); break; }
       case 'boot': if (m.stage === 'ready') { booted = true; hooks.invalidate?.(); } else if (m.stage === 'error') { bootError = m.message; console.error('3D frame boot failed: ' + m.message, m.stack ?? ''); hooks.invalidate?.(); } break;
       case 'frame-error': console.error('3D frame (' + (m.where || 'frame') + '): ' + m.message, m.stack ?? ''); break;
     }
@@ -350,6 +351,8 @@
     isolated: flagOn,
     tiles,
     // Start the frame before the page's own decode so both decodes run in parallel.
+    // Background decode of another catalog film into the frame's own cache (frame-boot.js 'prefetchFilm').
+    prefetchFilm(filmId) { if (flagOn() && filmId) post({type: 'command', name: 'prefetchFilm', args: [String(filmId)]}); },
     preload({filmId, stage: stageElement}) { if (!flagOn() || !filmId || !stageElement) return null; stage = stageElement; return createFrame(filmId, stageElement); },
     attach(replayValue, mapValue, stageElement, hooksValue = {}) {
       replay = replayValue; map = mapValue; stage = stageElement; hooks = hooksValue;

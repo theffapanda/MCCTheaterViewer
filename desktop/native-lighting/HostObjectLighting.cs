@@ -165,7 +165,8 @@ namespace MCCTheaterViewer.NativeLighting
         int CubeOf(int index, out bool fallback)
         {
             fallback = index < 0 || (r.PickableCubes != null && !r.PickableCubes.Contains(index) && r.UnexportableOutsideCubes.Contains(index));
-            // The host holds the scene's indexed cubes only (the default dynamic cube is not loaded): a fallback has no cube here.
+            // -1 = the default dynamic cube (shadersdefault_bitmapsitmapsdefault_dynamic_cube_map), which the host map scene holds
+            // under key -1 (NativeRenderer reflections.defaultDynamicCube); an object never draws without a cube.
             return fallback ? -1 : index;
         }
 
@@ -329,7 +330,8 @@ namespace MCCTheaterViewer.NativeLighting
             {
                 int flags2 = (int)o[163];
                 float blend = cached?.ReflectionBlend ?? 1; int c0 = cached?.ReflectionCube ?? -1, c1 = cached?.ReflectionCube1 ?? -1; bool need0 = blend > 0, need1 = blend < 1;
-                if ((!need0 || c0 >= 0) && (!need1 || c1 >= 0) && (c0 >= 0 || c1 >= 0)) { o[112] = c0 >= 0 ? c0 : c1; o[113] = c1 >= 0 ? c1 : c0; o[111] = blend; flags2 |= MaterialFlag2Environment; }
+                // 288304: a missing or unusable cube binds the default dynamic cube (-1 here, the scene's key -1); the environment term is never dropped.
+                if (cached != null && cached.Error == null) { o[112] = c0; o[113] = need1 ? c1 : c0; o[111] = blend; flags2 |= MaterialFlag2Environment; }
                 else { flags2 &= ~MaterialFlag2Environment; if (cached != null && cached.Error == null) Cover("reflection", cached.EnvironmentSelection != null ? "Native cube pair not exported or not held by the host" : "No supported cube at the subject's cluster"); }
                 o[163] = flags2;
             }

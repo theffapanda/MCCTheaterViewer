@@ -185,9 +185,10 @@ export function mapHitCreations({dispatch,projectile,projectileAssets,hit,key,id
  if(response!==0&&response!==1&&response!==3)unresolved.push('projectile-after-response-not-followed');
  const incidence=approachSpeed(hit,speed);
  if(!(incidence>.25))return {status:'native',reason:'grazing-incidence',records:[],material,response};
- unresolved.push(row.scaleEffectsBy===1?'scale-a-by-angle':'scale-a-by-damage');
+ // Scale A as for an object hit (objectHitCreations): 1 by damage, the value a round starts from; by angle stays unknown.
+ const byAngle=row.scaleEffectsBy===1;unresolved.push(byAngle?'scale-a-by-angle':'scale-a-damage-falloff-not-applied');
  const records=[],base={key,eventType:'weapon-fire-map-hit',projectileTagIndex:projectile.tagIndex,position:hit.position.slice(),positionSpace:'map',
-  direction:hit.direction.slice(),normal:hit.normal.slice(),scaleA:null,scaleB:0,materialType:material,response,approximate:true,unresolved};
+  direction:hit.direction.slice(),normal:hit.normal.slice(),scaleA:byAngle?null:1,scaleB:0,materialType:material,response,approximate:true,unresolved};
  const push=(slot,tag)=>records.push({...base,id:`${id}:${records.length}`,slot,effectTag:tag,rngKey:`${id}:${records.length}`});
  for(const e of objectHitTags(dispatch,projectile,material,response,flags,true))push(e.slot,e.tag);
  return {status:'approximate',records,unresolved,material,response,type};

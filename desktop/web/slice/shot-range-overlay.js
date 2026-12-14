@@ -40,7 +40,6 @@ export function shotRangeRecord(shot,barrel,{clipDistance=null,targetPosition=nu
  return {key:[shot.clock,shot.order??0],lifetime:shot.lifetime??null,weaponTagIndex:shot.weaponTagIndex??null,origin,direction,range,distance,end:at(distance),outcome,inconsistent,targetUnresolved,approximate:shot.approximate!==false};
 }
 
-const RAY=[.49,.86,1],EXPIRED=[1,.42,.37],RING=[1,.84,.43];
 function perpendiculars(direction){
  const seed=Math.abs(direction[2])<.9?[0,0,1]:[1,0,0];
  const a=[direction[1]*seed[2]-direction[2]*seed[1],direction[2]*seed[0]-direction[0]*seed[2],direction[0]*seed[1]-direction[1]*seed[0]],al=Math.hypot(...a),u=a.map(x=>x/al);
@@ -49,31 +48,8 @@ function perpendiculars(direction){
 
 // Schematic states for HaloProjectiles.mesh: one ray per round, a cross where a round ended at
 // its maximum range. `shots` is sorted by clock; resolve(shot) -> shotRangeRecord or null.
-export function shotRangeStates(shots,clock,order,resolve,{rate=60,seconds=.8,cross=.35}={}){
- const duration=seconds*rate,states=[];let lo=0,hi=shots?.length||0;
- while(lo<hi){const mid=(lo+hi)>>>1;if(shots[mid].clock<=clock)lo=mid+1;else hi=mid;}
- for(let i=lo-1;i>=0&&clock-shots[i].clock<duration;i--){
-  const shot=shots[i];if(shot.clock===clock&&(shot.order??0)>order)continue;
-  const record=resolve(shot);if(!record)continue;
-  const fade=1-(clock-shot.clock)/duration,expired=record.outcome==='expired',tint=(expired?EXPIRED:RAY).map(v=>v*(.25+.75*fade));
-  states.push({tracer:true,halfWidth:.03,range:record,position:record.end,trail:[record.origin,record.end],color:tint});
-  if(expired){
-   const [u,v]=perpendiculars(record.direction);
-   for(const [a,b]of [[1,1],[1,-1]]){
-    const offset=u.map((x,j)=>(x*a+v[j]*b)*cross);
-    states.push({tracer:true,halfWidth:.03,position:record.end,trail:[record.end.map((x,j)=>x-offset[j]),record.end.map((x,j)=>x+offset[j])],color:tint});
-   }
-  }
- }
- return states;
-}
 
 // Horizontal circle at a weapon's maximum range around its holder.
-export function rangeRingState(center,range,segments=96){
- if(!finite3(center)||!(range>0)||!Number.isFinite(range))return null;
- const trail=[];for(let i=0;i<=segments;i++){const angle=i*Math.PI*2/segments;trail.push([center[0]+range*Math.cos(angle),center[1]+range*Math.sin(angle),center[2]]);}
- return {tracer:true,halfWidth:.03,position:center,trail,color:RING,rangeRing:range};
-}
 
 export function countOutcomes(records){
  const counts={object:0,surface:0,expired:0,inconsistent:0,targetUnresolved:0};

@@ -1,6 +1,6 @@
 import * as T from './three.module.js';
 import {NativeBodyEvaluator} from './native-body-evaluator.js';
-import {bodyActionLabel,actionClipSeconds,actionLayerWeight} from './animations.js';
+import {bodyActionLabel,bodyActionLabels,bodyActionBlendWeight,actionClipSeconds,actionLayerWeight} from './animations.js';
 
 // Elite third-person actions (throw, melee, reload, fire, ready, put away) on the installed multiplayer
 // Elite graph (desktop/tools/build-elite-body-actions.cjs). Routes come from the dervish mode tree; clip
@@ -19,18 +19,21 @@ export class EliteBodyActions {
  }
  matches(rig){const bones=rig?.data?.bones;return bones?.length===this.nodes.length&&bones.every((b,i)=>b.name===this.nodes[i].name&&b.parent===this.nodes[i].parent);}
  // The stance's routes, then combat's (reconstruction: the native lookup stays inside the mode).
- // A second melee strike without its own clip plays the first.
+ // A melee strike without its own clip follows the engine's retry order (animations.js bodyActionLabels):
+ // melee_strike_1, then the plain melee action, which on this graph is a full-body Base clip.
  route(action,mode='combat'){
   const routes=this.bundle.routes[action?.profileId];if(!routes)return null;
-  const label=bodyActionLabel(action),labels=label==='melee_strike_2'?[label,'melee_strike_1']:[label];
+  const labels=bodyActionLabels(action);
   for(const m of mode==='combat'?['combat']:[mode,'combat'])for(const l of labels){const id=routes[m]?.[l];if(id!=null)return {id,label:l,mode:m,...this.bundle.clips[id]};}
   return null;
  }
  layered(base,action,mode){
   const route=this.route(action,mode);if(!route)return null;
   const frame=actionClipSeconds(action,route.frames/30,route.markers)*30;
-  const pose=this.evaluator.layer(base,{id:route.id,frame,weight:actionLayerWeight(action),objectSpaceParents:true});
-  if(action.blendFrom&&action.age<.06)mix(pose,this.layered(base,action.blendFrom,mode)?.pose??base,1-smooth(action.age/.06));
+  const weight=actionLayerWeight(action);
+  const pose=route.animationType==='Base'?mix(this.evaluator.clone(base),this.evaluator.base(base,route.id,frame),weight):this.evaluator.layer(base,{id:route.id,frame,weight,objectSpaceParents:true});
+  const blend=action.blendFrom?bodyActionBlendWeight(action):1;
+  if(blend<1)mix(pose,this.layered(base,action.blendFrom,mode)?.pose??base,1-blend);
   return {pose,route,frame};
  }
  // Layers the action over the pose already written to the rig's bones.

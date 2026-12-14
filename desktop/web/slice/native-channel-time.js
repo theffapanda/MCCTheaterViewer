@@ -46,5 +46,4 @@ export function nativeSilentSetFrame(channel,asset,requestedFrame){
   stateFlags|=0x18;
   return {...channel,frame,ratio,stateFlags,currentFrameEvents:0};
 }
-export function nativeSilentSetNormalized(channel,asset,phase){return nativeSilentSetFrame(channel,asset,nativeNormalizedRequestedFrame(asset,phase));}
 const nativeChannelTimeProvenance=Object.freeze({dllSha256:'B209D8454B12DC77E54CCD2C9924EC8D44B8619D21CF98E36FFAF601E67EFB63',silentSetFrameRva:'0x26B1A0',silentNormalizedRva:'0x26B250',temporalRequestedFrameRva:'0x26B840',eventfulNormalizedRequestRva:'0x26B8CC',limitations:'No goal resolution, phase driver, eventful26B294 completion, looping variant selection or render-time substitution.'});

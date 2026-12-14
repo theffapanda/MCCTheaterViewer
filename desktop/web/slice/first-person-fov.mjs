@@ -3,12 +3,6 @@
 // (Viewer preference only; see NATIVE_CAMERA.defaultHorizontalFov for the dll fallback.)
 export const DEFAULT_HORIZONTAL_FOV_DEGREES = 2 * Math.atan(Math.tan(70 * Math.PI / 360) * 16 / 9) * 180 / Math.PI;
 
-export function horizontalToVerticalFovDegrees(horizontalDegrees, aspect) {
- if (!Number.isFinite(horizontalDegrees) || horizontalDegrees <= 0 || horizontalDegrees >= 180) throw new RangeError('Horizontal FOV must be between 0 and 180 degrees');
- if (!Number.isFinite(aspect) || aspect <= 0) throw new RangeError('Camera aspect must be positive');
- return 2 * Math.atan(Math.tan(horizontalDegrees * Math.PI / 360) / aspect) * 180 / Math.PI;
-}
-
 // ---------------------------------------------------------------------------------------
 // Native world and first-person (foreground) projections, halo3.dll sha256 b209d845...efb63.
 //

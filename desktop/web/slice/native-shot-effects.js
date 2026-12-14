@@ -10,21 +10,37 @@ import {contrailPropertyEligibility,nativeTracerEligibility} from './contrail-in
 import {contrailShotCadence} from './contrail-shot-cadence.js';
 import {contrailOrigin,recordedHitSegment} from './native-projectile-origin.js';
 const Native=globalThis.HaloNativeFunctions;
+// Time buckets (12-11): the film's shots and recorded paths, each listed in every 120-tick bucket its contrails can be alive in, in
+// film order. A frame visits one bucket instead of every shot and path of the film; the per-item checks below still decide, so the
+// visited set and its order are those of the full walk.
+const BUCKET=120;
+function timeBuckets(count,interval){const buckets=new Map();for(let n=0;n<count;n++){const span=interval(n);if(!span)continue;const lo=Math.floor(span[0]/BUCKET),hi=Math.floor(span[1]/BUCKET);if(!(hi-lo<1e6))return null;for(let b=lo;b<=hi;b++){let list=buckets.get(b);if(!list)buckets.set(b,list=[]);list.push(n);}}return buckets;}
+const NO_ITEMS=[];
+// Effects move step 3 (12-11): in the host view the host builds the ribbon vertices (NlContrails.cs) from one f64 record per contrail:
+// 0-2 origin, 3-5 unit direction, 6 distance, 7 path offset, 8-10 eye, 11 size, 12 cos, 13 sin, 14-16 colour x intensity, 17 alpha,
+// 18 edge alpha, 19 time, 20 segments, 21 strips, 22 shape (0 other, 1 aligned ribbon, 2 cross, 3 ngon), 23 sides, 24-25 tiling,
+// 26-27 scroll, 28 origin faded, 29 cutoff, 30 range, 31 0, then per ngon corner k (0..sides) {shift x, shift y, uv offset}.
+// HaloPrototype.hostContrails=false keeps the browser vertices; hostContrailCheck=true sends both (the host compares).
+const CONTRAIL_WORDS=32,ngonTables=new Map();let contrailRevision=0;
+function ngonTable(sides){let t=ngonTables.get(sides);if(!t){t=[];for(let k=0;k<=sides;k++){const {shift,uvOffset}=contrailSection('Ngon',sides,k,0);t.push(shift[0],shift[1],uvOffset);}ngonTables.set(sides,t);}return t;}
 
 // Instantaneous source contrails decorate a firing ray; they are not bullet bodies.
 export class NativeShotEffects {
  constructor(scene){this.group=new T.Group();scene.add(this.group);this.instances=new Map();this.phases=new WeakMap();this.nativeStarts=new WeakMap();this.nativeHits=new WeakMap();this.materialPools=new Map();this.idleMaterials=0;this.beams=new NativeBeamEffects(this.group);registerEffectOwner(this);}
  // Native view (native-effect-meshes.js): the contrail and beam meshes of the presented tick.
- nativeEffectMeshes(out){for(const item of this.instances.values())out.push({geometry:item.geometry,material:item.material,root:item.mesh});for(const item of this.beams.instances.values())out.push({geometry:item.geometry,material:item.material,root:item.mesh});}
+ nativeEffectMeshes(out){for(const item of this.instances.values())out.push(item.program?{geometry:item.programCheck?item.geometry:null,key:item.geometry,material:item.material,root:item.mesh,program:item.program,vertexCount:item.programCount,revision:item.programCheck?undefined:item.programRevision}:{geometry:item.geometry,material:item.material,root:item.mesh});for(const item of this.beams.instances.values())out.push({geometry:item.geometry,material:item.material,root:item.mesh});}
  // Contrail start of a shot with a native firing ray: the barrel depth comes from a presented
  // third-person weapon (barrelDepth, set by the slice). A start taken from another frame or actor
  // is replaced once the shooter is presented holding the fired weapon; that one is kept.
  nativeContrailStart(shot){
-  const start=this.nativeStarts.get(shot);if(start?.source==='shooter-presented')return start;
+  const start=this.nativeStarts.get(shot);if(start?.source==='shooter-presented'&&start.final)return start;
+  const presented=this.shotRay?.(shot)??{ray:shot.nativeRay,final:true};
+  // Only the eye can still improve (the shooter's simulated position): nothing to measure until it has.
+  if(start?.source==='shooter-presented'&&!presented.final)return start;
   const depth=this.barrelDepth?.(shot);
-  if(!depth||!Number.isFinite(depth.depth)||start&&depth.source!=='shooter-presented')return start??null;
-  const clip=this.clipRay?(o,d,m)=>this.clipRay(new T.Vector3(...o),new T.Vector3(...d),m):null,{origin,clamped}=contrailOrigin(shot.nativeRay,depth.depth,clip);
-  const next={origin,clamped,depth:depth.depth,poseClock:depth.poseClock,source:depth.source??null};this.nativeStarts.set(shot,next);return next;
+  if(!depth||!Number.isFinite(depth.depth)||start&&depth.source!=='shooter-presented'&&!(presented.final&&!start.final))return start??null;
+  const clip=this.clipRay?(o,d,m)=>this.clipRay(new T.Vector3(...o),new T.Vector3(...d),m):null,{origin,clamped}=contrailOrigin(presented.ray,depth.depth,clip);
+  const next={origin,clamped,final:presented.final,depth:depth.depth,poseClock:depth.poseClock,source:depth.source??null};this.nativeStarts.set(shot,next);return next;
  }
  // A recorded hit record aims the projectile at its point (0x1803695E7): the trail runs from the
  // start to that point. The point (recordedHitPoint, set by the slice) is kept once resolved.
@@ -67,7 +83,29 @@ diffuseColor*=nativeTexel;`);};material.customProgramCacheKey=()=>`native-contra
  clear(){if(this.warmup)markEffectResourcesChanged();for(const item of this.instances.values()){item.geometry.dispose();item.material.dispose();this.group.remove(item.mesh);}this.instances.clear();for(const mesh of this.warmup?.children||[]){mesh.geometry.dispose();mesh.material.dispose();}this.warmup?.removeFromParent();this.warmup=null;this.beams.clear();for(const idle of this.materialPools.values())for(const material of idle)material.dispose();this.materialPools.clear();this.idleMaterials=0;this.phases=new WeakMap();this.nativeStarts=new WeakMap();this.nativeHits=new WeakMap();}
  setBeamStateProvider(provider){this.beams.setStateProvider(provider);this.beams.reconstructed=false;}
  remove(key,item){item.geometry.dispose();this.releaseMaterial(item.layer,item.material);this.group.remove(item.mesh);this.instances.delete(key);}
+ // The paths to visit this tick: the decoded film paths (tracks.replay, immutable) from their time bucket, then every other path
+ // (local paths, rebuilt per tick). Null: walk all.
+ trackBuckets(tracks,projectileTags,clock){
+  const replay=tracks?.replay;if(!Array.isArray(replay)||tracks.replayCount!==replay.length)return null;
+  let index=this.trackIndex;
+  if(!index||index.replay!==replay||index.length!==replay.length||index.data!==this.data||index.tags!==projectileTags){
+   // Alive from its start tick until its last point plus its longest trail life; the start, last point and barrel are read again below.
+   const buckets=timeBuckets(replay.length,n=>{const t=replay[n],barrel=this.data?.projectiles?.[projectileTags?.[t.tagIndex]],last=t.positions?.[t.positions.length-1];
+    if(!barrel||barrel.instantaneous||!last||!barrel.contrails?.length)return null;const life=Math.max(...barrel.contrails.map(layer=>layer.life));
+    return Number.isFinite(t.start?.[0])&&Number.isFinite(last[0])&&Number.isFinite(life)?[t.start[0],Math.max(t.start[0],last[0]+60*life)]:[-Infinity,Infinity];});
+   index=this.trackIndex={replay,length:replay.length,data:this.data,tags:projectileTags,buckets,list:[]};
+  }
+  if(!index.buckets)return null;
+  const list=index.list;list.length=0;for(const n of index.buckets.get(Math.floor(clock/BUCKET))||NO_ITEMS)list.push(replay[n]);
+  for(let n=replay.length;n<tracks.length;n++)list.push(tracks[n]);return list;
+ }
  update(shots,clock,order,camera,tracks,projectileTags,firstPersonLifetime=null,firstPersonMuzzle=null){
+  // Check (HaloPrototype.shotIndexCheck): the full walk and the indexed walk name the same contrails in the same order.
+  if(window.HaloPrototype?.shotIndexCheck===true&&!this.checking){this.checking=true;try{
+   this.forceFull=true;this.update(shots,clock,order,camera,tracks,projectileTags,firstPersonLifetime,firstPersonMuzzle);const full=this.commandIds;this.forceFull=false;
+   const result=this.update(shots,clock,order,camera,tracks,projectileTags,firstPersonLifetime,firstPersonMuzzle),fast=this.commandIds;
+   const c=window.haloShotIndexCheck??={frames:0,commands:0,differ:0,sample:null};c.frames++;c.commands+=full.length;if(full.length!==fast.length||full.some((id,n)=>id!==fast[n])){c.differ++;c.sample??={clock,full:full.slice(0,8),fast:fast.slice(0,8)};}
+   return result;}finally{this.checking=false;this.forceFull=false;}}
   const active=new Set();let visible=0,recorded=0,approximate=0,firstPersonVisible=0,nativeOrigins=0,pendingDepth=0,hitEnds=0;const commands=[],inputDiagnostics=[],depthSources={};
   // Replay shot arrays are immutable after decoding. Cache the lifetime barrel
   // ordinals, including invisible rounds, so seek/reverse retains tracer phase.
@@ -80,9 +118,13 @@ diffuseColor*=nativeTexel;`);};material.customProgramCacheKey=()=>`native-contra
     const cadence=contrailShotCadence(this.data,barrel);if(ordinal%cadence.interval!==cadence.interval-1)continue;
     maximumLife=Math.max(maximumLife,...barrel.contrails.map(layer=>layer.life));entries.push({shot,barrel,cadence});
    }
-   sequence={length:shots.length,data:this.data,tags:this.weaponTags,entries,maximumLife};this.phases.set(shots,sequence);
+   // Alive while 0<=age<maximumLife: clock in [shot.clock, shot.clock+60*maximumLife).
+   const buckets=timeBuckets(entries.length,n=>Number.isFinite(entries[n].shot.clock)?[entries[n].shot.clock,entries[n].shot.clock+60*maximumLife]:null);
+   sequence={length:shots.length,data:this.data,tags:this.weaponTags,entries,maximumLife,buckets,finite:entries.every(e=>Number.isFinite(e.shot.clock))};this.phases.set(shots,sequence);
   }
-  for(const {shot,barrel,cadence} of sequence?.entries||[]){
+  const fullWalk=window.HaloPrototype?.shotIndexOff===true||this.forceFull===true;
+  const live=!fullWalk&&sequence?.buckets&&sequence.finite?(sequence.buckets.get(Math.floor(clock/BUCKET))||NO_ITEMS):null;
+  for(let k=0,n=live?live.length:sequence?.entries.length||0;k<n;k++){const {shot,barrel,cadence}=sequence.entries[live?live[k]:k];
    const age=(clock-shot.clock)/60;if(age<0||age>=sequence.maximumLife||shot.clock===clock&&shot.order>order)continue;
    // A native firing ray starts at its fires-from-camera origin in every view; the
    // first-person muzzle substitute applies only to shots without one.
@@ -102,7 +144,8 @@ diffuseColor*=nativeTexel;`);};material.customProgramCacheKey=()=>`native-contra
    }
   }
   const P=(window.HaloHost||window.parent).HaloPlayback;
-  for(const track of tracks||[]){
+  const trackList=fullWalk?null:this.trackBuckets(tracks,projectileTags,clock);
+  for(let k=0,n=trackList?trackList.length:tracks?.length||0;k<n;k++){const track=trackList?trackList[k]:tracks[k];
    const barrel=this.data?.projectiles?.[projectileTags?.[track.tagIndex]];if(!barrel||barrel.instantaneous||!P.beforeOrAt(track.start,clock,order))continue;
    // No recorded segment can contribute after its final point plus the longest
    // authored trail lifetime. Avoid walking all expired film paths every frame.
@@ -118,6 +161,7 @@ diffuseColor*=nativeTexel;`);};material.customProgramCacheKey=()=>`native-contra
     commands.push({id:'track:'+track.datum+':'+track.start.join(':')+':'+layerIndex+':'+i,layer,barrel,age:(clock-(lo+hi)/2)/60,origin,direction,distance,pathOffset:offset+segmentLength*(lo-a[0])/(b[0]-a[0]),recorded:!track.reconstructed,approximate:!!track.reconstructed});
    }}
   }
+  if(this.checking)this.commandIds=commands.map(c=>c.id);
   const cameraBasis=(window.HaloHost||window.parent).HaloRenderer.basis(camera),view=new T.Vector3(cameraBasis[2],cameraBasis[5],cameraBasis[8]),normalizedView=view.clone().normalize(),eye=new T.Vector3(...(camera.center||[0,0,0])).addScaledVector(view,camera.safeDistance??camera.distance??0);
   for(const command of commands){
     const {id,layer,barrel,age}=command;active.add(id);if(command.recorded)recorded++;else visible++;if(command.approximate)approximate++;
@@ -146,6 +190,17 @@ diffuseColor*=nativeTexel;`);};material.customProgramCacheKey=()=>`native-contra
     if(command.firstPerson&&alpha*edgeFade>0)firstPersonVisible++;
     const positions=item.positions??=[],colors=item.colors??=[],uvs=item.uvs??=[];positions.length=colors.length=uvs.length=0;const segments=Math.max(1,Math.ceil(distance*layer.emissionRate/Math.max(barrel.initialVelocity,1))),strips=layer.shape==='Cross'?2:layer.shape==='Ngon'?layer.ngonSides:1;
     const turns=value(3)*Math.PI*2,cos=Math.cos(turns),sin=Math.sin(turns),red=color[0]*intensity,green=color[1]*intensity,blue=color[2]*intensity;
+    if(hostView&&window.HaloPrototype?.hostContrails!==false){
+     const sides=layer.shape==='Ngon'?layer.ngonSides:0;if(layer.shape==='Ngon'&&(!Number.isInteger(sides)||sides<3))throw Error('Invalid native contrail ngon side count');
+     const words=CONTRAIL_WORDS+(sides?(sides+1)*3:0),p=item.program?.length===words?item.program:(item.program=new Float64Array(words)),t=layer.tiling,sc=layer.scroll;
+     p[0]=origin.x;p[1]=origin.y;p[2]=origin.z;p[3]=direction.x;p[4]=direction.y;p[5]=direction.z;p[6]=distance;p[7]=command.pathOffset||0;p[8]=eye.x;p[9]=eye.y;p[10]=eye.z;
+     p[11]=size;p[12]=cos;p[13]=sin;p[14]=red;p[15]=green;p[16]=blue;p[17]=alpha;p[18]=edgeAlpha;p[19]=clock/60;p[20]=segments;p[21]=strips;
+     p[22]=layer.shape==='AlignedRibbon'?1:layer.shape==='Cross'?2:layer.shape==='Ngon'?3:0;p[23]=sides;p[24]=t?.X??t?.I??1;p[25]=t?.Y??t?.J??1;p[26]=sc?.X??sc?.I??0;p[27]=sc?.Y??sc?.J??0;
+     const faded=!!layer.appearanceFlags?.includes('OriginFaded');p[28]=faded?1:0;p[29]=faded?layer.originFadeCutoff:0;p[30]=faded?Math.max(layer.originFadeRange,1e-5):0;p[31]=0;
+     if(sides)p.set(ngonTable(sides),CONTRAIL_WORDS);
+     item.programCount=strips*segments*6;item.programRevision=-(++contrailRevision);item.programCheck=window.HaloPrototype?.hostContrailCheck===true;
+     if(!item.programCheck){item.geometry.setDrawRange(0,0);continue;}
+    }else item.program=null;
     const verticesAt=(along,strip)=>{const center=origin.clone().addScaledVector(direction,along),axes=contrailBasis(center,direction,eye,layer.shape==='AlignedRibbon');const rotated=[axes[0].clone().multiplyScalar(cos).addScaledVector(axes[1],sin),axes[0].clone().multiplyScalar(-sin).addScaledVector(axes[1],cos)];return [0,1].map(offset=>{const {shift}=contrailSection(layer.shape,layer.ngonSides,strip,offset);const point=center.clone().addScaledVector(rotated[0],shift[0]*size).addScaledVector(rotated[1],shift[1]*size);point.ribbonCenter=center;point.ribbonK=[(shift[0]*cos-shift[1]*sin)*size,(shift[0]*sin+shift[1]*cos)*size];return point;});};
     for(let strip=0;strip<strips;strip++)for(let i=0;i<segments;i++){
      const a=distance*i/segments,b=distance*(i+1)/segments,points=[...verticesAt(a,strip),...verticesAt(b,strip)];

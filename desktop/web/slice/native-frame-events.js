@@ -2,17 +2,6 @@
 const f=Math.fround;
 // 26AFDC chooses the greatest fixed13 component weight, ties retaining the
 // already selected additional component (primary wins only when greater).
-export function nativeDominantEventAnimation(primaryId,additionalIds,additionalWeights){
-  if(additionalIds.length!==2||additionalWeights.length!==2)throw Error('Two native additional components required');
-  let selected=primaryId,best=0,remaining=8192;
-  for(let i=0;i<2;i++){
-    const weight=additionalWeights[i];
-    if(!Number.isInteger(weight)||weight<0||weight>32767)throw Error('Invalid native fixed13 weight');
-    if(additionalIds[i]>=0&&weight>best){selected=additionalIds[i];best=weight;remaining=((remaining-weight)<<16)>>16;}
-  }
-  if(remaining>best)selected=primaryId;
-  return selected;
-}
 export function nativeMapEventFrame(sourceFrameCount,eventFrameCount,frame){
   if(!Number.isInteger(sourceFrameCount)||sourceFrameCount<1||!Number.isInteger(eventFrameCount)||eventFrameCount<1||!Number.isFinite(frame))throw Error('Missing native frame remapping input');
   return Math.min(f(eventFrameCount-1),Math.max(0,f(f(f(eventFrameCount)/f(sourceFrameCount))*f(frame))));

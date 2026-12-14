@@ -1,3 +1,4 @@
+import {imageLoaded} from './image-loaded.js';
 // Theater nameplate bar: ui\halox\director\observer_camera_list_screen (scn3; screen name
 // string id 0x800E3, MCCTheaterCapture native/NativeHud.cpp kScreenName) with list
 // "camera_list" and skin ui\halox\director\observer_camera_list_screen (skn3).
@@ -56,7 +57,7 @@ export class ObserverNameplate{
   this.tints=tints;
   this.font=window.HaloScoreboardBodyFont||(window.HaloHost||window.parent)?.HaloScoreboardBodyFont;
   if(!this.font)throw Error('Nameplate body font missing');
-  const glyphs=new Image();glyphs.src=this.font.atlas;await glyphs.decode();this.atlas=glyphs;
+  const glyphs=new Image();glyphs.src=this.font.atlas;await imageLoaded(glyphs);this.atlas=glyphs;
   this.kerning=new Map(this.font.kerning.map(([a,b,x])=>[a+':'+b,x]));
   const c=document.createElement('canvas');c.width=glyphs.width;c.height=glyphs.height;const x=c.getContext('2d');
   x.drawImage(glyphs,0,0);x.globalCompositeOperation='source-in';

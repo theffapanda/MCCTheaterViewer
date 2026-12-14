@@ -309,13 +309,14 @@
     static validate(e){
       if(!e)return;
       if(e.schema!=='mcc-map-effects/v1'||!Array.isArray(e.volumes)||!Array.isArray(e.particles)||(e.weather!==undefined&&!Array.isArray(e.weather))||e.volumes.length+e.particles.length+(e.weather?.length??0)>4096)throw Error('Invalid map effects');
+      if(e.placedLayers!==undefined&&(!Array.isArray(e.placedLayers)||e.placedLayers.length>4096||e.placedLayers.some(p=>typeof p?.id!=='string'||p.layer?.schema!=='halo3-native-equipment-layer/v1')))throw Error('Invalid placed effect layers');
       const vec=a=>Array.isArray(a)&&a.length===3&&a.every(Number.isFinite);
       for(const v of [...e.volumes,...e.particles]){
         if(!vec(v.origin)||!vec(v.direction)||Math.abs(Math.hypot(...v.direction)-1)>.01||!/^effect-\d+-\d+\.png$/.test(v.texture)||!Array.isArray(v.profiles)||v.profiles.length!==33)throw Error('Invalid effect emitter');
         const particle=e.particles.includes(v);
         if(v.profiles.some((p,i)=>!Array.isArray(p)||p.length!==(particle?8:7)||p.some(n=>!Number.isFinite(n)||n<0)||p[0]!==i/32||p[1]>1000||p[5]>1||p[6]>100))throw Error('Invalid effect profiles');
         if(particle&&v.blend!==undefined&&!MapEffects.BLENDS.includes(v.blend))throw Error('Invalid effect blend mode');
-        if(particle?(!Number.isFinite(v.life)||v.life<=0||v.life>120||!Number.isFinite(v.rate)||v.rate<=0||v.rate>120||!Number.isFinite(v.velocity)||!Number.isFinite(v.radius)||v.radius<0||v.radius>1000||!Number.isInteger(v.style)||v.style<0||v.style>5):(!Number.isFinite(v.length)||v.length<=0||v.length>1000))throw Error('Invalid effect dimensions');
+        if(particle?(!Number.isFinite(v.life)||v.life<=0||v.life>120||!Number.isFinite(v.rate)||v.rate<=0||v.rate>120||!Number.isFinite(v.velocity)||!Number.isFinite(v.radius)||v.radius<0||v.radius>1000||!Number.isInteger(v.style)||v.style<0||v.style>5&&v.style!==8&&v.style!==9):(!Number.isFinite(v.length)||v.length<=0||v.length>1000))throw Error('Invalid effect dimensions');
         if(!particle&&v.profileGeometry!==undefined&&(v.profileGeometry!=='h3-light-volume-profile/v1'||![v.profileDensity,v.profileLength,v.brightness].every(Number.isFinite)||v.profileDensity<0||v.profileLength<0))throw Error('Invalid native light volume profiles');
       }
       for(const w of e.weather??[]){
@@ -355,6 +356,12 @@ void main(){gl_FragDepth=nativeProjection?nativeDepthOutput.x/nativeDepthOutput.
       for(let corner=0;corner<4;corner++){const x=(corner===1||corner===2 ? .5 : -.5)*width,y=(corner>=2 ? .5 : -.5)*thickness;for(let axis=0;axis<3;axis++)points[corner][axis]=point[axis]+x*b0[axis]+y*b1[axis];}
       return out;
     }
+    // An effect attached to a scenario object the film's game mode did not create (environment.js placementInEngine).
+    absent(v){
+      const rule=globalThis.HaloEnvironment?.placementInEngine,replay=window.HaloHost?.HALO_REPLAY||window.HALO_REPLAY;if(!rule||!replay||!Number.isInteger(v.objectTag))return false;
+      if(v.absentFor!==replay){const [kind,index]=v.id.split(':');Object.defineProperties(v,{absentFor:{value:replay,writable:true,configurable:true},absentValue:{value:rule(replay,{kind,index:Number(index),tagIndex:v.objectTag})===false,writable:true,configurable:true}});}
+      return v.absentValue;
+    }
     draw(camera,bounds,options){
       this.scene.assertActive();
       // Quad construction consumes its temporary vectors synchronously. Retain
@@ -379,7 +386,10 @@ void main(){gl_FragDepth=nativeProjection?nativeDepthOutput.x/nativeDepthOutput.
         const required=batch.cursor+54;if(required>batch.vertices.length){let size=batch.vertices.length;while(size<required)size*=2;const grown=new Float32Array(size);grown.set(batch.vertices);batch.vertices=grown;}
         vertex(batch,a,0,va,pa);vertex(batch,b,1,va,pa);vertex(batch,c,1,vb,pb);vertex(batch,a,0,va,pa);vertex(batch,c,1,vb,pb);vertex(batch,d,0,vb,pb);
       };
-      for(const v of this.data.volumes){
+      // light_volume_fx default_vs: colour x V_ILLUM_EXPOSURE (exposure x the self-illumination factor); the pass applies the exposure.
+      tintScale=this.scene.nativeSceneOutput&&this.scene.nativeEmissiveExposure>0?this.scene.nativeEmissiveExposure:1;
+      for(const v of this.data.volumes){if(this.absent(v))continue;
+        if(options.planOnly&&v.profileGeometry)continue; // the host builds these per view (volumeMeshes)
         if(v.profileGeometry==='h3-light-volume-profile/v1'){
           const num=v.length*v.profileDensity,count=Math.trunc(num);if(count<=0||!(v.profileDensity>0))continue;
           const spacing=1/v.profileDensity,eye=add(camera.center,forward,camera.safeDistance||camera.distance||1),out=this.volumeProfileScratch??={};
@@ -397,10 +407,10 @@ void main(){gl_FragDepth=nativeProjection?nativeDepthOutput.x/nativeDepthOutput.
       // Film time gives deterministic seeking and pausing; map browsing uses a local animation clock.
       const time=Number.isFinite(options.effectTime)?options.effectTime:performance.now()/1000;
       const particleEye=add(camera.center,forward,camera.safeDistance||camera.distance||1);
-      const illumRatio=this.scene.nativeSceneOutput&&this.scene.exposure>0&&this.scene.nativeEmissiveExposure>0?this.scene.nativeEmissiveExposure/this.scene.exposure:1;
-      for(const e of this.data.particles){blendMode=e.blend??9;if(!blendModes&&blendMode!==9)continue;tintScale=blendModes&&MapEffects.selfIllumBlend(blendMode)&&Number.isFinite(illumRatio)?illumRatio:1;const count=Math.min(128,Math.max(1,Math.ceil(e.life*e.rate)));
+      const illumRatio=this.scene.nativeSceneOutput&&this.scene.nativeEmissiveExposure>0?this.scene.nativeEmissiveExposure:1;
+      for(const e of this.placedLayersShown?[]:this.data.particles){if(this.absent(e))continue;blendMode=e.blend??9;if(!blendModes&&blendMode!==9)continue;tintScale=blendModes&&MapEffects.selfIllumBlend(blendMode)&&Number.isFinite(illumRatio)?illumRatio:1;const count=Math.min(128,Math.max(1,Math.ceil(e.life*e.rate)));
         // These emitters move along direction*velocity; normalize(velocity) needs a speed.
-        const velocityBasis=e.style===2||e.style===3;if(velocityBasis&&!(Math.abs(e.velocity)>1e-8))continue;
+        const velocityBasis=e.style===2||e.style===3||e.style===9;if(velocityBasis&&!(Math.abs(e.velocity)>1e-8))continue;
         const motion=velocityBasis?unit(add(e.direction,e.direction,Math.sign(e.velocity)-1)):null;
         for(let i=0;i<count;i++){
           const age=((time/e.life+i/count)%1+1)%1,p=MapEffects.sample(e.profiles,age,profileSample);if(p[5]<.001||p[1]<.001)continue;
@@ -414,7 +424,9 @@ void main(){gl_FragDepth=nativeProjection?nativeDepthOutput.x/nativeDepthOutput.
           if(e.style===1){const view=unit(add(center,particleEye,-1));x=unit(cross(view,Math.abs(view[2])<.99?[0,0,1]:[1,0,0]));y=unit(cross(x,view));}
           else if(e.style===2||e.style===4){x=e.style===2?motion:[0,0,1];const perpendicular=cross(x,add(center,particleEye,-1)),length=Math.hypot(...perpendicular);if(length<1e-8)continue;y=add(perpendicular,perpendicular,1/length-1);}
           else if(e.style===3){x=unit(cross(motion,Math.abs(motion[2])<.99?[0,0,1]:[1,0,0]));y=cross(motion,x);}
-          else if(e.style===5){x=[1,0,0];y=[0,1,0];}
+          // particle_render_hlsl: 9 (velocity horizontal) lays u along the velocity and v in the horizontal plane; 8 (world) is world x, y.
+          else if(e.style===9){x=motion;y=unit(cross(Math.abs(motion[0])<.99?[1,0,0]:[0,0,1],motion));}
+          else if(e.style===5||e.style===8){x=[1,0,0];y=[0,1,0];}
           const w=p[1]*p[7],h=p[1],a=add(add(center,x,-w),y,-h),b=add(add(center,x,w),y,-h),c=add(add(center,x,w),y,h),d=add(add(center,x,-w),y,h);
           quad(e.texture,a,b,c,d,p,p);
         }
@@ -430,10 +442,10 @@ void main(){gl_FragDepth=nativeProjection?nativeDepthOutput.x/nativeDepthOutput.
       // flakes match native statistically (count, size, depth band, drift) only.
       blendMode=9;tintScale=1;
       const effectWeights=this.scene.nativeAtmosphereStatus?.effectWeights,weather=this.data.weather??[];let weatherQuads=0;
-      // Blend 9 uses V_ILLUM_EXPOSURE instead of the ordinary v_exposure.x.
-      // The common effect shader applies v_exposure.x later, so cancel it for
-      // authored weather before applying the resolved self-illumination value.
-      const weatherExposureRatio=this.scene.nativeSceneOutput?this.scene.nativeEmissiveExposure/this.scene.exposure:1;
+      // Blend 9 uses V_ILLUM_EXPOSURE, the frame exposure x the self-illumination
+      // factor (checked against MCC on Heretic's lifts, 12-13). The common effect
+      // shader applies the frame exposure later; the factor goes into the tint.
+      const weatherExposureRatio=this.scene.nativeSceneOutput?this.scene.nativeEmissiveExposure:1;
       if(this.scene.nativeSceneOutput&&weather.length&&(!Number.isFinite(this.scene.exposure)||this.scene.exposure<=0||!Number.isFinite(this.scene.nativeEmissiveExposure)||this.scene.nativeEmissiveExposure<=0||!Number.isFinite(weatherExposureRatio)))throw Error('Resolved native weather self-illumination exposure required');
       // CPU-only, opt-in visibility trace. These are submitted billboard bounds
       // and shader gains, not surviving pixels: the map depth, sprite texels,
@@ -490,8 +502,32 @@ void main(){gl_FragDepth=nativeProjection?nativeDepthOutput.x/nativeDepthOutput.
     // the batch texture by file (sRGB read = this pass's pow 2.2), colour = tint x texture, the batch's blend factors, exposure
     // by the 'surface' contract (the self-illumination ratio is already in the tint), no depth write, double sided. The quads
     // face the main view's camera; a multi-view tile draws the same quads. The map-bounds clip is not applied.
+    // Light volumes for the host, as slice/projectile-light-volumes.js hands a projectile's: every corner carries its profile (centre,
+    // direction, thickness / count, length / ratio / spacing) and the host builds the billboard from each view's eye, with the
+    // emissive exposure. The columns stand still, so the list is built once per film's placements.
+    volumeMeshes(out){
+      const replay=window.HaloHost?.HALO_REPLAY||window.HALO_REPLAY||null;
+      if(!this.volumeHosts||this.volumeHosts.replay!==replay){
+        const lists=new Map();
+        for(const v of this.data.volumes){
+          if(!v.profileGeometry||this.absent(v))continue;
+          const num=v.length*v.profileDensity,count=Math.trunc(num);if(count<=0||!(v.profileDensity>0))continue;
+          let list=lists.get(v.texture);if(!list)lists.set(v.texture,list=[]);const spacing=1/v.profileDensity;
+          for(let i=0;i<count;i++){
+            const p=MapEffects.sample(v.profiles,num>1?i/(num-1):0),c=v.origin.map((x,k)=>x+v.direction[k]*i*spacing);
+            for(const [x,y] of [[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]])list.push(...c,p[2]*p[6],p[3]*p[6],p[4]*p[6],p[5],x,y,v.profileLength,v.brightness,spacing,...c,...v.direction,p[1],num);
+          }
+        }
+        this.volumeRevision=(this.volumeRevision||0)+1;
+        this.volumeHosts={replay,meshes:[...lists].map(([file,list])=>{const texture={isTexture:true,flipY:false,colorSpace:'srgb',image:{src:new URL(file,this.scene.sourceUrl).href}};
+          const material={userData:{nativeEffect:{kind:2,albedo:0,base:texture,palette:texture,alpha:texture,blackPoint:false,premultiplied:false,side:2,twoPass:false,src:204,dst:201,srcAlpha:200,dstAlpha:201,contract:0,fadeMode:0,viewVolume:true}}};
+          return {key:material,material,root:{isScene:true},vertices:new Float32Array(list),vertexCount:list.length/20,revision:this.volumeRevision};})};
+      }
+      out.push(...this.volumeHosts.meshes);
+    }
     nativeEffectMeshes(out){
-      if(!this.hostPlan||!this.activeBatches?.length||!this.scene.sourceUrl)return;
+      if(!this.hostPlan||!this.scene.sourceUrl)return;
+      this.volumeMeshes(out);if(!this.activeBatches?.length)return;
       for(const batch of this.activeBatches){
         const count=batch.cursor/9;if(!(count>0))continue;
         let host=batch.host;
@@ -558,7 +594,9 @@ void main(){gl_FragDepth=nativeProjection?nativeDepthOutput.x/nativeDepthOutput.
     // saturating air friction, wrap_to_tile. A new particle gets one update with
     // dt = 0 ("one frame of no updating after spawn"), so it is wrapped before
     // it is drawn.
+    // The gravity parameter multiplies the world gravity (slice/equipment-particles.js PARTICLE_WORLD_GRAVITY).
     stepWeather(pool,prepared,e,dt,now,weight,box,wrap){
+      const WORLD_GRAVITY=4.171259880065918;
       const F=globalThis.HaloNativeFunctions,P=prepared.properties,system=pool.systemInputs;system[10]=now;system[11]=weight;
       pool.carry+=Math.max(0,F.evaluateTagProperty(P.rate,system))*dt;
       const maximum=Math.floor(F.evaluateTagProperty(P.maxCount,system));
@@ -584,7 +622,7 @@ void main(){gl_FragDepth=nativeProjection?nativeDepthOutput.x/nativeDepthOutput.
           if(prepared.varyingPhysics||!q.acceleration)physics(q);
           for(let j=0;j<3;j++)q.position[j]+=q.velocity[j]*h;
           for(let j=0;j<3;j++)q.velocity[j]+=q.acceleration[j]*h;
-          q.velocity[2]-=q.gravity*h;const damping=1-Math.max(0,Math.min(1,q.friction*h));for(let j=0;j<3;j++)q.velocity[j]*=damping;
+          q.velocity[2]-=WORLD_GRAVITY*q.gravity*h;const damping=1-Math.max(0,Math.min(1,q.friction*h));for(let j=0;j<3;j++)q.velocity[j]*=damping;
         }
         if(wrap)MapEffects.wrapToTile(q.position,box);pool.live[alive++]=q;
       }
@@ -811,10 +849,6 @@ void main(){gl_FragDepth=nativeProjection?nativeDepthOutput.x/nativeDepthOutput.
     // Table reads: row h3Material of the RGBA32F material table (no 64 KB range, so a group never
     // breaks on the table), one texel per vec4 word. texelFetch returns the stored float32 bits.
     static bindlessWord(entry,width){const s='xyzw'.slice(entry.comp,entry.comp+width);return 'texelFetch(h3Table,ivec2('+entry.word+',h3Material),0)'+(width===4?'':'.'+s);}
-    static bindlessAccess(layout,name){
-      const m=layout.members.get(name),w=LocalScene.bindlessWord(m,LocalScene.bindlessTypeWidth[m.type]);
-      switch(m.type){case 'float':case 'vec2':case 'vec3':case 'vec4':return '('+w+')';case 'int':return 'int('+w+')';case 'bool':return '('+w+'!=0.)';case 'ivec2':case 'ivec3':case 'ivec4':return m.type+'('+w+')';default:return 'notEqual('+w+','+m.type.slice(1)+'(0.))';}
-    }
     // ---- Hardware terrain sampling (2026-11-20; docs/threading-plan.md "GPU time per pass") ----
     // Native samples terrain layers with the GPU's anisotropic filter (sampler filter index 5 = 8x under
     // nativeAnisotropyCap); terrainRead's software sampler approximated that at up to 16 taps x 8 fetches per
@@ -1159,8 +1193,8 @@ if(singleProbeEnabled){c0=singleProbeLighting[0].rgb;c1=vec3(singleProbeLighting
 // cook_torrance_fx 1084-1170, diffuse_only_fx 72-85): diffuse = (simple + SH) * diffuse coefficient;
 // specular power per GET_MATERIAL_SPECULAR_POWER. Terrain and glass simple-light terms are not ported.
 vec3 simpleDiffuse=vec3(0.),simpleSpecular=vec3(0.);
-if(simpleLightCount>0&&!noDynamicLights&&!nativeTerrain&&!nativeGlass){vec3 v=normalize(eyePosition-P);float power=1.;
- if(nativePhong)power=mix(phongPower.x,phongPower.y,pow(clamp(1.-dot(n,v),0.,1.),phongPower.z));
+if(simpleLightCount>0&&!noDynamicLights&&!nativeGlass){vec3 v=normalize(eyePosition-P);float power=1.;if(nativeTerrain)power=terrainSpecPowerValue;// terrain_fx static_lighting_shared_ps: simple lights at the blended specular.power
+ else if(nativePhong)power=mix(phongPower.x,phongPower.y,pow(clamp(1.-dot(n,v),0.,1.),phongPower.z));
  else if(nativeCook)power=cookParameters.w==0.?0.:.27291*pow(cookParameters.w,-2.1973);
  else if(nativeSinglePhong)power=phongRoughness==0.?0.:.27291*pow(phongRoughness,-2.1973);
  nativeSimpleLightTerms(P,n,reflect(-v,n),power,simpleDiffuse,simpleSpecular);}
@@ -1172,7 +1206,7 @@ if(nativeTerrain){
  float lr=max(dot(direction,r),0.);vec3 analytic=dot(n,direction)>0.&&dot(n,v)>0.?pow(lr,terrainSpecPowerValue)*((terrainSpecPowerValue+1.)/6.2832)*intensity:vec3(0.);
  vec3 area=vec3(c0.r*.4231425)-.3805236*(c3*r.x+c1*r.y-c2*r.z);
  if(singleProbeEnabled)area-=.4018891*probeQuadraticA(r)+.2009446*probeQuadraticB(r);
- specular=albedoAlpha*tint*(max(analytic,vec3(0.))*terrainSpecScaleValue.x+max(area,vec3(0.))*terrainSpecScaleValue.y);
+ specular=albedoAlpha*tint*((max(analytic,vec3(0.))+simpleSpecular)*terrainSpecScaleValue.x+max(area,vec3(0.))*terrainSpecScaleValue.y);
  if(nativeEnvironment){vec3 d=vec3(r.x,-r.y,r.z);float lod=max(1.,sqrt(max(length(dFdx(d)),length(dFdy(d))))*6.-.6);specular+=nativeEnvironmentSample(d,lod)*environmentTint*max(c0,vec3(.001))*albedoAlpha*tint*terrainSpecScaleValue.z;}
 }
 if(nativePhong){vec3 v=normalize(eyePosition-P),r=reflect(-v,n);float f=pow(clamp(1.-dot(n,v),0.,1.),phongPower.z),power=mix(phongPower.x,phongPower.y,f);vec3 tint=mix(mix(phongNormalTint,phongGlancingTint,f),albedo,phongPower.w);
@@ -1489,6 +1523,11 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
       if(globalThis.window)globalThis.window.HaloTerrainStatus=()=>({...this.terrainStatus,variants:this.terrainVariantStatus});
       return t;
     }
+    // Reads of files a load uses one after another, started a few ahead and taken in the same order: each wait is then for
+    // the slowest of them, not for every one in turn. start(i) is the read of item i; a failure surfaces where it is taken.
+    static readAhead(count,start,window=8){
+      const reads=[];return i=>{while(reads.length<Math.min(count,i+window)){const read=start(reads.length);read.catch(()=>{});reads.push(read);}const read=reads[i];reads[i]=null;return read;};
+    }
     async loadReflections(get){
       const meta=this.scene.reflections;if(!meta)return;
       if(meta.schema!=='mcc-single-cluster-reflections/v1'||meta.selection!=='authored-single-probe'||!Array.isArray(meta.cubes))throw Error('Invalid native reflection manifest');
@@ -1496,19 +1535,20 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
       this.reflectionStatus={enabled:false,cubes:0,bytes:0,materialVariants:0};
       if(!extension){this.reflectionStatus.reason='Original sRGB BC3 cube sampling unavailable';return;}
       const cubes=new Map(),started=performance.now();
-      for(const c of meta.cubes){
-        if(!Number.isInteger(c.index)||c.index<0||cubes.has(c.index)||!/^reflection-cube-\d+\.bin$/.test(c.file)||c.format!=='BC3_SRGB'||!Number.isInteger(c.width)||c.width<1||c.width>4096||(c.width&(c.width-1))||c.height!==c.width||!Number.isInteger(c.mips)||c.mips<1||c.mips>Math.log2(c.width)+1)throw Error('Invalid reflection cube');
-        const bytes=await get(c.file,true),digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+      const cubeName=/^reflection-cube-\d+\.bin$/,cubeBytes=LocalScene.readAhead(meta.cubes.length,async i=>{const file=meta.cubes[i].file;if(!cubeName.test(file))throw Error('Invalid reflection cube');const bytes=await get(file,true);return {bytes,digest:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('')};});
+      for(const [cubeIndex,c] of meta.cubes.entries()){
+        if(!Number.isInteger(c.index)||c.index<0||cubes.has(c.index)||!cubeName.test(c.file)||c.format!=='BC3_SRGB'||!Number.isInteger(c.width)||c.width<1||c.width>4096||(c.width&(c.width-1))||c.height!==c.width||!Number.isInteger(c.mips)||c.mips<1||c.mips>Math.log2(c.width)+1)throw Error('Invalid reflection cube');
+        const {bytes,digest}=await cubeBytes(cubeIndex);
         if(bytes.byteLength!==c.bytes||digest!==c.sha256||c.subresources.length!==6*c.mips)throw Error('Reflection resource identity mismatch');
         const texture=this.keep('Texture',gl.createTexture());gl.activeTexture(gl.TEXTURE9);gl.bindTexture(gl.TEXTURE_CUBE_MAP,texture);let offset=0;
-        for(let mip=0;mip<c.mips;mip++){
+        pixelTransfer(gl,'unpack',()=>{for(let mip=0;mip<c.mips;mip++){
           const width=Math.max(1,c.width>>mip),length=Math.ceil(width/4)**2*16;
           for(let face=0;face<6;face++){
             const part=c.subresources[mip*6+face],expected=offset+[0,2,1,3,4,5][face]*length;
             if(part.face!==face||part.mip!==mip||part.offset!==expected||part.length!==length||expected+length>bytes.byteLength)throw Error('Invalid original cube mip layout');
-            pixelTransfer(gl,'unpack',()=>gl.compressedTexImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X+face,mip,extension.COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT,width,width,0,new Uint8Array(bytes,expected,length)));
+            gl.compressedTexImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X+face,mip,extension.COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT,width,width,0,new Uint8Array(bytes,expected,length));
           }offset+=6*length;
-        }
+        }});
         if(offset!==bytes.byteLength)throw Error('Unexpected cube resource tail');
         gl.texParameteri(gl.TEXTURE_CUBE_MAP,gl.TEXTURE_BASE_LEVEL,0);gl.texParameteri(gl.TEXTURE_CUBE_MAP,gl.TEXTURE_MAX_LEVEL,c.mips-1);gl.texParameteri(gl.TEXTURE_CUBE_MAP,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_CUBE_MAP,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
         for(const axis of[gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T,gl.TEXTURE_WRAP_R])gl.texParameteri(gl.TEXTURE_CUBE_MAP,axis,gl.CLAMP_TO_EDGE);
@@ -1546,13 +1586,15 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
         const uncompressed={B8G8R8A8_UNORM:[false,false],B8G8R8A8_UNORM_SRGB:[true,false],B8G8R8X8_UNORM:[false,true],B8G8R8X8_UNORM_SRGB:[true,true]};
         const bindings=[...wanted].some(tag=>!terrainCubes.has(tag))&&this.scene.nativeLightingQuery?await get('query-object-bindings.json'):null;this.assertActive();
         const byTag=new Map((bindings?.materials||[]).map(m=>[m.tag,m])),cubes=new Map(),environments=new Map();
+        const resourceOf=tag=>terrainCubes.has(tag)?terrainCubes.get(tag):byTag.get(tag)?.textures?.find(t=>t?.name==='environment_map')?.resource;
+        const cubeFiles=[...new Set([...wanted].map(tag=>resourceOf(tag)?.file).filter(file=>/^query-(object|terrain)-cube-\d+\.bin$/.test(file??'')))],cubeRead=LocalScene.readAhead(cubeFiles.length,async i=>{const bytes=await get(cubeFiles[i],true);return {bytes,digest:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('')};});
         for(const tag of wanted){
-          const meta=terrainCubes.has(tag)?terrainCubes.get(tag):byTag.get(tag)?.textures?.find(t=>t?.name==='environment_map')?.resource,raw=uncompressed[meta?.view],format=raw?null:formats[meta?.view];
+          const meta=resourceOf(tag),raw=uncompressed[meta?.view],format=raw?null:formats[meta?.view];
           if(!meta?.file||meta.unsupported){status.missing.push({tag,reason:meta?.unsupported||byTag.get(tag)?.environmentCubeUnsupported||(terrainCubes.has(tag)?'terrain cube not exported':this.scene.nativeLightingQuery?'no exported environment_map cube':'scene predates the native lighting query export')});continue;}
           if(meta.encoding!=='mcc-source-cube/v1'||!/^query-(object|terrain)-cube-\d+\.bin$/.test(meta.file)||!format&&!raw||!Number.isInteger(meta.width)||meta.width<1||meta.width>4096||meta.height!==meta.width||!Number.isInteger(meta.mips)||meta.mips<1||meta.mips>Math.log2(meta.width)+1||!Array.isArray(meta.subresources)||meta.subresources.length!==6*meta.mips){status.missing.push({tag,reason:'unsupported cube resource '+meta.file+' ('+meta.view+')'});continue;}
           let cube=cubes.get(meta.file);
           if(!cube){
-            const bytes=await get(meta.file,true),digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');this.assertActive();
+            const {bytes,digest}=await cubeRead(cubeFiles.indexOf(meta.file));this.assertActive();
             if(bytes.byteLength!==meta.bytes||digest!==meta.sha256)throw Error('Per-pixel environment cube identity mismatch: '+meta.file);
             cube=this.keep('Texture',gl.createTexture());gl.activeTexture(gl.TEXTURE9);gl.bindTexture(gl.TEXTURE_CUBE_MAP,cube);
             for(const part of meta.subresources){const width=Math.max(1,meta.width>>part.mip);if(!Number.isInteger(part.face)||part.face<0||part.face>5||!Number.isInteger(part.mip)||part.mip<0||part.mip>=meta.mips||part.offset<0||part.offset+part.length>bytes.byteLength||raw&&part.length!==width*width*4)throw Error('Invalid per-pixel cube layout: '+meta.file);
@@ -1835,15 +1877,6 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
     authoredSkip(file,image){
       const chain=image&&this.textureDiet?this.authoredMipChains?.get(file):null;if(!chain||!Array.isArray(chain.levels)||!chain.levels.length)return 0;
       return this.dietSkip(file,image.width,image.height,chain.levels.length+1,false);
-    }
-    async prepareLegacyMaterialTransfer(url){for(const file of this.primarySrgbFiles||[])await this.uploadMaterialColorView(url,file,false);}
-    async prepareNativeMaterialTransfer(url){
-      // Opt-in diagnostics only. Keep normal/opacity textures and shared cache
-      // identities untouched; native color views need decode BEFORE filtering.
-      const gl=this.gl,files=new Set(this.scene.materials.flatMap(m=>[m.baseMap,m.baseMaskedMap,m.detailMap,m.detail2Map,m.detailOverlayMap].filter(t=>t&&t.gamma!==1).map(t=>t.url)));
-      for(const file of files)await this.uploadMaterialColorView(url,file,true);
-      this.nativeMaterialTransferEnabled=true;
-      this.nativeDeferredQuantizationEnabled=true;
     }
     environmentFallback(){
       if(this.blackEnvironment)return this.blackEnvironment;
@@ -2147,47 +2180,6 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
       const gl=commandGL||this.materialUniformGL(),t=material.opacityMap||material.baseMap;gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_2D,this.textures.get(t?.url||''));gl.uniform1i(this.uniform(program,'opacityMap'),7);gl.uniform2fv(this.uniform(program,'opacityTile'),t?.tiling||[1,1]);gl.uniform1f(this.uniform(program,'alphaCutoff'),material.alphaMode==='clip'?(Number.isFinite(material.alphaCutoff)?material.alphaCutoff:.5):0);
     }
     materialConfigKey(){return [this.nativeColorMaskEnabled,this.nativeCookEnabled,this.nativeNormalDetailEnabled,this.nativeAlbedoEnabled,this.nativeMaterialLightingEnabled,this.nativeMaterialTransferEnabled,this.nativeDeferredQuantizationEnabled,this.diagnosticOutput,this.nativeTangentFrameEnabled,this.stableNormalFrameEnabled,this.nativeEmissionEnabled,this.nativeDetailEmissionEnabled,this.nativeReflectionsEnabled,this.nativeTerrainEnabled].join('|');}
-    surfaceMaterialConstants(){
-      // This experiment specializes only material booleans which agree across
-      // EVERY authored material, including sky/reflection variants. The existing
-      // evaluator owns all decisions; recording it must not touch the GL state.
-      // Live environment/animation sources retain the original uniform shader.
-      if(this.nativeEnvironmentBindings?.size||this.nativeMaterialTransforms?.size||this.scene.parts.some(p=>p.sky&&this.scene.materials[p.material]?.nativeParameters?.animations?.length))return null;
-      const names=new Set([...this.nativeShaderSources.fs.matchAll(/\buniform\s+bool\s+(\w+)\s*;/g)].map(m=>m[1])),constants=new Map(),materials=new Set(this.scene.materials);
-      for(const variants of this.reflectionMaterials?.values()||[])for(const material of variants.values())materials.add(material);
-      for(const part of this.scene.parts)if(part.sky)materials.add(this.skyMaterials?.get(part.material)||{...this.scene.materials[part.material],nativeSky:true});
-      if(this.scene.parts.some(p=>p.material<0))materials.add({});
-      const evaluator=Object.create(this);evaluator.uniform=(_program,name)=>name;evaluator.environmentFallback=()=>null;
-      let first=true;
-      for(const material of materials){
-        const values=new Map(),noop=()=>{},record=new Proxy(this.gl,{get(target,name){if(name==='uniform1i')return (uniform,value)=>{if(names.has(uniform)&&(value===0||value===1))values.set(uniform,value===1);};return typeof target[name]==='function'?noop:target[name];}});
-        // Unused/unsupported authored materials must not make an otherwise
-        // drawable scene fail merely because preparation visited them.
-        try{evaluator.evaluateSurfaceMaterial(null,material,record);}catch{return null;}
-        if(first){for(const [name,value]of values)constants.set(name,value);first=false;}
-        else for(const [name,value]of constants)if(!values.has(name)||values.get(name)!==value)constants.delete(name);
-      }
-      return constants;
-    }
-    prepareSurfaceSpecialization(key=this.materialConfigKey()){
-      // Opt-in until packaged pixel comparisons and pass timing establish an
-      // improvement. Original shader sources also remain the actor/depth source.
-      if(this.nativeEnvironmentBindings?.size||this.nativeMaterialTransforms?.size||this.scene.parts.some(p=>p.sky&&this.scene.materials[p.material]?.nativeParameters?.animations?.length)){this.surfaceSpecializationStatus={state:'dynamic-source',key};return this.program;}
-      this.surfaceSpecializations??=new Map();const cached=this.surfaceSpecializations.get(key);if(cached){this.surfaceSpecializationStatus=cached.status;return cached.program;}
-      if(this.surfaceSpecializations.size>=8){this.surfaceSpecializationStatus={state:'variant-budget',key};return this.program;}
-      const constants=this.surfaceMaterialConstants();if(!constants?.size){this.surfaceSpecializationStatus={state:'no-invariants',key};return this.program;}
-      const {vs,fs}=this.nativeShaderSources,fragment=fs.replace(/\buniform\s+bool\s+(\w+)\s*;/g,(declaration,name)=>constants.has(name)?'const bool '+name+'='+(constants.get(name)?'true':'false')+';':declaration);
-      let program;try{program=this.compileNativeProgram(vs,LocalScene.materialBlockSource(fragment));}catch(error){const status={state:'unsupported',key,reason:error.message};this.surfaceSpecializations.set(key,{program:this.program,status});this.surfaceSpecializationStatus=status;return this.program;}
-      const status={state:'experimental',key,constants:Object.fromEntries(constants),scope:'Map-wide authored material invariants; original equations, samplers, ordering and dynamic frame uniforms retained.'};
-      const entry={program,status,sources:{vs,fs:fragment}};this.surfaceSpecializations.set(key,entry);this.surfaceSpecializationStatus=status;
-      if(this.programPreparation){status.state='preparing';entry.promise=this.programPreparation.prepare([program]).then(()=>{status.state=this.disposed?'cancelled':'experimental';if(!this.disposed)this.refresh?.();},error=>{entry.program=this.program;Object.assign(status,{state:this.disposed?'cancelled':'unsupported',reason:error.message});if(!this.disposed)this.refresh?.();});}
-      return program;
-    }
-    preparedSurfaceProgram(key=this.materialConfigKey()){
-      if(this.nativeEnvironmentBindings?.size||this.nativeMaterialTransforms?.size||this.scene.parts.some(p=>p.sky&&this.scene.materials[p.material]?.nativeParameters?.animations?.length)){this.surfaceSpecializationStatus={state:'dynamic-source',key};return this.program;}
-      const entry=this.surfaceSpecializations?.get(key);if(!entry){this.surfaceSpecializationStatus={state:'unprepared',key};return this.program;}
-      this.surfaceSpecializationStatus=entry.status;return entry.status.state==='experimental'?this.programPreparation.requireReady(entry.program):this.program;
-    }
     // Native anisotropy cap. halo3.dll 1800D88A0..D88D9 scales the map's runtime throttle
     // "anisotropy level" (scene.performanceThrottle, throttle +0x38) by the MCC filtering byte
     // (0 -> 0.5, 2 -> 3.0, otherwise 1.0) and clamps it to [0.5, 3.0]; the sampler cache 1802ACD98
@@ -2849,7 +2841,6 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
         const {vs,fs}=this.nativeShaderSources;let sources=null;
         if(program===this.program)sources=LocalScene.bindlessSources(vs,fs,b.tableWords);
         else if(program===this.nativeProjectionProgram){const depth=LocalScene.nativeDepthSources(vs,fs);sources=LocalScene.bindlessSources(depth.vertex,depth.fragment,b.tableWords);}
-        else for(const entry of this.surfaceSpecializations?.values()||[])if(entry.program===program&&entry.sources){sources=LocalScene.bindlessSources(entry.sources.vs,entry.sources.fs,b.tableWords);break;}
         if(!sources)throw Error('No bindless sources for this program');
         e.layout=sources.layout;e.twin=this.compileNativeProgram(sources.vertex,sources.fragment);
       }catch(error){e.state='unsupported';e.reason=error.message;return e;}
@@ -3031,8 +3022,6 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
       gl.uniform1i(this.uniform(twin,'h3Table'),LocalScene.bindlessTableUnit);
       gl.bindBufferBase(gl.UNIFORM_BUFFER,b.bindings.draw,b.draws.buffer);gl.bindBuffer(gl.UNIFORM_BUFFER,null);
     }
-    // A row joins a group when the group's free slots hold the classes it adds.
-    static bindlessFits(group,row){let missing=0;for(const id of row.classes)if(!group.slotOf.has(id))missing++;return group.slotCount+missing<=LocalScene.bindlessSlotUnits.length;}
     // Plans one blend mode's runs: consecutive capable runs with the same table range, bound
     // textures, light atlas, cull state and atmosphere form one multi-draw with one draw-table
     // entry per sub-draw; other runs take the per-material route in place, so the submission
@@ -3193,21 +3182,6 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
       const sum=add(z,add(y,x)),cx=sum===0?0:f(x/sum),cy=sum===0?0:f(y/sum),Y=cy===0?0:f(intensity),scale=cy===0?0:f(Y/cy),X=mul(scale,cx),Z=mul(sub(sub(1,cx),cy),scale);
       return [sub(sub(mul(X,3.240479),mul(Y,1.537150)),mul(Z,.498535)),add(sub(mul(Y,1.875991),mul(X,.969256)),mul(Z,.041556)),add(sub(mul(X,.055648),mul(Y,.204043)),mul(Z,1.057311))];
     }
-    // Converts one authored setting. Selecting/blending camera clusters remains
-    // the caller's responsibility; this does not resolve a frame by itself.
-    static atmosphereConstants(setting){
-      if(!(setting.flags&1))return [0,0,0,0,0,0,0,-1,...new Array(20).fill(0)];
-      if(!(setting.flags&2))throw Error('Atmosphere requires resolved real-sun input');
-      const f=Math.fround,sun=LocalScene.atmosphereSunColor(setting.sunColor,setting.sunIntensity);
-      if(!(setting.mieHeight>0)||!(setting.rayleighHeight>0))throw Error('Unsupported atmosphere height');
-      const pitch=f(f(f(setting.sunPitch)/180)*f(Math.PI)),heading=f(f(f(setting.sunHeading)/180)*f(Math.PI)),g=f(setting.sunPhase);
-      const out=[f(f(Math.cos(heading))*f(Math.sin(pitch))),f(f(Math.sin(heading))*f(Math.sin(pitch))),f(Math.cos(pitch)),setting.distanceBias,
-        ...sun.map((v,i)=>f(v/f(f(setting.betaM[i])+f(setting.betaP[i])))),setting.maxThickness,
-        ...setting.betaM.map(v=>f(f(v)*f(Math.LOG2E))),f(1+g),...setting.betaP.map(v=>f(f(v)*f(Math.LOG2E))),setting.seaLevel,
-        ...setting.betaMTheta,setting.mieHeight,...setting.betaPTheta.map(v=>f(f(v)*f(1-f(g*g)))),setting.rayleighHeight,2*g,2*g,2*g,2*g];
-      if(!out.every(Number.isFinite))throw Error('Nonfinite atmosphere constants');return out.map(f);
-    }
-
     static atmosphereBlendConstants(settings,weights,realSun){
       const f=Math.fround,mul=(a,b)=>f(f(a)*f(b)),add=(a,b)=>f(f(a)+f(b));
       const a={sun:[0,0,0],direction:[0,0,0],betaM:[0,0,0],betaP:[0,0,0],betaMTheta:[0,0,0],betaPTheta:[0,0,0],distanceBias:0,maxThickness:0,sunPhase:0,seaLevel:0,mieHeight:0,rayleighHeight:0};let enabled=false;
@@ -3221,9 +3195,6 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
       if(!enabled)return [0,0,0,0,0,0,0,-1,...new Array(20).fill(0)];
       const norm=f(Math.sqrt(add(add(mul(a.direction[0],a.direction[0]),mul(a.direction[1],a.direction[1])),mul(a.direction[2],a.direction[2])))),direction=norm<f(.0001)?[0,0,-1]:a.direction.map(v=>mul(v,f(1/norm))),den=a.betaM.map((v,i)=>add(v,a.betaP[i])),sun=den.every(v=>v>f(.0001))?a.sun.map((v,i)=>f(v/den[i])):[0,0,0],g=a.sunPhase,phase=f(1-mul(g,g));
       return [...direction,a.distanceBias,...sun,Math.max(f(.1),a.maxThickness),...a.betaM.map(v=>mul(v,Math.LOG2E)),add(1,g),...a.betaP.map(v=>mul(v,Math.LOG2E)),a.seaLevel,...a.betaMTheta,a.mieHeight,...a.betaPTheta.map(v=>mul(v,phase)),a.rayleighHeight,...new Array(4).fill(add(g,g))];
-    }
-    static visiblePart(box,camera,basis,width,height){
-      return LocalScene.visibleBounds(box,LocalScene.frustumPlanes(camera,basis,width,height));
     }
     static frustumPlanes(camera,basis,width,height){
       if(camera.nativeViewProjection){const m=camera.nativeViewProjection;if(m.length!==16||!Array.from(m).every(Number.isFinite))throw Error('Invalid native view-projection matrix');const rows=[0,1,2,3].map(r=>[0,1,2,3].map(c=>m[c*4+r])),plane=(axis,sign)=>rows[3].map((v,i)=>v+sign*rows[axis][i]);return[plane(0,1),plane(0,-1),plane(1,1),plane(1,-1),rows[2],plane(2,-1)];}
@@ -3308,14 +3279,6 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
       this.assertActive();
       return this.programPreparation.requireReady(this.nativeProjectionProgram);
     }
-    // Diagnostics: authored materials selecting option values without a renderer
-    // path (LocalScene.materialCoverage), computed once per scene.
-    materialCoverageReport(){
-      if(this.coverageReportScene===this.scene)return this.coverageReport;
-      const sky=new Set(this.scene.parts.filter(p=>p.sky).map(p=>p.material)),rows=[];
-      this.scene.materials.forEach((m,i)=>{const issues=LocalScene.materialCoverage(m,{sky:sky.has(i)});if(issues.length)rows.push({index:i,name:m.name,sourceTag:m.nativeParameters?.sourceTag??null,group:m.nativeParameters?.sourceGroup??null,sky:sky.has(i),issues});});
-      this.coverageReportScene=this.scene;return this.coverageReport={schema:'mcc-world-material-coverage/v1',materials:this.scene.materials.length,unsupported:rows.length,perPixelEnvironment:this.perPixelEnvironmentStatus??null,rows};
-    }
     // Parts this pass presents before replaced placements are removed: no sky
     // (drawn separately), no invisible light quads, and multiplayer goal markers
     // only in the game types that use them (flag bases 1-2, hill markers 7).
@@ -3369,7 +3332,7 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
       check();if(!Number.isFinite(profile?.exposure)||!Number.isFinite(profile?.alternateExposure)||!(profile?.bloom?.hdrScale>0))throw Error('Resolved native first-use radiance required');
       if(this.hostDrawn){Object.assign(stats,{state:'ready',hostDrawn:true,elapsedMs:performance.now()-startedAt});onProgress?.(stats);return stats;}
       const view=this.nativeFirstUseView(this.scene.parts);view.diagnosticOutput=0;
-      const program=camera.nativeViewProjection?view.nativeDepthProgram():view.nativeMaterialShaderSpecializationEnabled===true?view.preparedSurfaceProgram():view.program;manager.requireReady(program);
+      const program=camera.nativeViewProjection?view.nativeDepthProgram():view.program;manager.requireReady(program);
       view.sourceDrawParts(options);const basis=window.HaloRenderer.basis(camera),planes=LocalScene.frustumPlanes(camera,basis,this.parent.canvas.clientWidth,this.parent.canvas.clientHeight),visible=view.drawParts.filter(part=>LocalScene.visibleBounds(this.partBounds.get(part),planes)),stages=new Map();
       const add=(part,configuration)=>{if(part.count>0&&!stages.has(configuration))stages.set(configuration,part);};
       if(this.skyEnabled!==false)for(const part of view.skyParts){const alpha=this.scene.materials[part.material]?.alphaMode;add(part,'sky:'+(alpha==='opaque'?'opaque':alpha==='additive'?'additive':'blend'));}
@@ -3481,7 +3444,7 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
       gl.bindVertexArray(this.vao);
       if(!options.nativeGeometryParts&&key!==this.shadowKey){const b=clip?bounds:this.scene.bounds,points=[];for(let i=0;i<8;i++){const p=b.map((a,j)=>a[(i>>j)&1]),m=this.lightView;points.push([0,1,2].map(a=>m[a]*p[0]+m[a+3]*p[1]+m[a+6]*p[2]));}this.lightLow=[0,1,2].map(a=>Math.min(...points.map(p=>p[a]))-1);this.lightSize=[0,1,2].map(a=>Math.max(...points.map(p=>p[a]))-this.lightLow[a]+1);
         if(!options[nativeFirstUsePass]){const shadowDepthFunction=this.trackedDepthFunction(),shadowDepthClear=LocalScene.glGet(gl,gl.DEPTH_CLEAR_VALUE);gl.depthFunc(gl.LESS);gl.clearDepth(1);gl.bindFramebuffer(gl.FRAMEBUFFER,this.fbo);gl.viewport(0,0,1024,1024);gl.clear(gl.DEPTH_BUFFER_BIT);gl.useProgram(this.shadow);common(this.shadow);gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1,2);const shadowParts=clusters&&window.HaloPrototype?.mapGrouping?(this.prototypeGrouping??=new globalThis.HaloPrototypeMapGrouping()).order(this,sourceParts,this.partBounds,this.scene.materials,camera,this.scene.parts):parts;if(!this.drawStaticMachineShadows(this.shadowCasterParts(shadowParts),this.shadowCasterParts(window.HaloPrototype?.mapGrouping?sourceParts:shadowParts),key))this.drawShadowParts(this.shadowCasterParts(shadowParts),this.shadowCasterParts(window.HaloPrototype?.mapGrouping?sourceParts:shadowParts));gl.enable(gl.CULL_FACE);gl.disable(gl.POLYGON_OFFSET_FILL);gl.depthFunc(shadowDepthFunction);gl.clearDepth(shadowDepthClear);gl.bindFramebuffer(gl.FRAMEBUFFER,destination);gl.viewport(...destinationViewport);this.shadowKey=key;}}
-      const p=camera.nativeViewProjection?this.nativeDepthProgram():this.nativeMaterialShaderSpecializationEnabled===true&&!options.nativeGeometryParts?this.preparedSurfaceProgram():this.program;
+      const p=camera.nativeViewProjection?this.nativeDepthProgram():this.program;
       // Bindless twin of p (Stage 3): null keeps the per-material route alone.
       const bindless=this.bindlessState(p,options);gl.useProgram(p);
       // Terrain variant of p (hardware terrain sampling): terrain materials draw on t, everything else on p / the twin.
@@ -3964,7 +3927,7 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
         if(!viewerExposureMeterOnly&&!nativeOnly)post.compose(sceneLdr,bloom,grading,profile.composite,output);drawPhase?.nativeMark('native-compose');if(effectStages){effectStages.capture('final',output);const count=this.authoredWeatherCount;effectStages.result.weather=count===null?{state:'pending',authoredEmitters:null,submittedQuads:null,reason:'effects-source-unavailable'}:{state:count?(this.effects?'ready':'unsupported'):'absent',authoredEmitters:count,submittedQuads:this.weatherDiagnostics?.quads??null};this.effectStageDiagnostics=effectStages.result;}return{...buffers,geometry,shadows,bloom,meter,meterResource,output,viewerExposureMeterOnly,motionBlur:this.motionBlurStatus??null};}
       finally{Object.assign(this,saved);if(state){gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,target);gl.bindFramebuffer(gl.READ_FRAMEBUFFER,state.read);gl.viewport(...viewport);gl.depthMask(state.depthWrite);gl.depthFunc(state.depthFunction);gl.clearDepth(state.depthClear);gl.clearColor(...state.clear);gl.clearStencil(state.stencilClear);gl.stencilMaskSeparate(gl.FRONT,state.stencilFrontMask);gl.stencilMaskSeparate(gl.BACK,state.stencilBackMask);for(const[cap,enabled]of state.enabled)enabled?gl.enable(cap):gl.disable(cap);gl.useProgram(state.program);gl.bindVertexArray(state.vao);gl.activeTexture(state.active);}drawPhase?.nativeMark('native-state-restore');}
     }
-    dispose(){if(this.disposed)return;this.disposed=true;this.effectStageDiagnostics=null;this.loadSignal?.removeEventListener('abort',this.abortLoading);this.effects?.dispose();this.lensFlares?.dispose();this.lensFlares=null;this.decorators?.dispose();this.decorators=null;clearTimeout(this.meterTimer);clearTimeout(this.exposureTimer);if(!this.programPreparation?.contextInvalidated&&!this.gl.isContextLost()){if(this.meterPending)this.gl.deleteSync(this.meterPending.sync);LocalScene.unbindTextures(this.gl,new Set(this.resources.filter(([type])=>type==='Texture').map(([,value])=>value)));for(const[type,value]of this.resources)this.gl['delete'+type](value);}this.meterPending=null;this.resources=[];this.surfaceSpecializations?.clear();this.programPreparation?.owners.delete(this);if(this.ownsPrograms)this.programPreparation?.dispose();}
+    dispose(){if(this.disposed)return;this.disposed=true;this.effectStageDiagnostics=null;this.loadSignal?.removeEventListener('abort',this.abortLoading);this.effects?.dispose();this.lensFlares?.dispose();this.lensFlares=null;this.decorators?.dispose();this.decorators=null;clearTimeout(this.meterTimer);clearTimeout(this.exposureTimer);if(!this.programPreparation?.contextInvalidated&&!this.gl.isContextLost()){if(this.meterPending)this.gl.deleteSync(this.meterPending.sync);LocalScene.unbindTextures(this.gl,new Set(this.resources.filter(([type])=>type==='Texture').map(([,value])=>value)));for(const[type,value]of this.resources)this.gl['delete'+type](value);}this.meterPending=null;this.resources=[];this.programPreparation?.owners.delete(this);if(this.ownsPrograms)this.programPreparation?.dispose();}
   }
   // The host keeps its last 32 meter results across page loads, keyed by this sequence (preview.js nativeViewMeterPoll
   // takes a known sequence at once). Counting from 0 on every load let a reloaded page's seeds consume the previous

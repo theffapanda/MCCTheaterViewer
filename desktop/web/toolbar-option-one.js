@@ -2,7 +2,7 @@
 // This script manages menu behavior, view preferences and the active option count.
 (() => {
   const byId = id => document.getElementById(id);
-  const menus = ['optionOneAnalysis', 'optionOneAppearance', 'optionOneViewOptions', 'optionOneRecording', 'optionOneHotkeys'].map(byId);
+  const menus = ['optionOneAnalysis', 'optionOneAppearance', 'optionOneViewOptions', 'filmSwitcher', 'optionOneHotkeys'].map(byId).filter(Boolean);
   const count = document.querySelector('#optionOneViewOptions .option-one-count');
   const playerLabels = byId('playerLabels');
   try { playerLabels.checked = localStorage.getItem('mcc-player-labels-v1') !== 'false'; } catch {}
@@ -19,30 +19,6 @@
   });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') menus.forEach(current => { current.open = false; });
-  });
-
-  const theaterToggle=byId('theaterModeToggle'),theaterExit=byId('theaterModeExit');
-  const setTheaterMode=enabled=>{
-    if(enabled){
-      const cameras=['animatedBeta','thirdPersonCamera','freeCamera'];
-      if(!cameras.some(id=>byId(id).getAttribute('aria-pressed')==='true')){
-        const firstPerson=byId('animatedBeta');
-        if(firstPerson.disabled)return;
-        firstPerson.click();
-      }
-      menus.forEach(menu=>{menu.open=false;});
-    }
-    document.body.classList.toggle('theater-mode',enabled);
-    theaterToggle.setAttribute('aria-pressed',String(enabled));
-    (enabled?theaterExit:theaterToggle).focus();
-    requestAnimationFrame(()=>window.dispatchEvent(new Event('resize')));
-  };
-  theaterToggle.addEventListener('click',()=>setTheaterMode(true));
-  theaterExit.addEventListener('click',()=>setTheaterMode(false));
-  document.addEventListener('keydown',event=>{
-    if(event.key==='Escape'&&document.body.classList.contains('theater-mode')){
-      event.preventDefault();setTheaterMode(false);
-    }
   });
 
   const updateCount = () => {

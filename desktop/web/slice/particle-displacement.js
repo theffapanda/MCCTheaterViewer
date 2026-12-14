@@ -1,3 +1,4 @@
+import {PARTICLE_WORLD_GRAVITY} from './equipment-particles.js';
 const dependencies=new WeakMap();
 const scalarDependencies=new WeakMap();
 const indexedPhysics=new WeakMap();
@@ -42,7 +43,7 @@ export function particleDisplacement(Native,layer,d,age,inputs,life,birthVelocit
   for(let j=0;j<3;j++)position[j]+=velocity[j]*dt;
   if(inputs&&layer.nativeGpu){const acceleration=Native.mapRange(layer.nativeGpu,11,Native.evaluateProperty(layer.nativeGpu,11,inputs),true,cache.acceleration??=[]);for(let j=0;j<3;j++)velocity[j]+=acceleration[j]*dt;}
   else {const acceleration=layer.accelerationProfiles?profile(layer.accelerationProfiles,Math.min(1,(step/60+dt)/life)):null;for(let j=0;j<3;j++)velocity[j]+=(acceleration?acceleration[j+1]:0)*dt;}
-  velocity[2]-=gravity*dt;
+  velocity[2]-=PARTICLE_WORLD_GRAVITY*gravity*dt;
   const damping=1-Math.max(0,Math.min(1,drag*dt));for(let j=0;j<3;j++)velocity[j]*=damping;
  }
  while(cache.steps<steps){advance(cache.position,cache.velocity,cache.steps,1/60);cache.steps++;}

@@ -39,5 +39,13 @@ const retiredWebAssets = [
   'vehicle-animation-assets/sidewinder.json',
   // 2026-11-29 troubleshooting log tab, withdrawn the same day.
   'logging-panel.js', 'logging-panel.css',
+  // 2026-12-14 removable-code audit: modules nothing loads (globals read by no page, frame, worker or host) and data read only for an always-hidden element.
+  'match-ui-data.js', 'weapon-audio.js', 'mcc-results-geometry.js',
+  'halo3-actor-programs.js', 'halo3-native-actor-inputs.js', 'halo3-actor-geometry.js', 'halo3-actor-palette.js',
+  'vehicle-shader-source.js', 'vehicle-submission.js', 'vehicle-render-inputs.js', 'vehicle-instances.js',
+  'slice/object-pass-replay.js', 'slice/frame-pixel-beacon.mjs', 'slice/retained-traversal.js',
+  'slice/lighting-frame-identity.js', 'slice/recorded-scoreboard-emblems.js',
+  // 2026-12-14: Cyberdyne / Sidewinder vehicle meshes and textures, read only by the removed vehicle-instances.js.
+  ...require('./retired-vehicle-assets.json'),
 ];
 module.exports = {retiredWebAssets};

@@ -1,7 +1,9 @@
 import * as T from './three.module.js';
 import { NativeObjectives } from './objective-assets.js';
 import { GrenadeEffects } from './grenade-effects.js';
-import { ProjectileEffects } from './projectile-effects.js';
+import { ProjectileEffects,projectileLocation } from './projectile-effects.js';
+import {lightColor} from './native-dynamic-lights.js';
+import {liveTracks} from './native-effect-meshes.js';
 import { NativeShotEffects } from './native-shot-effects.js';
 import { ProjectileLightVolumes } from './projectile-light-volumes.js';
 import {MissilePodEffects} from './missile-pod-effects.js';
@@ -50,6 +52,7 @@ export class ReplayOverlays {
   for(const root of new Set(Object.values(models)))if(root)root.traverse(node=>{for(const material of [node.material].flat())if(material?.userData?.nativeMaterial?.model)root.userData.nativeLightingTag??=material.userData.nativeMaterial.model;});
   const flightModels={...models};for(const [id,kind]of Object.entries(this.grenadeTags))flightModels[this.projectileTags[id]]=models[kind];
   this.flights=new ProjectileEffects(this.group.parent);this.flights.setRegistry(this.projectileTags,flightModels);
+  this.lightVolumes.setLocations((tag,name,marker,position,basis)=>projectileLocation(this.projectileModel(tag),name,marker,position,basis));
   this.grenadeGroup=new T.Group();this.group.parent.add(this.grenadeGroup);
   this.grenadeInstances=new Map();
   this.heldGrenades=new Map();
@@ -136,7 +139,7 @@ export class ReplayOverlays {
   this.recorderShotState={source:recorderFire?recorderFire.schema??'recorder-fire-simulation':null,...recorderState,unitHits:unitHits.size};
   this.reconstructedShotCount=reconstructed.length;
   this.shotInputs=[...recordedShots,...reconstructed,...recorderShots].sort((a,b)=>a.clock-b.clock||a.order-b.order);
-  this.localProjectiles?.setShotInputs(this.shotInputs,recorderFire);
+  this.localProjectiles?.setShotInputs(this.shotInputs,recorderFire,weaponState);
  }
  // Fire-tick eye, aim and hands of a shot (the slice's native eye and recorded film).
  setShotFireInputs(inputs){this.shotFireInputs=inputs;}
@@ -153,17 +156,85 @@ export class ReplayOverlays {
  // registered subject roots): without a subject its materials never get their authored shader, so the host drew the
  // fallback material and dropped the self-illumination (plasma grenade pg_body: self_illumination simple, intensity
  // 1.706 on an 8 s periodic function). The subject names the object definition by the model's tag path, which the
- // projectile shares with its equipment tag (objects\weapons\grenade\plasma_grenade\plasma_grenade); the map's lighting
- // data exports no proj definitions, so a model whose path has no definition there (HaloLightingSubjects.objectDefined,
+ // projectile shares with its equipment tag (objects\weapons\grenade\plasma_grenade\plasma_grenade), or by the 'proj' path given
+ // (rocket, missile); a model whose path has no definition in the map's lighting data (HaloLightingSubjects.objectDefined,
  // set by native-object-lighting.js once its queries exist) stays as it was.
- lightProjectile(instance,id){
-  const tag=instance.userData.nativeLightingTag;
+ lightProjectile(instance,id,projectileTag=null){
+  const defined=tag=>globalThis.HaloLightingSubjects?.objectDefined?.(tag)===true;
+  const tag=projectileTag&&instance.userData.nativeLightingTag&&defined(projectileTag)?projectileTag:instance.userData.nativeLightingTag;
   if(!tag||globalThis.HaloLightingSubjects?.objectDefined?.(tag)!==true){if(instance.userData.lightingSubject)instance.userData.lightingSubject=null;return;}
   const subject=instance.userData.lightingSubject??={id,kind:'object',tag,position:[0,0,0],basis:[[0,0,0],[0,0,0],[0,0,0]],up:[0,0,0],scale:1},axis=this.lightingAxis??=new T.Vector3();
   instance.position.toArray(subject.position);
   for(let i=0;i<3;i++)axis.set(0,0,0).setComponent(i,1).applyQuaternion(instance.quaternion).toArray(subject.basis[i]);
   axis.set(0,0,1).applyQuaternion(instance.quaternion).toArray(subject.up);
   registerLightingSubject(instance);
+ }
+ // The recorded and rebuilt projectiles in flight whose tag is in table (Map projectile tag index -> value), with their position and
+ // orientation at the clock.
+ projectilesInFlight(index,table,clock,order,visit){
+  const tracks=this.flightTracks,shared=window.HaloHost||window.parent,P=shared.HaloPlayback;if(!tracks?.length||!table?.size)return;
+  const live=liveTracks(index,tracks,clock,table,null,track=>table.has(track.tagIndex)?[track.start[0],track.end?track.end[0]:Infinity]:null)||tracks;
+  for(const track of live){
+   const entry=table.get(track.tagIndex);if(!entry||!P.beforeOrAt(track.start,clock,order)||track.end&&P.beforeOrAt(track.end,clock,order))continue;
+   const sample=shared.HaloProjectiles.positionAt(track,clock,order);if(!sample)continue;
+   // Stuck to an object (plasma grenade): at the pose the stuck model is drawn with.
+   if(sample.status==='attached'){const stuck=this.attachmentResolver?shared.HaloProjectiles.sample({projectiles:[track],rate:{value:60}},clock,order,true,60,this.attachmentResolver).find(s=>s.status==='attached-relative'):null;
+    if(stuck)visit(track,entry,stuck.position,stuck.orientation||{forward:[1,0,0],left:[0,1,0],up:[0,0,1]});continue;}
+   visit(track,entry,sample.position,this.lightVolumes.basis(track,clock,order,sample.position)||{forward:[1,0,0],left:[0,1,0],up:[0,0,1]});
+  }
+ }
+ // The map's projectile attachments (impact-dispatch projectileAttachments, MapEffects.cs), per group.
+ setProjectileAttachments(list){this.projectileAttachmentList=list??null;}
+ projectileAttachments(group){
+  const definitions=this.projectileAttachmentList;if(!definitions)return null;
+  if(this.projectileAttachmentSource!==definitions){this.projectileAttachmentSource=definitions;this.projectileAttachmentTables=new Map();}
+  let entry=this.projectileAttachmentTables.get(group);
+  if(!entry)this.projectileAttachmentTables.set(group,entry={index:{},table:new Map(definitions.map(e=>[e.projectileTagIndex,e.attachments.filter(a=>a.group===group)]).filter(([,list])=>list.length))});
+  return entry;
+ }
+ // 'lens' attachments of the projectiles in flight (rocket exhaust, brute shot grenade): as the weapons' (native-attachment-effects.js
+ // lensSubmissions, halo3.dll 0x1802B5E50): source 2, at the marker, its forward as direction, input = the scales, age 0.
+ projectileLensSubmissions(lensDefinitions,clock,order=Infinity,unresolved=new Set()){
+  const out=[],entry=this.projectileAttachments('lens');if(!entry||!lensDefinitions?.size)return out;
+  const input=name=>!name||name==='invalid'||name==='one'?1:name==='zero'?0:null;
+  this.projectilesInFlight(entry.index,entry.table,clock,order,(track,attachments,position,basis)=>{
+   for(const a of attachments){
+    const lens=lensDefinitions.get(a.tagIndex);if(lens?.source!==a.path){unresolved.add('projectile-lens-definition-missing');continue;}
+    if(a.changeColor){unresolved.add('projectile-lens-change-colour');continue;}
+    const p=input(a.primary),s=input(a.secondary);if(p===null||s===null){unresolved.add('projectile-lens-scale');continue;}
+    if(!(p*s>0))continue;
+    const at=projectileLocation(this.projectileModel(track.tagIndex),a.marker,null,position,basis);if(!at){unresolved.add('projectile-lens-marker:'+a.marker);continue;}
+    out.push({key:'2:projectile:'+track.datum+':'+track.start.join(':')+':'+(a.index<<4),tagIndex:a.tagIndex,source:2,owner:null,position:at.position,direction:at.forward,input:p*s,age:0,scale:1,firstPerson:false});
+   }
+  });
+  return out;
+ }
+ projectileModel(tagIndex){return this.grenadeModels?.[this.grenadeTags?.[tagIndex]||this.projectileTags?.[tagIndex]]??null;}
+ // 'ligh' attachments of the projectiles in flight (rocket, flak bolt, charged plasma, banshee bomb, mortar): created with the object
+ // (0x18034AD18), colour x intensity at the game time, at the attachment marker (none: the object's origin). Same rules as the
+ // scenery and equipment lights (environment.js / equipment-scene.js lightCandidates).
+ projectileLightCandidates(lights,clock,order=Infinity){
+  const candidates=[],unresolved=new Set();let cpu=0;const entry=this.projectileAttachments('ligh');
+  if(!lights?.size||!entry)return {candidates,unresolved,cpu};
+  const input=name=>{if(!name||name==='invalid'||name==='one')return 1;if(name==='zero')return 0;throw Error(name);};
+  this.projectilesInFlight(entry.index,entry.table,clock,order,(track,attachments,position,basis)=>{
+   for(const a of attachments){
+    const light=lights.get(a.tagIndex),def=light?.data;
+    if(!def||light.tag!==a.path){unresolved.add('projectile-light-definition-missing');continue;}
+    if(def.Flags.value&1){cpu++;continue;}
+    if(def.Type.value!==0){unresolved.add('projectile-frustum-light');continue;}
+    if(a.changeColor){unresolved.add('projectile-light-change-color');continue;}
+    let scale;try{scale=input(a.primary);}catch{unresolved.add('projectile-light-scale:'+a.primary);continue;}
+    if(!(scale>0))continue;
+    const evaluated=lightColor(def,Math.floor(clock)/60,input);if(evaluated.unresolved){unresolved.add('projectile-'+evaluated.unresolved);continue;}
+    const at=projectileLocation(this.projectileModel(track.tagIndex),a.marker,null,position,basis);if(!at){unresolved.add('projectile-light-marker:'+a.marker);continue;}
+    const maximumDistance=def.MaximumDistance>0?def.MaximumDistance:5;
+    candidates.push({source:light.tag,objectId:'projectile:'+track.datum+':'+track.start.join(':'),parentTrackId:null,flags:def.Flags.value,position:at.position,forward:at.forward,color:evaluated.color.map(v=>v*scale),diffusion:def.DistanceDiffusion,maximumDistance,radius:maximumDistance,
+     fieldOfView:def.FrustumFieldOfView>0?def.FrustumFieldOfView:.5,smoothness:def.AngularSmoothness>0?def.AngularSmoothness:1,spherical:1,
+     near:def.NearPriority?.value??0,far:def.FarPriority?.value??0,transition:def.TransitionDistance?.value??0});
+   }
+  });
+  return {candidates,unresolved,cpu};
  }
  updateHeld(frame,handRigs){
   const active=new Set();
@@ -286,7 +357,7 @@ export class ReplayOverlays {
    this.recorderFireSource=frame.recorderFire;this.weaponStateSource=frame.weaponState;
    this.prepareShots(shared.HALO_REPLAY,this.shotAssets,frame.recorderFire??null,frame.weaponState??null);this.onShotInputs?.(this); part('shot-inputs');
   }
-  const local=nativeStrict?{tracks:[],impacts:[]}:this.localProjectiles?.at(frame.clock,frame.order??Infinity)||{tracks:[],impacts:[]},projectiles=nativeStrict?[]:[...(shared.HALO_REPLAY?.projectiles||[]),...local.tracks]; part('local-projectiles');
+  const local=nativeStrict?{tracks:[],impacts:[]}:this.localProjectiles?.at(frame.clock,frame.order??Infinity)||{tracks:[],impacts:[]},projectiles=nativeStrict?[]:[...(shared.HALO_REPLAY?.projectiles||[]),...local.tracks]; if(!nativeStrict&&shared.HALO_REPLAY?.projectiles){projectiles.replay=shared.HALO_REPLAY.projectiles;projectiles.replayCount=shared.HALO_REPLAY.projectiles.length;} this.flightTracks=projectiles; part('local-projectiles');
   const detonations=[...(o.detonations||[]),...local.impacts],pod=this.missilePodEffects?.profile;
   // The world camera orients velocity-aligned and vertical particles.
   const explosionState=this.explosions.update(detonations.filter(e=>!pod||e.kind!==pod.projectile&&e.projectileTagIndex!==pod.projectileTag),frame.clock,frame.order??Infinity,60,worldCamera); part('explosions');
@@ -310,7 +381,7 @@ export class ReplayOverlays {
    if(!instance){instance=this.cloneProjectile(template);this.grenadeInstances.set(key,instance);this.grenadeGroup.add(instance);}
    instance.position.fromArray(state.position);if(this.grenadeTags?.[state.track.tagIndex])textured++;else texturedProjectiles++;
    if(state.orientation){const {forward,left,up}=state.orientation;instance.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(new T.Vector3(...forward),new T.Vector3(...left),new T.Vector3(...up)));}
-   this.lightProjectile(instance,'projectile:'+key);
+   this.lightProjectile(instance,'projectile:'+key,this.grenadeTags?.[state.track.tagIndex]?null:kind);
   }
   for(const [key,instance] of this.grenadeInstances||[])if(!active.has(key)){this.grenadeGroup.remove(instance);this.grenadeInstances.delete(key);} part('projectile-models');
   // Native visuals (models or light volumes) replace the schematic marker; keep only its trail.

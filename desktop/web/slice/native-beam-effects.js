@@ -67,9 +67,9 @@ ${albedo===2?'nativeTexel.a=texture2D(nativeBeamAlpha,vMapUv).a;':''}
 ${layer.shaderOptions[2]?'float bp=min(.99999,max(0.,vBeamBlackPoint)),mp=(bp+1.)*.5;nativeTexel.a=mp*clamp((nativeTexel.a-bp)/(mp-bp),0.,1.)+clamp(nativeTexel.a-mp,0.,1.);':''}
 diffuseColor*=nativeTexel;`);
     };material.customProgramCacheKey=()=>`native-beam-${albedo}-${layer.shaderOptions[2]}`;
-  // The host's reading (native-effect-meshes.js): scene radiance 'surface' (the default contract: no contrail source), palette v
+  // The host's reading (native-effect-meshes.js): colour x V_ILLUM_EXPOSURE as particles (beam_fx line 241), palette v
   // and black point per vertex, three's two-pass double-sided transparent when DoubleSide.
-  material.userData.nativeEffect={kind:EFFECT_KIND.beam,albedo,base:this.textures[layer.texture],palette:this.textures[bindings[1]?.file]||this.textures[layer.texture],alpha:this.textures[bindings[2]?.file]||this.textures[layer.texture],blackPoint:!!layer.shaderOptions[2],premultiplied:false,side:material.side,twoPass:material.side===T.DoubleSide,src:material.blendSrc,dst:material.blendDst,srcAlpha:null,dstAlpha:null,contract:EFFECT_CONTRACT.surface,fadeMode:0};
+  material.userData.nativeEffect={kind:EFFECT_KIND.beam,albedo,base:this.textures[layer.texture],palette:this.textures[bindings[1]?.file]||this.textures[layer.texture],alpha:this.textures[bindings[2]?.file]||this.textures[layer.texture],blackPoint:!!layer.shaderOptions[2],premultiplied:false,side:material.side,twoPass:material.side===T.DoubleSide,src:material.blendSrc,dst:material.blendDst,srcAlpha:null,dstAlpha:null,contract:EFFECT_CONTRACT.emissive,fadeMode:0};
   this.materials.set(layer,material);return material;
  }
  update(context){

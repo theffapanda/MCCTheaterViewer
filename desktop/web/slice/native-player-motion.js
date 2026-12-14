@@ -274,7 +274,9 @@ export function nativeMeleeLungeExit(velocity,reference){
 // or null, anchorRate (fraction of the difference removed per tick, 0 disables), start {position,
 // velocity, yaw}.
 export class NativePlayerMotion{
- constructor(begin,inputs,{triangles,pose=null,anchor=null,anchorRate=0,anchorLag=0,anchorDeadband=0,anchorVerticalDeadband=null,start,rate=60,biped=NATIVE_MP_SPARTAN_MOTION,trace=null,hosted=false,pushes=null,melee=null}={}){
+ constructor(begin,inputs,{triangles,pose=null,anchor=null,anchorRate=0,anchorLag=0,anchorDeadband=0,anchorVerticalDeadband=null,start,rate=60,biped=NATIVE_MP_SPARTAN_MOTION,trace=null,hosted=false,pushes=null,melee=null,teleport=null}={}){
+  // teleport(tick) -> null, or {position, forward} when a teleporter sends this unit on that tick (sendTeleport).
+  this.teleport=typeof teleport==='function'?teleport:null;
   // melee(tick) -> null, or {begin, target: {position, velocity} | null} while the unit is in the engine's melee physics
   // mode on that tick (a lunge at its melee target, nativeMeleeLungeTick); begin marks the mode's first tick.
   this.melee=typeof melee==='function'?melee:null;
@@ -304,8 +306,8 @@ export class NativePlayerMotion{
  }
  grow(n){const copy=(Type,old,width)=>{const a=new Type(n*width);if(old)a.set(old.subarray(0,this.length*width));return a;};
   this.positions=copy(Float64Array,this.positions,3);this.velocities=copy(Float32Array,this.velocities,3);this.facings=copy(Float32Array,this.facings,1);this.bodies=copy(Float32Array,this.bodies,1);
-  this.programs=copy(Uint8Array,this.programs,1);this.groundeds=copy(Uint8Array,this.groundeds,1);this.impacts=copy(Float32Array,this.impacts,1);this.landings=copy(Uint8Array,this.landings,3);this.requests=copy(Float32Array,this.requests,3);this.capacity=n;this.snapshots??=[];}
- store(s){if(this.length===this.capacity)this.grow(this.capacity*2);const i=this.length++;this.positions.set(s.position,3*i);this.velocities.set(s.velocity,3*i);this.facings[i]=s.facing;this.bodies[i]=s.body;this.programs[i]=s.program;this.groundeds[i]=Number(s.grounded);this.impacts[i]=s.impact??0;this.landings[3*i]=s.landType;this.landings[3*i+1]=s.landTicks;this.landings[3*i+2]=s.landAge;this.requests.set(s.request??s.velocity,3*i);}
+  this.programs=copy(Uint8Array,this.programs,1);this.groundeds=copy(Uint8Array,this.groundeds,1);this.impacts=copy(Float32Array,this.impacts,1);this.landings=copy(Uint8Array,this.landings,3);this.requests=copy(Float32Array,this.requests,3);this.teleports=copy(Uint8Array,this.teleports,1);this.capacity=n;this.snapshots??=[];}
+ store(s){if(this.length===this.capacity)this.grow(this.capacity*2);const i=this.length++;this.positions.set(s.position,3*i);this.velocities.set(s.velocity,3*i);this.facings[i]=s.facing;this.bodies[i]=s.body;this.programs[i]=s.program;this.groundeds[i]=Number(s.grounded);this.impacts[i]=s.impact??0;this.landings[3*i]=s.landType;this.landings[3*i+1]=s.landTicks;this.landings[3*i+2]=s.landAge;this.requests.set(s.request??s.velocity,3*i);this.teleports[i]=s.teleported?1:0;s.teleported=false;}
  height(crouch){const b=this.biped;return b.heightStanding+(b.heightCrouching-b.heightStanding)*crouch;}
  // Contact phase: the nearest walkable contact within the tolerance is the ground.
  detect(s,crouch){
@@ -423,6 +425,8 @@ export class NativePlayerMotion{
    this.groundJump(s,command,wasAir,v);
    s.velocity=v.map(f);s.position=[...hosted.position];
    if(p.tuck)s.velocity[2]=f(s.velocity[2]-p.tuck*this.rate);
+   // A teleport moves the body outside physics: the next tick's request places it (prepare: hostPosition differs).
+   this.sendTeleport(s,tick);
    // Contact phase: halo3.dll 218FFC on the hosted body (supported = output bit 1, ground plane = ground state
    // +0x64). A refused evaluation (climbable or object contacts) falls back to the pill contacts here.
    const g=hosted.ground;
@@ -482,6 +486,7 @@ export class NativePlayerMotion{
   // between the standing and crouching heights (0.225 wu), 0.01875 wu per tick over the 12 ticks of a full
   // crouch (engine ticks 979-990: twelve steps of exactly that beyond velocity / 60).
   if(wasAir){const earlier=before?.crouch??crouch;if(crouch!==earlier)s.position[2]+=(crouch-earlier)*(b.heightStanding-b.heightCrouching);}
+  this.sendTeleport(s,tick);
   // Anchor: the film row of this tick is compared with where this simulation was anchorLag ticks ago
   // (the rows are the host's view of the player, which trails the player's own simulation), and a
   // fraction of that difference is removed from the current position.
@@ -511,6 +516,20 @@ export class NativePlayerMotion{
   this.detect(s,crouch);
   const impact=wasAir?nativeLandingImpact(this.impactContacts(s,crouch,this.fresh),s.position,request,b.radius):0;
   this.finish(tick,s,b,{local,request,intent,flags,wasAir,wasGrounded,moveRequest,entryVelocityZ,impact,contacts});
+ }
+ // Teleporter send (halo3.dll 13FE3C -> 1408D0), after this tick's physics, as the game engine update runs: the unit is
+ // set at the arrival point (340F38), its velocity keeps its speed but takes the receiver's forward (|v| x forward,
+ // 345480 / 3411A4), and the player's facing becomes the receiver's forward flattened to the ground plane, (1, 0, 0)
+ // when that has no length (140A46 -> E396C). The arrival point is the film row (1406A8's placement is not ported).
+ // Checked on Sandbox 0A388466: all 51 arrivals' first aim rows are that facing (vertical receivers -> yaw 0).
+ sendTeleport(s,tick){
+  const t=this.teleport?.(tick);if(!t||!Array.isArray(t.position)||!Array.isArray(t.forward))return false;
+  const v=s.velocity,speed=Math.sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]),fw=t.forward;
+  s.velocity=[f(fw[0]*speed),f(fw[1]*speed),f(fw[2]*speed)];s.position=[...t.position];
+  const h=Math.hypot(fw[0],fw[1]);s.facing=s.body=h>0?Math.atan2(fw[1],fw[0]):0;
+  // The contact list memory belongs to the surfaces left behind.
+  this.contactCache=null;this.contactAge=0;this.touched=null;
+  s.teleported=true;return true;
  }
  // 18037B6C8's held count, then on a ground-program tick 1803CFAE0 / 1803CF490 (see the header). v: the velocity
  // after this tick's physics, raised along +z to the jump velocity when the jump starts.
@@ -592,7 +611,7 @@ export class NativePlayerMotion{
  // mirror appends. The sim worker simulates the lives the render thread watches and ships each tick's new rows.
  rows(from=0){
   const n=this.length,count=Math.max(0,n-from);
-  return {from,count,positions:this.positions.slice(3*from,3*n),velocities:this.velocities.slice(3*from,3*n),facings:this.facings.slice(from,n),bodies:this.bodies.slice(from,n),programs:this.programs.slice(from,n),groundeds:this.groundeds.slice(from,n),impacts:this.impacts.slice(from,n),landings:this.landings.slice(3*from,3*n),requests:this.requests.slice(3*from,3*n)};
+  return {from,count,positions:this.positions.slice(3*from,3*n),velocities:this.velocities.slice(3*from,3*n),facings:this.facings.slice(from,n),bodies:this.bodies.slice(from,n),programs:this.programs.slice(from,n),groundeds:this.groundeds.slice(from,n),impacts:this.impacts.slice(from,n),landings:this.landings.slice(3*from,3*n),requests:this.requests.slice(3*from,3*n),teleports:this.teleports.slice(from,n)};
  }
  landing(tick){return motionLanding(this,tick);}
  // Position, velocity and motor program of a simulated tick (or of the tick being stepped, during its pose call), else null.
@@ -607,7 +626,7 @@ export class NativePlayerMotion{
   if(!Number.isFinite(clock)||clock<this.begin)return null;
   const tick=Math.floor(clock),fraction=clock-tick;this.fill(fraction>0?tick+1:tick);
   const i=tick-this.begin;if(i+(fraction>0?1:0)>=this.length)return null;// hosted: not produced yet
-  const j=Math.min(this.length-1,i+1),p=k=>this.positions[3*i+k]+(this.positions[3*j+k]-this.positions[3*i+k])*fraction;
+  const j=Math.min(this.length-1,i+1),w=this.teleports[j]?0:fraction,p=k=>this.positions[3*i+k]+(this.positions[3*j+k]-this.positions[3*i+k])*w;
   return {tick,position:[p(0),p(1),p(2)],velocity:[this.velocities[3*i],this.velocities[3*i+1],this.velocities[3*i+2]],facing:this.facings[i],body:this.bodies[i],airborne:this.programs[i]===PROGRAM_AIRBORNE,grounded:!!this.groundeds[i]};
  }
 }
@@ -627,15 +646,15 @@ function motionLanding(m,tick){
 // catching up); a shipment that does not continue the mirror is refused (returns false) so the host asks
 // for a resend from its own length.
 export class ShippedPlayerMotion{
- constructor(begin){if(!Number.isInteger(begin))throw Error('Life start required');this.begin=begin;this.length=0;this.capacity=0;this.positions=new Float64Array(0);this.velocities=new Float32Array(0);this.facings=new Float32Array(0);this.bodies=new Float32Array(0);this.programs=new Uint8Array(0);this.groundeds=new Uint8Array(0);this.impacts=new Float32Array(0);this.landings=new Uint8Array(0);this.requests=new Float32Array(0);}
+ constructor(begin){if(!Number.isInteger(begin))throw Error('Life start required');this.begin=begin;this.length=0;this.capacity=0;this.positions=new Float64Array(0);this.velocities=new Float32Array(0);this.facings=new Float32Array(0);this.bodies=new Float32Array(0);this.programs=new Uint8Array(0);this.groundeds=new Uint8Array(0);this.impacts=new Float32Array(0);this.landings=new Uint8Array(0);this.requests=new Float32Array(0);this.teleports=new Uint8Array(0);}
  grow(n){const copy=(Type,old,width)=>{const a=new Type(n*width);a.set(old.subarray(0,this.length*width));return a;};
   this.positions=copy(Float64Array,this.positions,3);this.velocities=copy(Float32Array,this.velocities,3);this.facings=copy(Float32Array,this.facings,1);this.bodies=copy(Float32Array,this.bodies,1);
-  this.programs=copy(Uint8Array,this.programs,1);this.groundeds=copy(Uint8Array,this.groundeds,1);this.impacts=copy(Float32Array,this.impacts,1);this.landings=copy(Uint8Array,this.landings,3);this.requests=copy(Float32Array,this.requests,3);this.capacity=n;}
+  this.programs=copy(Uint8Array,this.programs,1);this.groundeds=copy(Uint8Array,this.groundeds,1);this.impacts=copy(Float32Array,this.impacts,1);this.landings=copy(Uint8Array,this.landings,3);this.requests=copy(Float32Array,this.requests,3);this.teleports=copy(Uint8Array,this.teleports,1);this.capacity=n;}
  append(rows){
   if(!rows||rows.from!==this.length)return false;const count=rows.count|0;if(count<=0)return true;
   const need=this.length+count;if(need>this.capacity){let n=Math.max(256,this.capacity);while(n<need)n*=2;this.grow(n);}
   const at=this.length;this.positions.set(rows.positions.subarray(0,3*count),3*at);this.velocities.set(rows.velocities.subarray(0,3*count),3*at);this.facings.set(rows.facings.subarray(0,count),at);this.bodies.set(rows.bodies.subarray(0,count),at);this.programs.set(rows.programs.subarray(0,count),at);this.groundeds.set(rows.groundeds.subarray(0,count),at);
-  if(rows.impacts)this.impacts.set(rows.impacts.subarray(0,count),at);if(rows.landings)this.landings.set(rows.landings.subarray(0,3*count),3*at);if(rows.requests)this.requests.set(rows.requests.subarray(0,3*count),3*at);else this.requests.set(rows.velocities.subarray(0,3*count),3*at);
+  if(rows.impacts)this.impacts.set(rows.impacts.subarray(0,count),at);if(rows.landings)this.landings.set(rows.landings.subarray(0,3*count),3*at);if(rows.requests)this.requests.set(rows.requests.subarray(0,3*count),3*at);else this.requests.set(rows.velocities.subarray(0,3*count),3*at);if(rows.teleports)this.teleports.set(rows.teleports.subarray(0,count),at);
   this.length=need;return true;
  }
  get last(){return this.begin+this.length-1;}
@@ -649,7 +668,7 @@ export class ShippedPlayerMotion{
  at(clock){
   if(!Number.isFinite(clock)||clock<this.begin)return null;
   const tick=Math.floor(clock),fraction=clock-tick,i=tick-this.begin;if(i+(fraction>0?1:0)>=this.length)return null;
-  const j=Math.min(this.length-1,i+1),p=k=>this.positions[3*i+k]+(this.positions[3*j+k]-this.positions[3*i+k])*fraction;
+  const j=Math.min(this.length-1,i+1),w=this.teleports[j]?0:fraction,p=k=>this.positions[3*i+k]+(this.positions[3*j+k]-this.positions[3*i+k])*w;
   return {tick,position:[p(0),p(1),p(2)],velocity:[this.velocities[3*i],this.velocities[3*i+1],this.velocities[3*i+2]],facing:this.facings[i],body:this.bodies[i],airborne:this.programs[i]===PROGRAM_AIRBORNE,grounded:!!this.groundeds[i]};
  }
 }

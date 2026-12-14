@@ -84,12 +84,22 @@ function updateSkinBounds(object,updateWorld){
  }
  if(object.bindMode===T.AttachedBindMode)object.bindMatrixInverse.copy(object.matrixWorld).invert();
  else if(object.bindMode===T.DetachedBindMode)object.bindMatrixInverse.copy(object.bindMatrix).invert();
- updateAnimatedBounds(object);
+ const mxp=globalThis.window?.HaloPrototype?.matrixProbe===true,tb=mxp?performance.now():0;updateAnimatedBounds(object);
+ if(mxp){const P=globalThis.__h3OverlayParts??(globalThis.__h3OverlayParts={}),e=P['mx:bounds']??(P['mx:bounds']=[0,0,0]);e[1]+=performance.now()-tb;const sk=P.__mxSk??(P.__mxSk=new Set());sk.add(object.skeleton);const c=P['mx:n:skeletons']??(P['mx:n:skeletons']=[0,0,0]);c[1]=sk.size;}
  if(transaction?.enabled){transaction.bounds.add(object);transformTransactionStats.boundsUpdates++;}
 }
 export function updateVisibleWorldMatrices(scene,updated=new Set()){
  updated.clear();
  const updateWorld=worldUpdater(scene,updated);
+ // Diagnostic (HaloPrototype.matrixProbe, 12-12): parts and counts of the initial update into globalThis.__h3OverlayParts ('mx:*').
+ if(globalThis.window?.HaloPrototype?.matrixProbe===true&&scene.isScene){
+  const P=globalThis.__h3OverlayParts??(globalThis.__h3OverlayParts={}),add=(k,v)=>{const e=P['mx:'+k]??(P['mx:'+k]=[0,0,0]);e[0]++;e[1]+=v;};
+  let tWalk=0,tObj=0,tSkin=0,tCustom=0,nObj=0,nSkin=0,nCustom=0,nStatic=0;const t0=performance.now(),before=updated.size;
+  scene.traverseVisible(object=>{nObj++;if(object.matrixAutoUpdate===false)nStatic++;let t=performance.now();updateWorld(object);let t2=performance.now();tObj+=t2-t;
+   if(object.isSkinnedMesh){nSkin++;updateSkinBounds(object,updateWorld);tSkin+=performance.now()-t2;}else if(object.updateMatrixWorld!==T.Object3D.prototype.updateMatrixWorld&&!object.isCamera){nCustom++;object.updateMatrixWorld(true);tCustom+=performance.now()-t2;}});
+  const total=performance.now()-t0;add('total',total);add('objects',tObj);add('skins',tSkin);add('custom',tCustom);add('walk+timers',total-tObj-tSkin-tCustom);add('n:visible',nObj);add('n:static',nStatic);add('n:skinned',nSkin);add('n:custom',nCustom);add('n:updated',updated.size-before);
+  return;
+ }
  scene.traverseVisible(object=>{updateWorld(object);if(object.isSkinnedMesh)updateSkinBounds(object,updateWorld);else if(object.updateMatrixWorld!==T.Object3D.prototype.updateMatrixWorld&&!object.isCamera)object.updateMatrixWorld(true);});
 }
 const effectFrustum=new T.Frustum(),effectProjection=new T.Matrix4(),effectSphere=new T.Sphere();
@@ -118,15 +128,15 @@ export function renderVisibleWorld(renderer,scene,camera,updated,{particleBatche
  const hidden=[];
  const list=renderList&&renderer.renderLists?renderer.renderLists.get(scene,0):null,listSort=list?list.sort:null;
  if(list)list.sort=function(...args){listSort.apply(this,args);renderList(this,camera);};
- drawPhaseTimings?.beginVisibleWorld();
+ drawPhaseTimings?.beginVisibleWorld();const vT=drawPhaseTimings?performance.now():0;const vAcc=(k,t)=>{const p=globalThis.__h3OverlayParts??(globalThis.__h3OverlayParts={}),e=p[k]??(p[k]=[0,0,0]);e[0]++;const now=performance.now();e[1]+=now-t;return now;};let vT2=vT;
  try{if(worldAuto)updateVisibleWorldMatrices(scene,updated);camera.updateMatrixWorld();effectFrustum.setFromProjectionMatrix(effectProjection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
-  drawPhaseTimings?.visibleWorldMark('visible-matrices-and-frustum',{worldAuto});
+  drawPhaseTimings?.visibleWorldMark('visible-matrices-and-frustum',{worldAuto});if(vT)vT2=vAcc('vis:matrices',vT2);
   const cull=object=>{const bound=object.geometry?.userData.effectSphere;if(bound&&!effectFrustum.intersectsSphere(effectSphere.copy(bound).applyMatrix4(object.matrixWorld))){hidden.push(object);object.visible=false;}};
   const candidates=effectCull?effectCullCandidates(scene):[];
   if(candidates){for(let i=0;i<candidates.length;i++){const object=candidates[i];if(object.visible!==false)cull(object);}}
   else scene.traverseVisible(cull);
-  drawPhaseTimings?.visibleWorldMark('visible-effect-cull',{culledObjects:hidden.length});
-  scene.matrixWorldAutoUpdate=false;if(particleBatches)renderParticleBatches(renderer,scene,camera,radianceProfile,drawPhaseTimings);else{fillParticleRows(camera);renderer.render(scene,camera);}
+  drawPhaseTimings?.visibleWorldMark('visible-effect-cull',{culledObjects:hidden.length});if(vT)vT2=vAcc('vis:cull',vT2);
+  scene.matrixWorldAutoUpdate=false;if(drawPhaseTimings)globalThis.__h3RenderStart=performance.now();if(particleBatches)renderParticleBatches(renderer,scene,camera,radianceProfile,drawPhaseTimings);else{fillParticleRows(camera);renderer.render(scene,camera);}
   drawPhaseTimings?.visibleWorldMark('visible-render-submit',{particleBatches});}
  finally{if(list)list.sort=listSort;scene.matrixWorldAutoUpdate=worldAuto;for(const object of hidden)object.visible=true;drawPhaseTimings?.visibleWorldMark('visible-restore');}
 }

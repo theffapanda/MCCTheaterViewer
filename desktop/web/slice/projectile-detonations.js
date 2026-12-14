@@ -50,6 +50,7 @@ export class ProjectileDetonations {
    const up=[forward[1]*left[2]-forward[2]*left[1],forward[2]*left[0]-forward[0]*left[2],forward[0]*left[1]-forward[1]*left[0]];
    objects.push({lifetime:'projectile-detonation:'+e.id,start:e.key,end:[e.key[0]+600,0],tagIndex:e.tagIndex,positions:[[...e.key,0,...e.position,0,0]],orientations:[{key:e.key,forward,left,up}],attachments:[]});
   }
+  this.renderer.timerPrefix='det';if(window.HaloPrototype?.drawPhaseTimings===true){const p=globalThis.__h3OverlayParts??(globalThis.__h3OverlayParts={}),e=p['det:objects']??(p['det:objects']=[0,0,0]);e[0]++;e[1]+=objects.length;}
   const state=this.renderer.update({objects,units:[]},clock,order,60);
   return {projectileDetonationParticles:state.particles||0,projectileDetonations:state.visible||0,reconstructedProjectileDetonations:reconstructedCount,projectileDetonationDiagnostics:state.diagnostics||[],unsupportedProjectileDetonationParts:this.profile.warnings?.length??0};
  }

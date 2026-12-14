@@ -7,7 +7,8 @@ footer.timeline-empty:not(.timeline-user-resized){height:118px}
 footer .transport,footer .rate{align-self:end;margin-bottom:18px}
 footer .audio-controls{grid-column:1/-1;min-width:0;min-height:0;align-self:end}
 .stage.detailed-view-loading .animated-beta-note{display:none}
-.stage.detailed-view-loading::before{content:'Loading detailed 3D view\2026  You can move the camera and play meanwhile.';position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:2;padding:6px 12px;border-radius:999px;background:#0c131cd9;border:1px solid #ffffff24;color:#a9bacb;font-size:12px;white-space:nowrap;pointer-events:none}
+.stage.detailed-view-loading::before,.stage.map-preparing::before{content:'Loading detailed 3D view\2026  You can move the camera and play meanwhile.';position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:2;padding:6px 12px;border-radius:999px;background:#0c131cd9;border:1px solid #ffffff24;color:#a9bacb;font-size:12px;white-space:nowrap;pointer-events:none}
+.stage.map-preparing::before{content:attr(data-map-note);z-index:5;max-width:calc(100% - 48px);overflow:hidden;text-overflow:ellipsis}
 .scrubber{position:relative;display:flex;flex-direction:column;align-self:stretch;min-width:0;min-height:0}
 .scrubber .timeline-heading{flex:none;min-height:22px;padding:5px 0 3px;color:#abc2d0;font-size:10px;font-weight:700;line-height:14px}
 .scrubber #playbackStatus{position:absolute;top:5px;left:70px;right:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#94a5b7;font-size:10px;pointer-events:none}
@@ -45,6 +46,8 @@ footer .audio-controls{grid-column:1/-1;min-width:0;min-height:0;align-self:end}
 .option-one-ui #markupTools{position:absolute;right:12px;bottom:12px;z-index:12;max-width:min(430px,calc(100% - 24px));padding:8px 10px;border:1px solid #506a7a;border-radius:8px;background:#14212dec;box-shadow:0 10px 28px #0009}
 .markup-tools input[type=color]{width:30px;height:27px;padding:2px;cursor:pointer}
 .markup-tools select,.markup-tools button{padding:5px 6px;font-size:11px}
+#markupClear.confirming{background:#c8434b;border-color:#ff8a90;color:#fff;font-weight:700}
+#markupMeasure[aria-pressed=true]{background:#ffdc67;border-color:#ffdc67;color:#172317;font-weight:700}
 #markupStatus{font-size:10px;color:#bacadd;max-width:180px;line-height:1.2}
 @media(max-width:900px){.power-lane,.annotation-lane{margin-left:66px}.power-lane-label{width:58px}}
 @media(max-width:700px){footer{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;height:var(--timeline-height,clamp(175px,34vh,270px));gap:3px;padding:7px 10px}footer.timeline-empty:not(.timeline-user-resized){height:144px}footer .transport{grid-row:1;margin:0}footer .scrubber{grid-row:2}footer .rate{display:none}footer .audio-controls{grid-row:3;padding-top:3px}}

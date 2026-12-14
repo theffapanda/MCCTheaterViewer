@@ -4,7 +4,6 @@
  const NAVPOINT_LAYER={order:42,mode:'screen'};// native-page-hud.js layer of the navpoints (native-only 3D view)
  const finite=a=>Array.isArray(a)&&a.every(Number.isFinite);
  const native=typeof module==='object'&&module.exports?require('./halo3-player-navpoints.js'):globalThis.HaloPlayerNavpoints;
- const dllSha256='b209d8454b12dc77e54ccd2c9924ec8d44b8619d21cf98e36ffaf601e67efb63';
  const kernings=new WeakMap();
  // MCC host-font glyph loop, halo3.dll 20E060 (b209d845...): for each character the
  // kerning call (host vtable +0x208 -> MCC 140B92164, FT_Get_Kerning scaled by the
@@ -219,93 +218,18 @@
   const b=geometry.bounds,originX=(b[0]+b[2])*.5,originY=b[3];
   return geometry.quads.map(q=>({...q,x:x+(q.x-originX)*scale,y:y+(q.y-originY)*scale,w:q.w*scale,h:q.h*scale}));
  }
- function sample(replay,clock,order,selectedPlayerId,view,viewKey){
-  const stream=replay.nativePlayerNavpoints;
-  if(!stream)return {ready:false,missing:['nativePlayerNavpoints'],packet:null};
-  if(stream.schema!=='halo3-player-navpoint-frames/v1'||stream.filmSha256!==replay.film?.sha256||stream.mapSha256!==replay.map?.sha256)return {ready:false,missing:['native-navpoint-source-identity'],packet:null};
-  if(!Array.isArray(stream.frames))return {ready:false,missing:['native-navpoint-frame-stream'],packet:null};
-  const keyOrder=order===Infinity?'end':order;
-  const packet=stream.frames.find(p=>p&&p.clock===clock&&p.order===keyOrder&&p.selectedPlayerId===selectedPlayerId&&p.view===view&&p.viewKey===viewKey);
-  if(packet&&(!viewKey||packet.viewKey!==viewKey))return {ready:false,missing:['native-navpoint-current-view'],packet:null};
-  return packet?{ready:true,missing:[],packet}:{ready:false,missing:['native-navpoint-current-frame'],packet:null};
- }
- function compile(packet,roster,key){
-  const missing=[];
-  if(!packet||!finite(packet.viewport)||packet.viewport.length!==2||packet.viewport.some(v=>!Number.isInteger(v)||v<=0))return {ready:false,missing:['native-navpoint-viewport'],quads:[]};
-  if(packet.source?.dllSha256?.toLowerCase()!==dllSha256||packet.source.drawRva!==0x2f3d80)missing.push('native-navpoint-draw-source');
-  if(!Array.isArray(packet.entries)||!Array.isArray(packet.quads)||!packet.textures)missing.push('native-navpoint-submission');
-  if(missing.length)return {ready:false,missing,quads:[]};
-  const entries=new Map();
-  for(const entry of packet.entries){
-   if(!entry||!Number.isInteger(entry.datum)||!Number.isInteger(entry.slot)||entry.slot<0||entry.slot>=16){missing.push('native-navpoint-entry');continue;}
-   const identity=roster.atSlot(entry.slot,key);
-   if(!identity||identity.identifier!==entry.playerId){missing.push('native-navpoint-roster:'+entry.slot);continue;}
-   // Native layout may add spacing; semantic text must match recorded identity.
-   if(entry.name!=null&&entry.name!==identity.name||entry.serviceTag!=null&&entry.serviceTag!==identity.serviceTag)missing.push('native-navpoint-text-identity:'+entry.slot);
-   if(entries.has(entry.datum))missing.push('native-navpoint-duplicate-datum');
-   entries.set(entry.datum,entry);
-  }
-  for(const q of packet.quads){
-   if(!q||typeof q!=='object'){missing.push('native-navpoint-quad');continue;}
-   const texture=packet.textures[q.texture];
-   const entry=entries.get(q.datum);
-   if(q.kind==='name'&&typeof entry?.name!=='string'||q.kind==='serviceTag'&&typeof entry?.serviceTag!=='string')missing.push('native-navpoint-text-source');
-   if(!entries.has(q.datum)||!['name','serviceTag','bitmap'].includes(q.kind)||!texture?.url||!/^[a-f0-9]{64}$/i.test(texture.sha256)||!finite(q.source)||q.source.length!==4||q.source.some(v=>v<0)||q.source.slice(2).some(v=>v<=0)||!finite(q.destination)||q.destination.length!==4||q.destination.slice(2).some(v=>v<=0)||!finite(q.rgba)||q.rgba.length!==4||q.rgba.some(v=>v<0||v>1)||q.clip!=null&&(!finite(q.clip)||q.clip.length!==4||q.clip.slice(2).some(v=>v<0)))missing.push('native-navpoint-quad');
-  }
-  return {ready:!missing.length,missing:[...new Set(missing)],quads:missing.length?[]:packet.quads,viewport:packet.viewport,textures:packet.textures};
- }
  class Renderer{
   constructor(stage,invalidate=()=>{}){
    this.canvas=document.createElement('canvas');this.canvas.id='player-navpoints';this.canvas.setAttribute('aria-hidden','true');
    this.canvas.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none';stage.append(this.canvas);
-   this.ctx=this.canvas.getContext('2d');this.images=new Map();this.tints=new Map();this.diagnostics={ready:false,missing:['nativePlayerNavpoints'],submitted:0};this.invalidate=invalidate;
-  }
-  async texture(spec){
-   const id=spec.sha256+':'+spec.url;
-   if(!this.images.has(id))this.images.set(id,(async()=>{
-    const response=await fetch(spec.url);if(!response.ok)throw Error('Navpoint texture unavailable');
-    const bytes=await response.arrayBuffer(),hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(v=>v.toString(16).padStart(2,'0')).join('');
-    if(hash.toLowerCase()!==spec.sha256.toLowerCase())throw Error('Navpoint texture identity mismatch');
-    const image=await createImageBitmap(new Blob([bytes]));return image;
-   })());
-   return this.images.get(id);
+   this.ctx=this.canvas.getContext('2d');this.diagnostics={ready:false,missing:['runtime-navpoint-frame'],submitted:0};this.invalidate=invalidate;
   }
   clear(){this.ctx.setTransform(1,0,0,1,0,0);this.ctx.clearRect(0,0,this.canvas.width,this.canvas.height);const sink=this.sink();if(sink)sink.begin('navpoints',NAVPOINT_LAYER);}
   // Native-only 3D view (native-page-hud.js): the navpoints are recorded as a 'screen' layer the host draws (the quads with
   // their linear colours on the runs; icons modulate the texel), the canvas under the host's window stays as it is. The
   // layer follows the canvas's hidden state (app.js syncNavpointVisibility).
   sink(){const hud=globalThis.HaloNativePageHud;if(!hud?.active?.())return null;hud.layer('navpoints',NAVPOINT_LAYER).visible=!this.canvas.hidden;return hud;}
-  resetRuntime(reason='seek'){this.runtimeState=createRuntimeState(reason);this.current=null;this.clear();if(this.tiles)for(const t of this.tiles.values()){t.state=createRuntimeState(reason);t.frame=null;}}
-  draw(compiled){
-   this.current=null;
-   this.clear();this.diagnostics={ready:compiled.ready,missing:compiled.missing,submitted:0};
-   if(!compiled.ready)return;
-   // Never hold a previous observer/tick while asynchronous textures load.
-   this.current=compiled;
-   Promise.all(Object.entries(compiled.textures).map(async([id,spec])=>[id,await this.texture(spec)])).then(rows=>{
-    if(this.current!==compiled)return;
-    const images=new Map(rows),width=this.canvas.clientWidth,height=this.canvas.clientHeight,dpr=devicePixelRatio||1;
-    this.canvas.width=Math.round(width*dpr);this.canvas.height=Math.round(height*dpr);
-    if(this.canvas.width!==compiled.viewport[0]||this.canvas.height!==compiled.viewport[1]){this.diagnostics={ready:false,missing:['native-navpoint-viewport-mismatch'],submitted:0};return;}
-    const sink=this.sink();
-    if(sink){
-     // The compiled quads in the packet's viewport units: a 'screen' layer of that size; texel x colour as the tinted copies.
-     const r=sink.begin('navpoints',NAVPOINT_LAYER);sink.layer('navpoints').screenSize=[compiled.viewport[0],compiled.viewport[1]];
-     for(const q of compiled.quads){const image=images.get(q.texture);r.save();if(q.clip){r.beginPath();r.rect(...q.clip);r.clip();}r.globalAlpha=q.rgba[3];r.drawImage(sink.tintProxy(image,[q.rgba[0]*255,q.rgba[1]*255,q.rgba[2]*255,255],{linear:true,modulate:true}),...q.source,...q.destination);r.restore();}
-     this.diagnostics={ready:true,missing:[],submitted:compiled.quads.length,sink:true};return;
-    }
-    const c=this.ctx;c.setTransform(width*dpr/compiled.viewport[0],0,0,height*dpr/compiled.viewport[1],0,0);
-    for(const q of compiled.quads){
-     const image=images.get(q.texture),key=compiled.textures[q.texture].sha256+':'+q.rgba.slice(0,3).join(',');let tinted=this.tints.get(key);
-     if(!tinted){
-      tinted=document.createElement('canvas');tinted.width=image.width;tinted.height=image.height;const x=tinted.getContext('2d');x.drawImage(image,0,0);
-      const pixels=x.getImageData(0,0,tinted.width,tinted.height);for(let i=0;i<pixels.data.length;i+=4)for(let j=0;j<3;j++)pixels.data[i+j]=Math.round(pixels.data[i+j]*q.rgba[j]);x.putImageData(pixels,0,0);if(this.tints.size>=64)this.tints.delete(this.tints.keys().next().value);this.tints.set(key,tinted);
-     }
-     c.save();if(q.clip){c.beginPath();c.rect(...q.clip);c.clip();}c.globalAlpha=q.rgba[3];c.drawImage(tinted,...q.source,...q.destination);c.restore();
-    }
-    this.diagnostics={ready:true,missing:[],submitted:compiled.quads.length};
-   }).catch(error=>{if(this.current===compiled){this.clear();this.diagnostics={ready:false,missing:[error.message],submitted:0};}});
-  }
+  resetRuntime(reason='seek'){this.runtimeState=createRuntimeState(reason);this.clear();if(this.tiles)for(const t of this.tiles.values()){t.state=createRuntimeState(reason);t.frame=null;}}
   // The labels' glyph and icon quads in a w x h screen (each quad keeps its label): the presented view's canvas or a tile's cell.
   layout(labels,w,h){
    const D=globalThis.HaloPlayerNavpointFont,P=globalThis.HaloPlayerNavpointProjection,icons=globalThis.HaloPlayerNavpointIcons;
@@ -344,7 +268,7 @@
    return {quads,iconQuads,missingGlyphs,missingIcons,distanceLayout};
   }
   drawRuntime(replay,frame,roster,key){
-   this.current=null;this.clear();
+   this.clear();
    const D=globalThis.HaloPlayerNavpointFont,P=globalThis.HaloPlayerNavpointProjection,skin=globalThis.HaloPlayerNavpointData?.maps?.[replay.map.sha256.toLowerCase()]?.skins.find(s=>s.type===0);
    if(!D||!P||!skin){this.diagnostics={ready:false,missing:['runtime-navpoint-font-or-skin'],submitted:0};return;}
    // P: build the glyph WebGL surface when its atlas loads (the film's first
@@ -422,15 +346,13 @@
   clearTile(playerId){const id=String(playerId),t=this.tiles?.get(id);if(!t)return;this.tiles.delete(id);const sink=globalThis.HaloNativePageHud;if(t.picture&&sink?.active?.())sink.begin('navpoints:'+id,{...NAVPOINT_LAYER,player:id});}
   tileDiagnostics(){return this.tiles?[...this.tiles.values()].map(t=>t.diagnostics):[];}
   update(replay,clock,order,selectedPlayerId,view,roster,viewKey,frame=null){
-   this.current=null;
+   
    const context=JSON.stringify([replay.film?.sha256,replay.map?.sha256,selectedPlayerId,view]);
    if(this.runtimeContext!==undefined&&this.runtimeContext!==context)this.resetRuntime('view-change');
    this.runtimeContext=context;
-   if(!replay.nativePlayerNavpoints&&frame&&viewKey&&frame.clock===clock&&frame.order===order&&frame.selectedPlayerId===selectedPlayerId&&frame.view===view){this.drawRuntime(replay,frame,roster,[clock,order]);return this.diagnostics;}
-   const input=sample(replay,clock,order,selectedPlayerId,view,viewKey);
-   const compiled=input.ready?compile(input.packet,roster,[clock,order]):{ready:false,missing:input.missing,quads:[]};
-   this.draw(compiled);return this.diagnostics;
+   if(frame&&viewKey&&frame.clock===clock&&frame.order===order&&frame.selectedPlayerId===selectedPlayerId&&frame.view===view){this.drawRuntime(replay,frame,roster,[clock,order]);return this.diagnostics;}
+   this.clear();this.diagnostics={ready:false,missing:['runtime-navpoint-frame'],submitted:0};return this.diagnostics;
   }
  }
- return {sample,compile,runtimeLabels,createRuntimeState,stepRuntimeNavpoints,textGeometry,textWidth,resolveNameTarget,runtimeTextQuads,Renderer};
+ return {runtimeLabels,createRuntimeState,stepRuntimeNavpoints,textGeometry,textWidth,resolveNameTarget,runtimeTextQuads,Renderer};
 });

@@ -6,12 +6,15 @@ import {timedParticleLayer} from './particle-resource-identity.js';
 import {equipmentParticleInputs} from './equipment-particles.js';
 import {shotHitRecords,shotHitWorldPoint,shotHitDirection} from './native-shot-hits.js';
 import {damageImpactOffset} from './damage-impact-point.js';
+import {hasConicalSpread,recordedPelletSeeds,shotPellets} from './shot-spread.js';
 import {raycastCharacter,recordedCharacterSurface,objectHitCreations,objectHitResourceVariants} from './native-object-hits.js';
 
 const cmp=(a,b)=>a[0]-b[0]||a[1]-b[1];
 // Records are resolved once, from the pose presented when playback first reaches
 // the shot; later than this many ticks the pose is no longer the apply tick's.
 const LATE_TICKS=2,MAXIMUM_AGE_TICKS=300,DAMAGE_ARRIVAL_TICKS=2;
+// The host's damage events of a pellet shot lie within this many ticks of it.
+const PELLET_DAMAGE_TICKS=3;
 // A victim origin row older than this is not used to place the damage event's impact point.
 const RECORDED_ORIGIN_MAXIMUM_AGE_TICKS=4;
 // Biped hits from weapon_fire shot targets (D-2b). The impact loader owns the
@@ -21,9 +24,11 @@ const RECORDED_ORIGIN_MAXIMUM_AGE_TICKS=4;
 export class NativeObjectHitScene extends NativeImpactScene{
  // recorderShots: replay-overlays.js recorderShots (the recording player's own rounds: the film has
  // no weapon_fire for them). Those with a native firing ray and a unitHit become candidates too.
- sync(source,replay,collision,shotAssets,weaponTags,recorderShots=null){
-  if(source?.dispatch!==this.dispatch||this.replay!==replay||this.collision!==collision||this.shotAssets!==shotAssets||(this.recorderShots??null)!==recorderShots){
-   this.clear();this.dispatch=null;this.timeline=null;this.timelineKey=null;this.replay=replay;this.collision=collision;this.shotAssets=shotAssets;this.weaponTags=weaponTags;this.recorderShots=recorderShots;
+ // flyingRounds: LocalProjectiles (unitRounds: rebuilt flying rounds whose damage the film shows on a unit).
+ sync(source,replay,collision,shotAssets,weaponTags,recorderShots=null,flyingRounds=null){
+  const unitHits=flyingRounds?.unitHits??null;
+  if(source?.dispatch!==this.dispatch||this.replay!==replay||this.collision!==collision||this.shotAssets!==shotAssets||(this.recorderShots??null)!==recorderShots||(this.unitHits??null)!==unitHits){
+   this.clear();this.dispatch=null;this.timeline=null;this.timelineKey=null;this.replay=replay;this.collision=collision;this.shotAssets=shotAssets;this.weaponTags=weaponTags;this.recorderShots=recorderShots;this.unitHits=unitHits;this.flyingRounds=flyingRounds;
    if(source?.dispatch&&collision)this.useDispatch(source.dispatch,source.textures);
   }
   if(!this.dispatch){this.state={status:collision?source?.state?.status??'unavailable':'collision-assets-unavailable',visible:0,particles:0};return;}
@@ -48,6 +53,7 @@ export class NativeObjectHitScene extends NativeImpactScene{
    // pellets with a record resolve like single rounds; unrecorded pellets (index > 3, or no
    // target) take the unreproduced error-cone draw and stay out.
    if(reason){rejected.push({sourceBit:event.sourceBit,reason});continue;}
+   if(hasConicalSpread(projectile.conicalSpread))continue; // its pellets below
    candidates.push({hit,target,shot,barrel,projectile,projectileAssets,damageArrived:damageArrived(target.datum,hit.key[0]),id:`object-hit:${event.sourceBit}:${hit.projectileIndex}`});
   }
   // The recording player's rounds. The playback machine fires them itself along the unit's aim
@@ -63,6 +69,7 @@ export class NativeObjectHitScene extends NativeImpactScene{
    const projectileAssets=projectile&&this.collision.projectiles.find(p=>p.path===projectile.path);
    // The unit alive on the shot's tick (its track may end later in the same tick when the round kills).
    const target=(tracksByDatum.get(shot.unitHit.victim)||[]).filter(t=>t.start[0]<=shot.clock&&(!t.end||t.end[0]>=shot.clock)).sort((a,b)=>cmp(a.start,b.start))[0];
+   if(hasConicalSpread(projectile?.conicalSpread))continue; // its pellets below
    const direction=Array.isArray(shot.direction)&&shot.direction.every(Number.isFinite)?shot.direction:null,length=direction?Math.hypot(...direction):0;
    const reason=!barrel?.instantaneous||(barrel.projectilesPerShot??1)!==1?'recorder-round-not-single-instantaneous':!target?'target-track-not-found':!Array.isArray(shot.origin)||!(length>0)?'shot-origin-unavailable':!projectile?'projectile-not-in-dispatch':!projectileAssets?'projectile-responses-unavailable':null;
    if(reason){rejected.push({sourceBit:null,reason});continue;}
@@ -73,6 +80,34 @@ export class NativeObjectHitScene extends NativeImpactScene{
    const impact=origin&&event.clock-origin[0]<=RECORDED_ORIGIN_MAXIMUM_AGE_TICKS?{point:[origin[3]+offset[0],origin[4]+offset[1],origin[5]+offset[2]],key:[event.clock,event.order]}:null;
    candidates.push({hit:{key,projectileIndex:0,node:null,localPosition:null,weaponTagIndex:shot.weaponTagIndex},target,shot,barrel,projectile,projectileAssets,recorder:true,aim:direction.map(v=>v/length),impact,
     id:`object-hit:recorder:${shot.lifetime}:${shot.clock}:${shot.weaponSlot}:${shot.barrel||0}`});
+  }
+  // Pellets (shotgun, mauler): every pellet of a shot is cast at each unit that shooter damaged at that time.
+  const conicalShots=[...(this.replay?.shots||[]),...(this.recorderShots||[]).filter(s=>s?.nativeRay)].filter(shot=>{
+   const barrel=weapons.get(shot.weaponTagIndex)?.barrels?.[shot.barrel||0];return barrel?.instantaneous&&hasConicalSpread(this.dispatch.projectiles.find(p=>p.tagIndex===barrel.projectileTagIndex)?.conicalSpread);});
+  if(conicalShots.length){
+   const seeds=recordedPelletSeeds(events),byShooter=new Map(),trackById=new Map((this.replay?.tracks||[]).map(t=>[t.id,t])),shooterOf=new Map((events||[]).filter(e=>e.type===14).map(e=>[e.sourceBit,e.participants?.[0]?.datum]));
+   for(const event of events||[])if(event.name==='damage_aftermath'){const shooter=event.participants?.[1]?.datum;if(!shooter)continue;let list=byShooter.get(shooter);if(!list)byShooter.set(shooter,list=[]);list.push(event);}
+   for(const shot of conicalShots){
+    const barrel=weapons.get(shot.weaponTagIndex).barrels[shot.barrel||0],projectile=this.dispatch.projectiles.find(p=>p.tagIndex===barrel.projectileTagIndex);
+    const projectileAssets=this.collision.projectiles.find(p=>p.path===projectile.path),shooter=shot.sourceBit!=null?shooterOf.get(shot.sourceBit):trackById.get(shot.trackId)?.datum;
+    const direction=Array.isArray(shot.direction)&&shot.direction.every(Number.isFinite)?shot.direction:null,length=direction?Math.hypot(...direction):0;
+    const victims=new Set((byShooter.get(shooter)||[]).filter(e=>e.clock>=shot.clock&&e.clock<=shot.clock+PELLET_DAMAGE_TICKS).map(e=>e.participants?.[0]?.datum).filter(Boolean));if(!victims.size)continue;
+    const reason=!projectileAssets?'projectile-responses-unavailable':!Array.isArray(shot.origin)||!(length>0)?'shot-origin-unavailable':null;
+    if(reason){rejected.push({sourceBit:shot.sourceBit??null,reason});continue;}
+    const key=[shot.clock,shot.order??0],{directions}=shotPellets(projectile.conicalSpread,shot,direction.map(v=>v/length),seeds);
+    for(const victim of victims){
+     const target=(tracksByDatum.get(victim)||[]).filter(t=>t.start[0]<=shot.clock&&(!t.end||t.end[0]>=shot.clock)).sort((a,b)=>cmp(a.start,b.start))[0];
+     if(!target){rejected.push({sourceBit:shot.sourceBit??null,reason:'target-track-not-found'});continue;}
+     for(const [pellet,aim]of directions.entries())candidates.push({hit:{key,projectileIndex:0,node:null,localPosition:null,weaponTagIndex:shot.weaponTagIndex},target,shot,barrel,projectile,projectileAssets,recorder:true,damageArrived:true,aim,
+      id:`object-hit:${shot.sourceBit??`recorder:${shot.lifetime}:${shot.clock}:${shot.weaponSlot}:${shot.barrel||0}`}:p${pellet}:${victim}`});
+    }
+   }
+  }
+  for(const round of this.flyingRounds?.unitRounds?.()||[]){
+   const projectile=this.dispatch.projectiles.find(p=>p.tagIndex===round.barrel.projectileTagIndex),projectileAssets=projectile&&this.collision.projectiles.find(p=>p.path===projectile.path);
+   if(!projectile||!projectileAssets){rejected.push({sourceBit:round.event.sourceBit,reason:!projectile?'projectile-not-in-dispatch':'projectile-responses-unavailable'});continue;}
+   candidates.push({hit:{key:round.key,projectileIndex:0,node:null,localPosition:null,weaponTagIndex:round.weaponTagIndex},target:round.track,shot:{origin:round.origin,direction:round.direction},barrel:round.barrel,projectile,projectileAssets,
+    recorder:true,flying:true,damageArrived:true,aim:round.direction,impact:{point:round.point,key:[round.event.clock,round.event.order]},id:'object-round:'+round.id});
   }
   candidates.sort((a,b)=>cmp(a.hit.key,b.hit.key));
   this.candidates=candidates;this.resolutions=new Map();this.preparedEntries=null;
@@ -126,6 +161,12 @@ export class NativeObjectHitScene extends NativeImpactScene{
     // The aim passes the viewer's pose of the body: aim at the impact point the host recorded instead.
     const toward=shotHitDirection(shot.origin,candidate.impact.point);
     if(toward){const second=raycastCharacter(character,nodeWorld,shot.origin,toward,maximum);if(second.hit){cast=second;direction=toward;impactSource='damage-aftermath-impact-point';}}
+   }
+   if(!cast.hit&&candidate.flying){
+    // The recorded point stands beside the viewer's pose of the body: aim at the body node nearest to it.
+    let node=null,near=Infinity;for(const name of character.nodes){const m=nodeWorld(name);if(!m)continue;const p=[m[12],m[13],m[14]],d=Math.hypot(...p.map((x,i)=>x-candidate.impact.point[i]));if(d<near){near=d;node=p;}}
+    const toward=node&&shotHitDirection(shot.origin,node);
+    if(toward){const third=raycastCharacter(character,nodeWorld,shot.origin,toward,maximum);if(third.hit){cast=third;direction=toward;impactSource='nearest-node-to-damage-aftermath-point';}}
    }
    if(!cast.hit)return {reason:'recorder-aim-missed-target-collision'};
    surface=cast.hit;

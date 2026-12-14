@@ -29,7 +29,13 @@ html.ui-modern input[type=checkbox],html.ui-modern input[type=range]{accent-colo
 .ui-modern .option-one-ui .option-one-caret{color:var(--muted)}
 .ui-modern .option-one-ui .option-one-count{background:#3b3020;color:var(--accent);font-weight:600}
 .ui-modern .option-one-ui .option-one-panel{top:calc(100% + 8px);width:300px;padding:8px;border-color:#354239;border-radius:14px;background:#111914;box-shadow:0 18px 48px #000b}
-.ui-modern .option-one-ui .option-one-recording-panel{width:380px}
+.ui-modern .option-one-ui .film-switcher-panel{width:380px}
+.ui-modern .option-one-ui .option-one-header .film-switcher>summary{min-height:0;padding:6px 10px;border-color:transparent;background:transparent;font-size:inherit}
+.ui-modern .option-one-ui .option-one-header .film-switcher>summary:hover{border-color:#354239;background:var(--m-surface)}
+.ui-modern .option-one-ui .option-one-header .film-switcher[open]>summary{border-color:var(--accent);background:var(--m-surface)}
+.ui-modern .option-one-ui .film-switcher-row{border-radius:9px}
+.ui-modern .option-one-ui .film-switcher-row:hover:not(:disabled){background:#222c25}
+.ui-modern .option-one-ui .film-switcher-row[aria-current="true"]{background:#222c25}
 .ui-modern .option-one-ui .option-one-section{padding:10px 10px 6px;font-size:10.5px;font-weight:600;letter-spacing:.9px;color:var(--muted)}.ui-modern .option-one-ui .option-one-toggle-row button,.ui-modern .option-one-ui .option-one-check-row{min-height:40px;padding:8px 10px;border-radius:9px;color:var(--text);font-size:12px}
 .ui-modern .option-one-ui .option-one-toggle-row button:hover,.ui-modern .option-one-ui .option-one-check-row:hover{background:#222c25}
 /* On/off rows read as switches on the right edge. */
@@ -98,7 +104,7 @@ html.ui-modern input[type=checkbox],html.ui-modern input[type=range]{accent-colo
 .ui-modern .option-one-ui #markupTools{border-color:#354239;border-radius:12px;background:#111914ee}
 
 /* Timeline and transport */
-.ui-modern .option-one-ui:not(.theater-mode) footer{background:var(--panel);border-top-color:var(--line)}
+.ui-modern .option-one-ui footer{background:var(--panel);border-top-color:var(--line)}
 .ui-modern .option-one-ui .timeline-resize-handle{background:var(--panel);border-top-color:var(--line)}
 .ui-modern .option-one-ui .timeline-resize-handle::after{background:#3a4652}
 .ui-modern .option-one-ui .transport{align-items:center;gap:4px}

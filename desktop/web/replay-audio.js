@@ -569,8 +569,8 @@
   for(const medal of medalCues){
    const binding=Object.values(scene.medalAnnouncements||{}).find(b=>b.path===medal.soundPath);
    if(!binding||!medal.audiencePlayerId)continue;
-   // The HUD owns event identity, recipient and native 60Hz delay. Do not
-   // derive awards from kills or trigger audio by sampling the visible HUD.
+   // The HUD's medal timeline owns event identity, recipient and native 60Hz delay (recorded medals, and the
+   // other players' reconstructed ones). Do not trigger audio by sampling the visible HUD.
    // Medal responses route through the native announcer path (18011B6E8 -> 1801DB78C);
    // the per-user queue arbitration happens in the Mixer (nativeAnnouncerSchedule).
    const dispatchClock=Number.isFinite(medal.dispatchClock)?medal.dispatchClock:medal.clock;
@@ -670,6 +670,17 @@
     const candidates=scene.announcements[`${p.category}:${p.eventId}`]||[];
     // One response per engine event; no replaying all localization/response rows.
     const rows=root.HaloNotificationData?.maps?.[replay.map?.sha256]?.rows?.filter(r=>r.category===p.category&&r.eventId===p.eventId),roster=root.HaloRoster?.forReplay?.(replay);
+    // Scene sounds that name their response row (tools/build-event-audio.cjs): the native recipient choice over every row of the event,
+    // so a line for the cause player, a team or the effect player is heard by exactly those views, and by no free camera.
+    if(candidates.length&&rows?.length&&roster&&candidates.every(c=>Number.isInteger(c.row))){
+     const f=(name,max)=>p[name+'.none']===0&&Number.isInteger(p[name])&&p[name]>=0&&p[name]<max?p[name]:null;
+     const ev={target:f('field0c',16),cause:f('field10',16),causeTeam:f('field14',9),effect:f('field18',16),effectTeam:f('field1c',9)},byRow=new Map(candidates.map(c=>[c.row,c])),groups=new Map();
+     const group=c=>groups.get(c)||groups.set(c,{ids:[],free:false}).get(c);
+     for(const pl of roster.playersAt([e.clock,e.order])||[]){const c=byRow.get(nativeEventResponse(rows,ev,pl)?.index);if(c)group(c).ids.push(pl.identifier);}
+     const free=byRow.get(nativeEventResponse(rows,ev,null)?.index);if(free)group(free).free=true;
+     for(const [c,g]of groups)add(`engine:${e.sourceBit??e.order}:${c.row}`,[c],eClock,eOrder,{global:true,category:'announcer',audiencePlayerIds:g.ids,audienceFreeCamera:g.free,evidence:'recorded-engine-event/native-recipient',...queueEvidence,announcer:announcerInfo(p,eClock,c)});
+     continue;
+    }
     // Join scene sounds to response rows by string id; ambiguous rows (e.g.
     // several 'invalid' ids) keep the previous broadcast behaviour.
     if(candidates.length&&rows?.length&&roster&&candidates.every(c=>c.name&&c.name!=='invalid'&&rows.filter(r=>r.stringId===c.name).length===1)){
@@ -682,7 +693,8 @@
      for(const [c,g]of groups)add(`engine:${e.sourceBit??e.order}:${c.name}`,[c],eClock,eOrder,{global:true,category:'announcer',audiencePlayerIds:g.ids,audienceFreeCamera:g.free,evidence:'recorded-engine-event/native-recipient',...queueEvidence,announcer:announcerInfo(p,eClock,c)});
      continue;
     }
-    if(candidates.length)add(`engine:${e.sourceBit??e.order}`,[candidates[0]],eClock,eOrder,{global:true,category:'announcer',evidence:'recorded-engine-event',...queueEvidence,announcer:announcerInfo(p,eClock,candidates[0])});
+    const broadcast=candidates.find(c=>c.row===undefined||c.audience==='All');
+    if(broadcast)add(`engine:${e.sourceBit??e.order}`,[broadcast],eClock,eOrder,{global:true,category:'announcer',evidence:'recorded-engine-event',...queueEvidence,announcer:announcerInfo(p,eClock,broadcast)});
    } else if(['projectile_impact_effect','projectile_object_impact_effect'].includes(e.name)){
     // Object-relative impacts require unresolved bone transforms. Never treat them as world coordinates.
     if(p.position?.space!=='map')continue;
@@ -936,10 +948,12 @@
   // excluded after a refill, deterministic classes keep no last permutation.
   // One LCG stream like the global 182D6731C seed; its initial value and the
   // engine-wide consumption order are unknown (approximate).
-  const bags=new Map(),seed={value:hash(replay.film?.sha256||scene.mapHash||'')};let reselected=0;
+  // Other players' reconstructed medals never sounded on the recorder's machine: they draw from their own
+  // stream, so every other sound keeps its choice.
+  const bags=new Map(),streamSeed=replay.film?.sha256||scene.mapHash||'',recordedSeed={value:hash(streamSeed)},medalSeed={value:hash(streamSeed+':medals')};let reselected=0;
   for(const c of unique.values()){
    const pool=c.permutationPool;if(!pool||!pool.length||c.loop)continue;
-   const key=`${c.soundTag}:${c.permutationRange}`,bag=bags.get(key)||{mask:0,last:-1},deterministic=(SOUND_CLASSES[c.className]?.flags&0x20)!==0;
+   const added=c.evidence==='reconstructed-medal',seed=added?medalSeed:recordedSeed,key=`${added?'medal:':''}${c.soundTag}:${c.permutationRange}`,bag=bags.get(key)||{mask:0,last:-1},deterministic=(SOUND_CLASSES[c.className]?.flags&0x20)!==0;
    const pick=nativePermutationIndex(pool.length,bag,seed,deterministic);bags.set(key,bag);
    if(pool.length<2)continue;const v=pool[pick],sample=index.samples[v.sample];if(!sample)continue;
    c.sample=v.sample;c.permutationIndex=pick;c.gain=db(c.permutationBaseDb+v.gainDb);c.end=Math.min(c.optionEnd??Infinity,c.start+sample.duration*rate/(c.pitchRatio||1));reselected++;
@@ -1151,6 +1165,10 @@
   }
   return true;
  }
+ // Sound is heard outputLatency plus the limiter's 6 ms look-ahead after it is scheduled; a picture is
+ // shown about 15 ms after its clock is sampled (12-12 phase check: draw p50 6.8 ms, host arrival to
+ // present p50 4.6 ms, plus scan-out). The mixer runs ahead of the film clock by the difference.
+ const LIMITER_DELAY=.006,PICTURE_DELAY=.015,MAX_OUTPUT_LEAD=.5,LEAD_TOLERANCE=.02,HOLD_DRIFT_TOLERANCE=.005;
  class Mixer{
   constructor(replay,{fetcher=root.fetch?.bind(root),contextFactory=()=>new (root.AudioContext||root.webkitAudioContext)({sampleRate:48000}),onStatus=()=>{}}={}){
    Object.assign(this,{replay,fetcher,contextFactory,onStatus});liveMixers.add(this);const prepared=acousticsByMap.get(replay.map?.sha256?.toLowerCase());if(prepared&&!replay.acoustics)replay.acoustics=prepared;this.buffers=new Map();this.sources=new Map();this.loadingBuffers=new Map();this.volume=.5;this.enabled=false;this.epoch=0;this.last=null;this.categoryLevels={weapons:1,effects:1,footsteps:1,environment:1,announcer:1};this.stats={};
@@ -1174,7 +1192,8 @@
    if(!this.replay.nativeEffectSounds&&effectSoundsByFilm.has(this.replay.film?.sha256))this.replay.nativeEffectSounds=effectSoundsByFilm.get(this.replay.film.sha256);
    const effect=this.effectSoundsSource=this.replay.nativeEffectSounds?.mapHash===this.scene.mapHash?this.replay.nativeEffectSounds:null;this.effectSamples=effect?.samples??null;
    const scene=effect?{...this.scene,sounds:{...this.scene.sounds,...effect.sounds}}:this.scene,index=effect?{...this.index,samples:{...this.index.samples,...effect.samples}}:this.index;
-   Object.assign(this,compile({...this.replay,rate:{value:this.clockRate||this.replay.rate.value}},scene,index,this.timeline));this.zoomSource=this.replay.nativeZoomTransitions;this.scanCues=this.cues.filter(c=>!c.announcer);this.announcerCues=this.cues.filter(c=>c.announcer);this.announcerByFocus=new Map();this.maxTail=this.scanCues.reduce((n,c)=>Math.max(n,c.end-c.start),0);}
+   const medalCues=this.medals?root.HaloMedals?.soundCues(this.medals):undefined;this.medalEvents=this.medals?.events;
+   Object.assign(this,compile({...this.replay,rate:{value:this.clockRate||this.replay.rate.value}},scene,index,this.timeline,medalCues));this.zoomSource=this.replay.nativeZoomTransitions;this.scanCues=this.cues.filter(c=>!c.announcer);this.announcerCues=this.cues.filter(c=>c.announcer);this.announcerByFocus=new Map();this.maxTail=this.scanCues.reduce((n,c)=>Math.max(n,c.end-c.start),0);}
   // Native queue rules with approximate completion/ownership inputs (null = free camera).
   announcerFor(focus,rate){
    const key=(focus??'')+':'+rate,cached=this.announcerByFocus?.get(key);if(cached){this.stats.announcer=cached.stats;return cached.cues;}
@@ -1205,7 +1224,9 @@
    catch(error){console.error('Weapon loop audio unavailable',error);this.replay.recordedWeaponLoops=null;}
    this.weaponLoopKey={inputs,table:table||null,scene:this.scene};
   }
-  setTimeline(t){if(t===this.timeline)return;this.timeline=t;this.rebuild();if(this.enabled)void this.enable().catch(error=>{this.disable();this.onStatus(error.message);});}
+  // medals: the page's medal timeline (recorded, and the other players' reconstructed). Its events array is replaced
+  // when the map's damage names arrive (HaloMedals.applyReconstruction), which changes the announcer cues.
+  setTimeline(t,medals=this.medals){if(t===this.timeline&&medals===this.medals&&medals?.events===this.medalEvents)return;this.timeline=t;this.medals=medals;this.medalEvents=medals?.events;this.rebuild();if(this.enabled)void this.enable().catch(error=>{this.disable();this.onStatus(error.message);});}
   async buffer(id){
    if(this.buffers.has(id))return this.buffers.get(id);
    if(this.loadingBuffers.has(id))return this.loadingBuffers.get(id);
@@ -1252,7 +1273,15 @@
   }
   get transportPending(){return this.enabled&&!!this.holdTransition;}
   setCategory(name,value){if(name in this.categoryLevels){this.categoryLevels[name]=clamp(Number(value)||0,0,1);this.discontinuity();}}
-  stop(){this.epoch++;for(const voice of this.sources.values())this.release(voice);this.sources.clear();this.started=new Set();this.stopNativeMix();}
+  // Seconds the mixer runs ahead of the film clock. Kept while playback continues, so reported
+  // jitter never moves the clock; only a different output device (> 20 ms) replaces it.
+  updateOutputLead(){
+   if(root.HaloPrototype?.audioOutputLead===false){this.outputLead=0;return;}
+   const reported=this.context?.state==='running'?this.context.outputLatency:0;if(!(reported>0))return;
+   const lead=clamp(reported+LIMITER_DELAY-PICTURE_DELAY,0,MAX_OUTPUT_LEAD);
+   if(Math.abs(lead-(this.outputLead||0))>LEAD_TOLERANCE){this.outputLead=lead;this.checkAnchor=true;}
+  }
+  stop(){this.epoch++;this.anchor=null;for(const voice of this.sources.values())this.release(voice);this.sources.clear();this.started=new Set();this.stopNativeMix();}
   release(v){
    const now=this.context?.currentTime||0,p=v.envelope?.gain;
    if(p?.linearRampToValueAtTime){p.cancelAndHoldAtTime?.(now);if(!p.cancelAndHoldAtTime)p.cancelScheduledValues(now);p.linearRampToValueAtTime(0,now+.004);try{v.source.stop(now+.004);}catch{}return;}
@@ -1372,8 +1401,8 @@
    if(this.regionScene!==this.scene){this.regionScene=this.scene;this.orderedRegions=this.scene.regions.slice().sort((a,b)=>a.bounds.reduce((n,x)=>n*(x[1]-x[0]),1)-b.bounds.reduce((n,x)=>n*(x[1]-x[0]),1));}
    return this.orderedRegions.find(r=>r.bounds.every((b,i)=>position[i]>=b[0]&&position[i]<=b[1]));
   }
-  update(state){
-   this.state=state;if(!this.enabled||!this.scene)return;
+  update(input){
+   this.state=input;if(!this.enabled||!this.scene)return;
    // Mechanics publishes a complete carrier atomically. Rebuild/preload when
    // it arrives after audio was enabled, and start from a fresh snapshot so
    // past transitions are never replayed as a burst at the current clock.
@@ -1382,6 +1411,8 @@
     this.zoomRefresh=this.enable().catch(error=>{this.disable();this.onStatus(error.message);}).finally(()=>{this.zoomRefresh=null;});
     return;
    }
+   this.updateOutputLead();
+   const lead=input.playing?(this.outputLead||0)*(input.rate??60)*(input.speed??1):0,state=this.state=lead>0?{...input,clock:input.clock+lead}:input;
    const {clock,order=Infinity,playing,speed=1,rate=60,listener,focusTrack}=state;
    if(rate!==(this.clockRate||this.replay.rate.value)){this.clockRate=rate;this.rebuild();}
    const previous=this.last;
@@ -1389,13 +1420,23 @@
    const trackChanged=previous?.focusTrack!==focusTrack&&(!state.focusPlayerId||previous?.focusPlayerId!==state.focusPlayerId);
    const transitionReset=!previous||!previous.playing||previous.speed!==speed||previous.rate!==rate||previous.personal!==state.personal||previous.focusPlayerId!==state.focusPlayerId||trackChanged||clock<previous.clock;
    const reset=transitionReset||clock-previous.clock>rate*.4*speed;
-   if(state.holding){if(reset&&previous)this.stop();this.last={...state};this.setHold(true);return;}
-   this.setHold(false);if(this.holdTransition)return;
+   if(state.holding){if(reset&&previous)this.stop();this.last={...state};this.checkAnchor=true;this.setHold(true);return;}
+   this.setHold(false);if(this.holdTransition){this.checkAnchor=true;return;}
    if(reset)this.stop();this.last={...state};
-   const now=this.context.currentTime,horizon=clock+rate*speed*.1,region=this.region(listener?.position),tracks=this.tracks;
+   const now=this.context.currentTime;
+   // A hold stops the film at its last sampled clock, but the voices run on until the context is
+   // suspended and wait for it to resume. Voices that no longer match the film start again at their
+   // film offset below; `resynced` lets the cues that never start late (zoom, death, footstep) do so.
+   let resynced=null;
+   if(this.anchor&&this.checkAnchor&&Math.abs(now-this.anchor.now-(clock-this.anchor.clock)/(rate*speed))>HOLD_DRIFT_TOLERANCE){
+    resynced=new Set(this.sources.keys());for(const [id,v]of this.sources){this.release(v);this.started.delete(id);}
+    this.sources.clear();this.anchor=null;this.stats.resyncs=(this.stats.resyncs||0)+1;
+   }
+   this.checkAnchor=false;this.anchor||={now,clock};
+   const horizon=clock+rate*speed*.1,region=this.region(listener?.position),tracks=this.tracks;
    const nativeMix=root.HaloPrototype?.nativeAudioMix!==false?this.nativeAudio()?.mix:null;
    if(nativeMix&&state.personal&&(state.focusPlayerId||tracks.get(focusTrack)?.playerId)===nativeMix.perspectivePlayerId){
-    let on=false;try{on=this.playNativeMix(nativeMix,clock,rate,speed,now,reset);}catch(error){this.stats.nativeMixError=String(error?.message||error);this.stopNativeMix();}
+    let on=false;try{on=this.playNativeMix(nativeMix,clock,rate,speed,now,reset||!!resynced);}catch(error){this.stats.nativeMixError=String(error?.message||error);this.stopNativeMix();}
     if(on){for(const [id,v]of this.sources){this.release(v);this.sources.delete(id);}this.stats.nativeMix='native-final-mix';return;}
    }
    if(this.nativeMixVoices?.length)this.stopNativeMix();
@@ -1483,7 +1524,7 @@
     // A long rendered frame can cross a displayed zoom while playback remains
     // continuous. Keep its still-live tail; explicit seeks clear last, and
     // player/transport changes still suppress restored transitions.
-    if((c.zoomTransition||c.death||c.footstep)&&(((c.zoomTransition||c.footstep)?transitionReset:reset)||compare([c.start,c.order],[previous.clock,previous.order??Infinity])<=0))continue;
+    if((c.zoomTransition||c.death||c.footstep)&&!resynced?.has(c.id)&&(((c.zoomTransition||c.footstep)?transitionReset:reset)||compare([c.start,c.order],[previous.clock,previous.order??Infinity])<=0))continue;
     if(this.sources.has(c.id)||!c.loop&&this.started.has(c.id)||!audible(c)||c.start===clock&&c.order>order)continue;
     if(!reset&&!c.loop&&previous&&c.start<previous.clock&&c.end<=previous.clock)continue;
     const buffer=this.buffers.get(c.sample);if(!buffer)continue;

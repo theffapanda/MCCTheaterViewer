@@ -18,7 +18,10 @@
 //   DRAW records: DRAW_WORDS x 4 words: int32 head {geometry, material, firstIndex, indexCount, boneBase, boneCount,
 //     flags, camera}, model 16, normal matrix 3 x float4 (columns), bind 16, bind inverse 16, objectSH 40, dominant light
 //     direction xyz + 0, dominant intensity xyz + 0, ids 4 (lighting root, owner actor, placement id, fixed), native
-//     transparent sort point xyz + key bias (render-model-sorting.js; NaN = no native point: the host keeps its stand-in).
+//     transparent sort point xyz + key bias (render-model-sorting.js; NaN = no native point: the host keeps its stand-in),
+//     world cull sphere xyz + radius (cullSphere; radius 0 = never culled: the host culls world-camera rows per view, v7).
+//   RETAINED (v8, Stage 3c): DRAW records the host keeps until the next retained section and draws before each packet's own
+//     draws: static scenery the page no longer builds every tick (retainFilter). Sent only when the set or a root id changes.
 //   BONES: float4x4 per bone (three's skeleton.boneMatrices, column-major), concatenated per skeleton at boneBase.
 //   CAMERAS: 32 floats per camera {view (matrixWorldInverse) 16, projection 16}; a draw's head word 7 names its camera
 //     (0 the world camera, then the first-person foreground cameras: squished / unsquished projection, same view).
@@ -29,8 +32,33 @@
 // foreground 'fp' and 'transparent-fp'), which is the order the host draws them in (no depth clear between them,
 // as native: first-person-foreground-pass.js). A second world opaque build while open (the camouflage pass's
 // second submission) closes the picture. Tile ('tile-…') and normals-pass builds are never recorded.
-export const NVO_MAGIC=0x314F564E,NVO_VERSION=6;
-export const SECTION={geometry:1,material:2,draws:3,bones:4,cameras:5,rigs:6,poses:7,posesTrs:8,roots:9,materialLighting:10,blobs:11,strings:12,particles:13,simpleLights:14,shadows:15,effects:16};
+export const NVO_MAGIC=0x314F564E,NVO_VERSION=8;
+export const SECTION={geometry:1,material:2,draws:3,bones:4,cameras:5,rigs:6,poses:7,posesTrs:8,roots:9,materialLighting:10,blobs:11,strings:12,particles:13,simpleLights:14,shadows:15,effects:16,retained:17,programs:18};
+// Section 18 (effects move step 1, 12-11): host-stepped particle layers (particle-rows.js hostParticlePrograms, NlParticlePrograms.cs).
+// Layer ids are shared by every capture of the page (the host keeps one table); a definition goes once, again after a reset or when the
+// host reports the id missing (objects reply programsMissing). Every number of a definition travels as its float64 bits (hex), so the
+// host never re-parses a decimal.
+const programLayerIds=new WeakMap(),programsSent=new Set(),PROGRAM_EMITTER_BYTES=176;let nextProgramLayer=1;
+const programBits=new Float64Array(1),programWords=new Uint32Array(programBits.buffer);
+const programHex=v=>{programBits[0]=v;return programWords[1].toString(16).padStart(8,'0')+programWords[0].toString(16).padStart(8,'0');};
+function programLayerId(layer){let id=programLayerIds.get(layer);if(!id){id=nextProgramLayer++;programLayerIds.set(layer,id);}return id;}
+// Effect layers are keyed by their definition text: an effect's layer objects can be rebuilt per event (surface responses), and the
+// host keeps one record per distinct layer.
+const programJsonIds=new Map();function programJsonId(json){let id=programJsonIds.get(json);if(!id){id=nextProgramLayer++;programJsonIds.set(json,id);}return id;}
+function programLayerJson(e){
+ const tag=p=>p?{data:p.data,input:p.input??0,range:p.range??0,modifier:p.modifier??0,modifierInput:p.modifierInput??0}:null;
+ const params={};for(const p of e.movement?.controllers?.find(c=>c.type===0)?.parameters||[])params[p.id]=tag(p.property);
+ const o={gpu:{properties:e.gpu.properties,functions:e.gpu.functions,colors:e.gpu.colors},props:Object.fromEntries(Object.entries(e.properties||{}).map(([k,v])=>[k,tag(v)])),params,
+  shape:e.shape??0,appearanceFlags:e.appearanceFlags??0,animationFlags:e.animationFlags??0,directionStart:e.directionStart,directionEnd:e.directionEnd,translationStart:e.translationStart,translationEnd:e.translationEnd,
+  frames:e.frames||[],bounds:e.spriteBounds?.[0]||[-1,-1,2,2],uvScroll:[e.uvScroll?.[0]||0,e.uvScroll?.[1]||0],delay:e.delay,duration:e.duration,timed:!!e.timed,looping:e.loopingSystemAge===true,
+  emissionEnd:Number.isFinite(e.emissionEnd)?e.emissionEnd:null,model:!!e.model,frameBlend:!!e.shaderOptions?.[8],world:e.coordinateSystem===0,nearRange:e.nearRange>0?e.nearRange:0,nearCutoff:e.nearCutoff||0,
+  style:e.model?0:e.style??0,scaleA:e.effectInputs?.scaleA,scaleB:e.effectInputs?.scaleB};
+ return JSON.stringify(o,(k,v)=>typeof v==='number'?programHex(v):v);
+}
+export function forgetParticlePrograms(ids){for(const id of ids||[])programsSent.delete(id);}
+// Step 2: effect particle birth records (grenade-effects.js hostBirth) the host holds, by uid -> last packet that named them.
+const birthsSent=new Map();let programPacket=0;const BIRTH_WORDS=64,EFFECT_SYSTEM_BYTES=592;
+export function forgetEffectBirths(uids){for(const uid of uids||[])birthsSent.delete(uid);}
 // Host-owned object lighting (docs/native-renderer.md; version 4, 12 section slots). STRINGS (12): {u32 id, u32 bytes, utf8 padded to 4}
 // per string. BLOBS (11): {u32 id, u32 kind (1 periodic table, 2 transition table, 3 function curve), u32 bytes, 0, bytes padded to 16}.
 // MATLIGHT (10), once per bound material: 8 words {materialId, flags (MATLIGHT_FLAG), f32 staticIllumIntensity, emissionCurveBlob,
@@ -43,7 +71,7 @@ export const SECTION={geometry:1,material:2,draws:3,bones:4,cameras:5,rigs:6,pos
 // (ROOT_UNREAD unread), lightAirprobe, tagStr, 0}, imports {nameStr, 0, f64 value}. A draw's pad word 116 names its root id (-1 none).
 const ROOT_HEADER_BYTES=96,ROOT_BYTES=32+160+64+32,ROOT_FLAG={vehicle:1,motion:2,vitality:4,changeColors:8,identity:16},ROOT_UNREAD=-2147483648;
 const MATLIGHT_FLAG={changeColors:1,emission:2,dynamicEnvironment:4,perPixelEnvironment:8},BLOB_KIND={periodic:1,transition:2,curve:3};
-const SECTION_SLOTS=16;
+const SECTION_SLOTS=20;
 // Particle rows (11-23, native-only mode): one record per live particle-rows system (slice/particle-rows.js ParticleRowSystem) of the
 // presented tick: a header of PARTICLE_HEADER_FLOATS {count, baseTex, alphaTex, paletteTex, blend, albedo, flags, lightingMode,
 // depthFadeRange, colorAdd rgb, baseTransform 4, alphaTransform 4, origin xyz + biasUnits, renderOrder, near, far, 0, lighting SH 40
@@ -78,6 +106,8 @@ function fillEffectVertices(geometry,count,out,at){
   if(light){out[o+15]=light[i*3];out[o+16]=light[i*3+1];out[o+17]=light[i*3+2];}else out[o+15]=out[o+16]=out[o+17]=1;
   if(rk){out[o+18]=rk[i*2];out[o+19]=rk[i*2+1];}else{out[o+18]=0;out[o+19]=0;}}
 }
+// Bytes after an effect header when its data goes: the vertices (browser-built, or kept for the check) and a contrail record.
+function effectDataBytes(e){return (e.vertices||e.geometry?e.count*EFFECT_VERTEX_FLOATS*4:0)+(e.program?e.program.length*8:0);}
 function geometryRevision(geometry){let r=0;for(const name in geometry.attributes)r+=geometry.attributes[name].version|0;return r*65536+(geometry.drawRange.count|0);}
 export const EFFECT_HEADER_FLOATS=32,EFFECT_FLAG={blackPoint:1,tinting:2,lit:4,premultiplied:8,flipBase:16,flipPalette:32,flipAlpha:64,wrapBase:128,wrapAlpha:256,polygonOffset:512,twoPass:1024,viewRibbon:2048,viewVolume:4096};
 export const PARTICLE_HEADER_FLOATS=80,PARTICLE_ROW_FLOATS=36,PARTICLE_FLAG={softDepth:1,blackPoint:2,lighting:4,premultiplied:8,motionBlurAlpha:16,flipBase:32,flipAlpha:64,flipPalette:128,oriented:256,model:512,edgeFade:1024,singleSided:2048,distortion:4096};
@@ -95,8 +125,9 @@ const PICTURE_PHASES=new Set(['','wt','fp','transparent','transparent-wt','trans
 // 12-08: 16 tile players need 33 slots; with 24 the twelfth tile and later lost their cameras (slot 0 = the world camera) and
 // drew no arms. The host has no limit (section 5 grows).
 export const MAX_CAMERAS=40;
+import {billboardStyle} from './particle-row-layout.js';
 import {resolveSortPart,sortPointWorld} from './render-model-sorting.js';
-export const MATERIAL_WORDS=52,DRAW_WORDS=31,HEADER_BYTES=32+16*16;
+export const MATERIAL_WORDS=52,DRAW_WORDS=32,HEADER_BYTES=32+20*16;
 // probe: set by the host for a draw whose root has a probe (host-owned lighting); the material probe bit is off in that mode.
 // hiddenMain: the draw's object sits under a root the main view hides (the owner's own body in first person): the host draws it in
 // the tiles only. firstPersonOnly: the first-person rigs (arms, weapons, FP body): the main view only. Word 117 = actor track id.
@@ -119,7 +150,7 @@ export const DRAW_FLAG={skinned:1,frontFaceCW:2,backSide:4,doubleSide:8,transpar
 // not exposed, 'multiplicative' a blend factor written to both targets as is). polygonOffset: three's polygonOffset.
 export const MATERIAL_FLAG={sourceAlbedo:1,decal:2,decalChange:4,fallbackMap:16,alphaClip:32,probe:64,unlit:128,emissive:256,alreadyExposed:512,multiplicative:1024,polygonOffset:4096};
 // Second flag word (record float 163): the shading terms of native-object-lighting.js the host applies.
-export const MATERIAL_FLAG2={bump:1,bumpDetail:2,authoredBasis:4,specularTexture:8,materialTexture:16,pbrDiffuseFromTexture:32,environment:64,environmentPerPixel:128,emission:256,simpleEmission:512,materialNone:1024,cookTintAlbedo:2048,order3:4096,mask:8192,prt:16384,noDynamicLights:32768};
+export const MATERIAL_FLAG2={bump:1,bumpDetail:2,authoredBasis:4,specularTexture:8,materialTexture:16,pbrDiffuseFromTexture:32,environment:64,environmentPerPixel:128,emission:256,simpleEmission:512,materialNone:1024,cookTintAlbedo:2048,order3:4096,mask:8192,prt:16384,noDynamicLights:32768,terrain:65536};
 const pad16=n=>(n+15)&~15,pad4=n=>(n+3)&~3,utf8Length=s=>new TextEncoder().encode(s).length;
 // Geometry record flags (header word 3): 1 uv, 2 skin, 4 tangents, 8 PRT, 16 update. An update record (a geometry the host already
 // holds, its streams rewritten on the page) carries only the position, normal and three PRT streams.
@@ -138,6 +169,15 @@ export function attributeStream(attribute,components){
 function geometryStreamVersion(geometry){const a=geometry.attributes;return (a.position?.version|0)+(a.normal?.version|0)*4096+(a.nativePrtA?.version|0)*16777216;}
 export function geometryRecordBytes(vertexCount,indexCount){return 32+pad16(vertexCount*12)*2+pad16(vertexCount*8)*2+pad16(vertexCount*16)+pad16(vertexCount*12)*2+pad16(vertexCount*16)*3+pad16(indexCount*4);}
 // The draw entries of the presented tick's world build (phase '' of the pass): kept as references until write().
+// Stage 3c: pictures an object must hold still before its rows are retained; retained materials re-checked per picture by default.
+const RETAIN_TICKS=8,RETAIN_VERIFY_PER_PICTURE=64,MATERIAL_QUIET_AFTER=16,MATERIAL_QUIET_PERIOD=4;
+function newRetainState(){return {on:false,filtered:false,objects:new Map(),pending:new Map(),watch:new Map(),tickRows:new Map(),rows:new Float32Array(0),ints:null,count:0,materialList:[],cursor:0,revision:0,sentRevision:-1,lastFilter:null,stats:{promoted:0,demoted:0,filtered:0,verified:0,changed:0,resent:0}};}
+// A row's object and material can be retained: a plain mesh with fixed streams and a material three draws as authored.
+function retainableObject(object,geometry,listMaterial,material,place){
+ if(object.isMesh!==true||object.isInstancedMesh||object.isBatchedMesh||object.isSkinnedMesh||object.geometry!==geometry)return false;
+ if(listMaterial.isShaderMaterial||material.isShaderMaterial||material.visible===false||place?.dynamic===true||geometry.userData?.nativeViewDynamic===true)return false;
+ const a=geometry.attributes;return (a.position?.version|0)===0&&(a.normal?.version|0)===0;
+}
 export class NativeViewObjects{
  // textureSource(texture) -> {file, srgb} | null: the file the host loads for a three texture (preview.js resolves
  // object-lighting resources by file and loader images by URL). cubeIndex(texture) -> the scene reflection cube index
@@ -150,7 +190,7 @@ export class NativeViewObjects{
   // geometry -> the stream version last queued; ids whose full record has been written (an update record needs one on the host).
   this.geometryVersions=new WeakMap();this.geometriesWritten=new Set();
   // Keyed by material id (a material has one id per space: materialSpace, rig pictures).
-  this.materialSignatures=new Map();
+  this.materialLastRecords=new Map();this.materialTickStamps=new Float64Array(0);this.materialQuiet=new Uint8Array(0);this.materialVersions=new Float64Array(0);this.materialUniformRefs=[];this.materialExact=false;
   // materialId runs once per material per tick (materialTicks / materialTick) into a scratch record; a changed record is copied when
   // queued (11-22: a record per draw per delta tick, each a new Float32Array, cost 0.44 ms a tick plus its garbage).
   // Multi-view (11-22): actorRoots Map(root object -> track id), firstPersonRoots Set(root), viewHiddenRoots Set(root); set by preview.js per draw.
@@ -187,6 +227,10 @@ export class NativeViewObjects{
   this.shadowInputs=null;
   // The presented tick's effect meshes (setEffectMeshes) and what the host holds: key (geometry or owner key) -> {id, revision}.
   this.effectMeshes=null;this.effectSent=new Map();this.nextEffect=1;
+  // Stage 3c (12-11) retained rows: static scenery (unskinned, no actor, opaque, world camera, unchanged RETAIN_TICKS ticks) leaves the
+  // page's per-tick build; the host keeps its rows (section 17) and draws them first. retainAllowed: set by preview.js for the presented
+  // instance only; HaloPrototype.nativeRetain=false turns it off live (every retained object goes back to the per-tick path).
+  this.retainAllowed=false;this.retain=newRetainState();
   this.reset=true;
   // One record per presentation: the first world opaque build after arming (preview.js arms right before the presented
   // world draw), so readiness renders before it and the active-camouflage pass's second submission (native-camo.js
@@ -199,28 +243,30 @@ export class NativeViewObjects{
  // transparent ones), the skeleton -> bone base map of the build, its phase and the camera it was built for.
  // rest: the build's ineligible items (three draws them: {object, geometry, material, group}); uniformsOf(material) gives
  // their program uniforms when compiled, listIndexOf(item) their place in three's list (transparent order).
- record(ordered,boneBase,boneCount,{phase='',transparent=false,camera=null,rest=null,uniformsOf=null,listIndexOf=null}={}){
+ record(ordered,boneBase,boneCount,{phase='',transparent=false,camera=null,rest=null,uniformsOf=null,listIndexOf=null,updated=null}={}){
   if(!PICTURE_PHASES.has(phase))return;
   if(phase===''&&!transparent){
    if(!this.armed){this.stats.unarmedBuilds=(this.stats.unarmedBuilds||0)+1;this.open=false;return;}
    this.armed=false;this.open=true;this.stats.records++;this.materialTick++;this.drawCount=0;this.boneCount=0;this.cameras.length=0;this.cameraIndices.clear();this.sources.length=0;this.boneBases.clear();this.cameraObjects.length=0;if(this.debug)this.lastNames=[];
    this.rootIds.clear();this.rootList.length=0;this.rootOfObject.clear();
+   const tO=globalThis.window?.HaloPrototype?.drawPhaseTimings===true?performance.now():0;this.retainOpenPicture();if(tO){const K='rec:open';const P=globalThis.__h3OverlayParts??(globalThis.__h3OverlayParts={}),e=P[K]??(P[K]=[0,0,0]);e[0]++;e[1]+=performance.now()-tO;}
   }else if(!this.open){this.stats.closedBuilds=(this.stats.closedBuilds||0)+1;return;}
-  this.stats.builds++;
+  this.stats.builds++;this.materialExact=phase.includes('fp');
   const cameraIndex=this.cameraIndex(camera),boneOffset=this.boneCount;
   // Growth counts the leftover items too (rest entries become draws of their own): the first build with many of them overflowed the array.
   const incoming=ordered.length+(rest?.length??0);
   if(this.draws.length<(this.drawCount+incoming)*DRAW_WORDS*4){const grown=new Float32Array(Math.max(this.drawCount+incoming,64)*DRAW_WORDS*4*2);grown.set(this.draws.subarray(0,this.drawCount*DRAW_WORDS*4));this.draws=grown;this.drawInts=new Int32Array(this.draws.buffer);}
   if(this.bones.length<(boneOffset+boneCount)*16){const grown=new Float32Array(Math.max(boneOffset+boneCount,64)*16*2);grown.set(this.bones.subarray(0,boneOffset*16));this.bones=grown;}
-  const F=this.draws,I=this.drawInts;let n=this.drawCount;const camoParents=new Map();
+  const F=this.draws,I=this.drawInts;let n=this.drawCount;const camoParents=new Map();const churnFrom=n;
+  const TP=phase===''&&!transparent&&globalThis.window?.HaloPrototype?.drawPhaseTimings===true,TA=TP?new Float64Array(10):null;let tq=0;const TM=k=>{if(!TP)return;const now=performance.now();TA[k]+=now-tq;tq=now;};
   // Leftover items become entries of their own (restEntry); a transparent build keeps three's list order across both.
-  let entries=ordered;
+  const tE=globalThis.window?.HaloPrototype?.drawPhaseTimings===true&&phase===''&&!transparent?performance.now():0;let entries=ordered;
   if(rest&&rest.length){entries=[...ordered];for(const item of rest){const e=restEntry(item,uniformsOf,listIndexOf);if(e)entries.push(e);else this.skip('rest: unsupported');}
    if(transparent)entries.sort((a,b)=>(a.listIndex??0)-(b.listIndex??0));}
   // Skeletons the build did not table (rest items) get bone bases after the build's bones.
-  let extraBase=boneOffset+boneCount;const extraBones=new Map();
+  if(tE){const K='rec:rest';const P=globalThis.__h3OverlayParts??(globalThis.__h3OverlayParts={}),e=P[K]??(P[K]=[0,0,0]);e[0]++;e[1]+=performance.now()-tE;}let extraBase=boneOffset+boneCount;const extraBones=new Map();
   const baseOf=skeleton=>{const b=boneBase.get(skeleton);if(b!==undefined)return boneOffset+b;let e=extraBones.get(skeleton);if(e===undefined){e=extraBase;extraBase+=skeleton.bones.length;extraBones.set(skeleton,e);}return e;};
-  for(const d of entries){
+  for(const d of entries){if(TP)tq=performance.now();
    const geometry=d.item.geometry,place=d.place;
    if(!geometry||!place||place.why){this.skip('no place');continue;}
    // A declared fixed-count dynamic geometry (userData.nativeViewDynamic: the flag cloth) goes as stream updates (geometryId), as
@@ -263,17 +309,17 @@ export class NativeViewObjects{
    if(d.rest)this.stats.restRecorded=(this.stats.restRecorded||0)+1;
    // Host-owned lighting: the draw's material is bound (the JS update used to bind during its walk) and its geometry carries
    // the PRT streams; the material's static lighting facts go once (MATLIGHT); the draw names its lighting root.
-   if(this.hostLighting&&this.lighting){const L=this.lighting;const src=material.userData?.nativeMaterial;if(src&&!L.entries.has(material)&&typeof L.bind==='function')try{L.bind(material,src);}catch{/* rejected: reported by the lighting status */}
+   TM(0);if(this.hostLighting&&this.lighting){const L=this.lighting;const src=material.userData?.nativeMaterial;if(src&&!L.entries.has(material)&&typeof L.bind==='function')try{L.bind(material,src);}catch{/* rejected: reported by the lighting status */}
     if(L.prtEnabled?.value&&typeof L.attachPrt==='function')try{L.attachPrt(geometry);}catch{/* PRT failure: reported */}}
    // The lighting entry's uniform holders are the material's authoritative object uniforms: the compile hook merges the same
    // objects into three's program, and a program compiled before the bind (a weapon rig created after readiness) is never
    // recompiled in native-only mode, so its program uniforms stay without them (11-22: the first-person weapon shipped
    // three-map fallback records and was drawn with the stand-in light in both lighting modes).
-   const uniforms=this.lighting?.entries?.get(material)?.uniforms??d.uniforms??null;
+   TM(1);const uniforms=this.lighting?.entries?.get(material)?.uniforms??d.uniforms??null;
    const geometryId=this.geometryId(geometry),materialId=this.materialId(material,uniforms);
    if(shield)this.stats.shieldDraws=(this.stats.shieldDraws||0)+1;
    if(this.hostLighting&&!shield){this.materialsById.set(materialId,material);if(!this.materialLightingSent.has(materialId)&&!this.materialLightingPending.includes(materialId))this.materialLightingPending.push(materialId);}
-   const base=n*DRAW_WORDS*4,skeleton=d.skeleton,object=d.item.object;
+   TM(2);const base=n*DRAW_WORDS*4,skeleton=d.skeleton,object=d.item.object;
    const owner=this.ownerOf(object);const flags=(skeleton?DRAW_FLAG.skinned:0)|(d.frontFaceCW?DRAW_FLAG.frontFaceCW:0)|(material.side===1?DRAW_FLAG.backSide:material.side===2?DRAW_FLAG.doubleSide:0)|(blended?DRAW_FLAG.transparent:0)|(camo?DRAW_FLAG.camouflaged:0)|(shield?DRAW_FLAG.shield:0)|owner.flags|(owner.actor!==-1&&this.heatActors?.has(owner.actor)?DRAW_FLAG.heat:0);
    I[base]=geometryId;I[base+1]=materialId;I[base+2]=(d.firstIndex-place.firstIndex)/4;I[base+3]=d.count;
     // One bone block per skeleton per packet when the pose is the same: a skeleton tabled by two builds (the first-person gun's
@@ -287,7 +333,7 @@ export class NativeViewObjects{
      else{boneAt=baseOf(skeleton);this.boneBases.set(skeleton,boneAt);this.rigOf(skeleton);}}
     I[base+4]=skeleton?boneAt:0;I[base+5]=skeleton?skeleton.bones.length:0;I[base+6]=flags;I[base+7]=cameraIndex;
     // Retained for delta ticks (delta()): the draw's source object, lighting uniforms, count and skeleton base.
-    this.sources[n]={object,skeleton,material,uniforms,count:d.count};
+    TM(3);this.sources[n]={object,skeleton,material,uniforms,count:d.count,geometry};
    const m=object.matrixWorld.elements;for(let k=0;k<16;k++)F[base+8+k]=m[k];
    normalColumns(m,F,base+24);
    if(skeleton){const b=object.bindMatrix.elements,bi=object.bindMatrixInverse.elements;for(let k=0;k<16;k++){F[base+36+k]=b[k];F[base+52+k]=bi[k];}}
@@ -296,23 +342,132 @@ export class NativeViewObjects{
    // The dominant light (objectDirection / objectIntensity: the actor's lighting packet, per material per tick).
    F.set(v3(u?.objectDirection?.value,[0,0,1]),base+108);F[base+111]=camo?camo[0]:0;F.set(v3(u?.objectIntensity?.value,[0,0,0]),base+112);F[base+115]=camo?camo[1]:0;
    F.fill(0,base+116,base+120);
-   const placement=this.placementOf(object);I[base+116]=this.hostLighting?this.rootId(object):-1;I[base+117]=owner.actor;I[base+118]=placement.id;I[base+119]=placement.fixed;
+   TM(4);const placement=this.placementOf(object);I[base+116]=this.hostLighting?this.rootId(object):-1;I[base+117]=owner.actor;I[base+118]=placement.id;I[base+119]=placement.fixed;
    // The native transparent sort point of a blended row (render-model-sorting.js): world xyz + key bias (0.1 x region), kept
    // with the row's source so delta ticks move it; NaN when the draw has no matching render_model part.
-   F[base+120]=F[base+121]=F[base+122]=F[base+123]=NaN;
+   TM(5);F[base+120]=F[base+121]=F[base+122]=F[base+123]=NaN;
    if(blended&&!shield){const part=sortPartOf(material,geometry,d,place);this.sources[n].sortPart=part;
     if(part&&sortPointWorld(object,skeleton,part,F.subarray(base+120,base+123))){F[base+123]=part.bias;this.stats.sortPoints=(this.stats.sortPoints||0)+1;}else this.stats.sortStandIns=(this.stats.sortStandIns||0)+1;}
-   n++;
+   // The host culls world-camera rows per view (multi-view tiles see an unculled list): three's own frustum input.
+   if(cameraIndex===0)cullSphere(object,geometry,skeleton,F,base+124);else F.fill(0,base+124,base+128);
+   // Part 1 (12-11): the world transparent build's static rows are retained too (the Sandbox grid rebuilt ~172 blended map rows a picture,
+   // ~1 ms); 'transparent' only: under motion blur ('transparent-wt') the opaque submission hides blended materials and would demote them.
+   TM(6);const retainPhase=phase===''&&!transparent||transparent&&phase==='transparent';
+   if(retainPhase&&this.retain.on)this.retainNote(object,n,!skeleton&&cameraIndex===0&&(!blended||transparent&&globalThis.window?.HaloPrototype?.nativeRetainTransparent!==false)&&!camo&&!shield&&owner.actor===-1&&owner.flags===0&&placement.id===-1&&!(flags&(DRAW_FLAG.hiddenMain|DRAW_FLAG.firstPersonOnly|DRAW_FLAG.heat))&&retainableObject(object,geometry,d.material,material,place)&&(!this.hostLighting||this.lighting?.entries?.get(material)?.uniforms===uniforms),d.material,material,uniforms);
+   TM(7);n++;
   }
-  this.stats.drawsRecorded+=n-this.drawCount;this.drawCount=n;
+  // Diagnostic (HaloPrototype.churnProbe, 12-11 host-object plan): how the world opaque rows change picture to picture, keyed by
+  // (object, material, geometry, first index), into globalThis.__h3OverlayParts 'churn:*' (counts per picture).
+  if(phase===''&&!transparent&&globalThis.window?.HaloPrototype?.churnProbe===true){
+   const prev=this.churnPrev??new Map(),next=new Map(),c={rows:0,kept:0,added:0,matrix:0,light:0,flags:0,materialId:0,skinned:0,skinnedKept:0,objects:0};const objs=new Set();
+   for(let k=churnFrom;k<n;k++){const src=this.sources[k];if(!src)continue;const base=k*DRAW_WORDS*4,key=src.object.id+':'+src.material.id+':'+(src.geometry?.id??-1)+':'+I[base+2];c.rows++;objs.add(src.object);if(src.skeleton)c.skinned++;
+    const row=F.slice(base,base+128),ints=I.slice(base,base+8);next.set(key,{row,ints});const p=prev.get(key);if(!p){c.added++;continue;}c.kept++;if(src.skeleton)c.skinnedKept++;
+    let mt=false,lt=false;for(let q=8;q<24;q++)if(p.row[q]!==row[q]){mt=true;break;}for(let q=68;q<116;q++)if(!(p.row[q]===row[q]||p.row[q]!==p.row[q]&&row[q]!==row[q])){lt=true;break;}
+    if(mt)c.matrix++;if(lt)c.light++;if(p.ints[6]!==ints[6])c.flags++;if(p.ints[1]!==ints[1])c.materialId++;}
+   c.objects=objs.size;const removed=[...prev.keys()].filter(k=>!next.has(k)).length;this.churnPrev=next;
+   const P=globalThis.__h3OverlayParts??(globalThis.__h3OverlayParts={});for(const [k,v] of Object.entries({...c,removed})){const e=P['churn:'+k]??(P['churn:'+k]=[0,0,0]);e[0]++;e[1]+=v;}
+  }
+  this.stats.drawsRecorded+=n-this.drawCount;this.drawCount=n;if(TP)tq=performance.now();
   let bones=boneOffset;for(const [skeleton,at] of boneBase){const count=skeleton.bones.length;this.bones.set(skeleton.boneMatrices.subarray(0,count*16),(boneOffset+at)*16);bones=Math.max(bones,boneOffset+at+count);}
   if(extraBones.size){let need=extraBase;for(const [skeleton,at] of extraBones)need=Math.max(need,at+skeleton.bones.length);if(this.bones.length<need*16){const grown=new Float32Array(Math.max(need,64)*16*2);grown.set(this.bones.subarray(0,bones*16));this.bones=grown;}
    // A leftover (rest) skeleton is updated here: three updates skeletons only when it draws them, which in native-only mode it never does.
-   for(const [skeleton,at] of extraBones){const count=skeleton.bones.length;if(typeof skeleton.update==='function')skeleton.update();this.bones.set(skeleton.boneMatrices.subarray(0,count*16),at*16);bones=Math.max(bones,at+count);}}
+   for(const [skeleton,at] of extraBones){const count=skeleton.bones.length;if(typeof skeleton.update==='function'&&!updated?.has(skeleton)){skeleton.update();updated?.add(skeleton);}this.bones.set(skeleton.boneMatrices.subarray(0,count*16),at*16);bones=Math.max(bones,at+count);}}
   this.boneCount=bones;
+  if(TP){TM(8);const P=globalThis.__h3OverlayParts??(globalThis.__h3OverlayParts={});['filter','bind','ids','owner+bones','words','place','cull','retain','bonecopy'].forEach((k,i)=>{const e=P['rec:'+k]??(P['rec:'+k]=[0,0,0]);e[0]++;e[1]+=TA[i];});}
  }
   // The draw's lighting root: the nearest ancestor (the object itself included) carrying userData.lightingSubject, as the JS
  // update assigned materials under each subject root; ids are per picture, in first-use order (ROOTS carries the registry rank).
+ // ---- Stage 3c retained rows ----
+ // retainFilter(items): called by the world pass (native-world-pass.js submitBindless) on three's opaque list right before the
+ // presented build. Validates every retained object (same matrix, geometry, materials, layers, lighting entry and root, visible up to the
+ // scene), drops the ones that changed (back to the per-tick path), promotes the staged ones, and takes the retained items out of the list.
+ retainFilter(items){
+  // Only the build the capture is armed for (the presented picture); readiness renders and the camouflage pass's second submission pass by.
+  if(!this.armed)return;
+  const R=this.retain;R.on=this.retainAllowed&&globalThis.window?.HaloPrototype?.nativeRetain!==false;
+  if(!R.on){if(R.objects.size)this.retainDropAll('off');R.pending.clear();R.watch.clear();R.tickRows.clear();return;}
+  const t0=performance.now();let dirty=false;
+  // The last picture's candidates (its opaque and transparent world builds) are staged here, before this picture's record reuses the rows.
+  this.retainTick();
+  for(const [object,O] of R.objects)if(!this.retainValid(O)){R.objects.delete(object);R.stats.demoted++;dirty=true;}
+  for(const [object,O] of R.pending){if(this.retainValid(O)){R.objects.set(object,O);R.stats.promoted++;dirty=true;}}
+  R.pending.clear();
+  if(dirty)this.retainRebuild();
+  let w=0,removed=0;
+  if(R.objects.size){for(let i=0;i<items.length;i++){const it=items[i],O=R.objects.get(it.object);if(O&&O.materials.has(it.material)){removed++;continue;}items[w++]=it;}items.length=w;}
+  R.filtered=true;R.stats.filtered+=removed;R.lastFilter={objects:R.objects.size,rows:R.count,removed,ms:+(performance.now()-t0).toFixed(3)};
+ }
+ // The world transparent list of the open picture (native-world-pass.js, native-only): the retained objects' blended items leave it.
+ retainFilterList(items){
+  const R=this.retain;if(!R.on||!this.open||!R.objects.size)return;
+  let w=0,removed=0;for(let i=0;i<items.length;i++){const it=items[i],O=R.objects.get(it.object);if(O&&O.materials.has(it.material)){removed++;continue;}items[w++]=it;}items.length=w;
+  R.stats.filteredTransparent=(R.stats.filteredTransparent||0)+removed;
+ }
+ retainValid(O){
+  if(O.blended&&globalThis.window?.HaloPrototype?.nativeRetainTransparent===false)return false;
+  const o=O.object;if(o.geometry!==O.geometry||o.material!==O.materialRef||o.layers.mask!==O.layers)return false;
+  const m=o.matrixWorld.elements,M=O.m;for(let k=0;k<16;k++)if(m[k]!==M[k])return false;
+  let root=null,top=o;for(let at=o;at;at=at.parent){if(at.visible===false)return false;if(!root&&at.userData?.lightingSubject)root=at;top=at;}
+  if(!top.isScene||root!==O.root)return false;
+  const a=O.geometry.attributes;if((a.position?.version|0)!==0||(a.normal?.version|0)!==0)return false;
+  for(const r of O.rows){const mt=r.material;if(mt.version!==r.version||mt.visible===false||r.listMaterial.visible===false||r.listMaterial.version!==r.listVersion)return false;
+   if(this.hostLighting&&this.lighting?.entries?.get(mt)?.uniforms!==r.uniforms)return false;
+   const u=r.uniforms;if(u&&(u.objectSH?.value!==r.sh||u.objectDirection?.value!==r.dir||u.objectIntensity?.value!==r.int))return false;}
+  return true;
+ }
+ // Per picture row (record, world opaque build): candidates grouped by object; an object with any other row is not retained.
+ retainNote(object,n,candidate,listMaterial,material,uniforms){
+  const T=this.retain.tickRows;let e=T.get(object);if(!e){e={ok:true,rows:[]};T.set(object,e);}
+  if(!candidate){e.ok=false;return;}e.rows.push({n,listMaterial,material,uniforms});
+ }
+ // End of the world opaque build: an object whose rows were all candidates and whose matrix held for RETAIN_TICKS pictures is staged
+ // (its rows copied now; promoted by the next retainFilter if still valid, so it is never drawn twice).
+ retainTick(){
+  const R=this.retain,T=R.tickRows;
+  for(const [object,e] of T){
+   if(!e.ok||!e.rows.length||R.objects.has(object)){R.watch.delete(object);continue;}
+   const m=object.matrixWorld.elements;let w=R.watch.get(object);
+   if(!w){R.watch.set(object,{m:Float64Array.from(m),stable:0});continue;}
+   let same=true;for(let k=0;k<16;k++)if(w.m[k]!==m[k]){same=false;break;}
+   if(!same){w.m.set(m);w.stable=0;continue;}
+   if(++w.stable<RETAIN_TICKS)continue;
+   R.watch.delete(object);
+   let root=null;for(let at=object;at;at=at.parent)if(at.userData?.lightingSubject){root=at;break;}
+   const rows=new Float32Array(e.rows.length*DRAW_WORDS*4);e.rows.forEach((r,i)=>rows.set(this.draws.subarray(r.n*DRAW_WORDS*4,(r.n+1)*DRAW_WORDS*4),i*DRAW_WORDS*4));
+   const u=r=>r.uniforms;
+   R.pending.set(object,{blended:e.rows.some(r=>(this.drawInts[r.n*DRAW_WORDS*4+6]&DRAW_FLAG.transparent)!==0),object,geometry:object.geometry,materialRef:object.material,layers:object.layers.mask,m:Float64Array.from(m),root,rowData:rows,
+    materials:new Set(e.rows.map(r=>r.listMaterial)),
+    rows:e.rows.map(r=>({listMaterial:r.listMaterial,listVersion:r.listMaterial.version,material:r.material,version:r.material.version,uniforms:r.uniforms,sh:u(r)?.objectSH?.value,dir:u(r)?.objectDirection?.value,int:u(r)?.objectIntensity?.value}))});
+  }
+  // Watched objects not seen this picture (culled, removed) are forgotten.
+  if(R.watch.size>T.size*2+64)for(const object of R.watch.keys())if(!T.has(object))R.watch.delete(object);
+  T.clear();
+ }
+ retainRebuild(){
+  const R=this.retain;let count=0;for(const O of R.objects.values())count+=O.rows.length;
+  const rows=new Float32Array(count*DRAW_WORDS*4);let at=0;R.materialList=[];
+  for(const O of R.objects.values()){rows.set(O.rowData,at*DRAW_WORDS*4);O.rowStart=at;at+=O.rows.length;for(const r of O.rows)R.materialList.push(r);}
+  R.rows=rows;R.ints=new Int32Array(rows.buffer);R.count=count;R.revision++;R.cursor=0;
+ }
+ retainDropAll(why){const R=this.retain;if(R.objects.size){R.stats.demoted+=R.objects.size;R.stats.dropAll=(R.stats.dropAll||0)+1;R.stats.dropWhy=why;}R.objects.clear();R.pending.clear();R.watch.clear();R.tickRows.clear();if(R.count){R.rows=new Float32Array(0);R.ints=null;R.count=0;R.materialList=[];R.revision++;}}
+ // Picture open: a picture whose world build was not filtered draws every object itself (no retained rows this picture). Otherwise the
+ // retained rows' lighting roots are registered first, in retained order (stable ids while the set holds), and a share of the retained
+ // materials is re-checked (materialId: a changed record is queued; HaloPrototype.nativeRetainVerify 'all' checks every one each picture).
+ retainOpenPicture(){
+  const R=this.retain;if(!R.filtered){if(R.count||R.objects.size)this.retainDropAll('unfiltered picture');R.on=false;return;}
+  R.filtered=false;if(!R.count)return;
+  const I=R.ints,W=DRAW_WORDS*4;let changed=false;
+  for(const O of R.objects.values()){
+   let id=-1;if(this.hostLighting&&O.root){id=this.rootIds.get(O.root);if(id===undefined){id=this.rootList.length;this.rootIds.set(O.root,id);this.rootList.push(O.root);}}
+   this.rootOfObject.set(O.object,id);
+   for(let i=0;i<O.rows.length;i++){const at=(O.rowStart+i)*W+116;if(I[at]!==id){I[at]=id;changed=true;}}
+  }
+  if(changed){R.revision++;R.stats.rootResends=(R.stats.rootResends||0)+1;}
+  const list=R.materialList,mode=globalThis.window?.HaloPrototype?.nativeRetainVerify,k=mode==='all'?list.length:Math.min(list.length,Number.isInteger(mode)&&mode>0?mode:RETAIN_VERIFY_PER_PICTURE);
+  const before=this.stats.materialsQueued;
+  for(let i=0;i<k;i++){const r=list[R.cursor++%list.length];this.materialId(r.material,r.uniforms);}
+  R.stats.verified+=k;R.stats.changed+=this.stats.materialsQueued-before;
+ }
  rootId(object){
   let id=this.rootOfObject.get(object);if(id!==undefined)return id;
   let root=null;for(let n=object;n;n=n.parent)if(n.userData?.lightingSubject){root=n;break;}
@@ -483,11 +638,27 @@ export class NativeViewObjects{
  materialId(material,u){
   let ids=this.materialIds;if(this.materialSpace!==null){ids=this.materialSpaces.get(this.materialSpace);if(!ids){ids=new WeakMap();this.materialSpaces.set(this.materialSpace,ids);}}
   let id=ids.get(material);const fresh=!id;if(fresh){id=this.nextMaterial++;ids.set(material,id);}
-  else if(this.materialTicks.get(id)===this.materialTick)return id;
-  this.materialTicks.set(id,this.materialTick);
+  // Per-id tick stamps and last-sent records in flat typed arrays (12-11: Map lookups and a weighted signature sum per material per
+  // tick were ~0.5 ms of the Sandbox grid's 2 ms material pass). The last record is compared word by word (NaN equals NaN), which is
+  // also exact where the signature sum could collide and drop a real change.
+  const W=MATERIAL_WORDS*4;
+  if(this.materialTickStamps.length<=id){const s=new Float64Array(Math.max(256,(id+1)*2));s.fill(-1);s.set(this.materialTickStamps);this.materialTickStamps=s;}
+  if(this.materialQuiet.length<this.materialTickStamps.length){const q=new Uint8Array(this.materialTickStamps.length);q.set(this.materialQuiet);this.materialQuiet=q;const v=new Float64Array(this.materialTickStamps.length);v.fill(-1);v.set(this.materialVersions);this.materialVersions=v;}
+  if(!fresh&&this.materialTickStamps[id]===this.materialTick)return id;
+  this.materialTickStamps[id]=this.materialTick;
+  // Part 1 (12-11, quiet materials): a census found ~0-1 material record changes per picture out of 100-330 packed (Sandbox grid: the
+  // packing was 0.6 ms a draw). A material whose record held for MATERIAL_QUIET_AFTER full checks in a row is "quiet": it is packed again
+  // every MATERIAL_QUIET_PERIOD pictures (spread by id), at once when its version or its uniform holders change, and always in the
+  // first-person builds (ammo digits, tints) and in rig pictures (materialSpace). A quiet material's value change can therefore reach
+  // the host up to MATERIAL_QUIET_PERIOD - 1 pictures late, the same trade as the retained rows' rotating check (user decision 12-11).
+  // HaloPrototype.nativeMaterialQuiet=false packs every material every picture as before.
+  if(!fresh&&!this.materialExact&&this.materialSpace===null&&this.materialQuiet[id]>=MATERIAL_QUIET_AFTER&&this.materialVersions[id]===material.version&&this.materialUniformRefs[id]===u&&((this.materialTick+id)%MATERIAL_QUIET_PERIOD)!==0&&globalThis.window?.HaloPrototype?.nativeMaterialQuiet!==false){this.stats.materialQuietSkips=(this.stats.materialQuietSkips||0)+1;return id;}
+  this.stats.materialChecks=(this.stats.materialChecks||0)+1;
   const record=materialRecord(id,material,u,this.textureIdOf,this.cubeIndexOf,this.materialScratch);
-  let signature=0;for(let k=0;k<record.length;k++)signature=signature*1.000001+record[k]*(k+1);
-  if(fresh||this.materialSignatures.get(id)!==signature){this.materialSignatures.set(id,signature);this.pendingMaterials.push(record.slice());this.stats.materialsQueued++;}
+  let last=this.materialLastRecords.get(id),changed=fresh||!last;
+  if(!changed)for(let k=0;k<W;k++){const a=last[k],b=record[k];if(a!==b&&(a===a||b===b)){changed=true;break;}}
+  if(changed){if(last)last.set(record);else this.materialLastRecords.set(id,last=record.slice());this.pendingMaterials.push(record.slice());this.stats.materialsQueued++;}
+  if(this.materialSpace===null){this.materialQuiet[id]=changed||this.materialVersions[id]!==material.version||this.materialUniformRefs[id]!==u?0:Math.min(255,this.materialQuiet[id]+1);this.materialVersions[id]=material.version;this.materialUniformRefs[id]=u;}
   return id;
  }
  // Rig pictures: the retained rows' materials re-evaluated (per-player tints, ammo digits) in the picture's id space; a changed
@@ -550,10 +721,12 @@ export class NativeViewObjects{
    const u=s.uniforms,sh=u?.objectSH?.value;if(sh&&sh.length>=40)for(let k=0;k<40;k++)F[base+68+k]=sh[k];
    if(u){F.set(v3(u.objectDirection?.value,[0,0,1]),base+108);F.set(v3(u.objectIntensity?.value,[0,0,0]),base+112);}
    if(s.sortPart&&Number.isFinite(F[base+123])&&!sortPointWorld(object,s.skeleton,s.sortPart,F.subarray(base+120,base+123)))F[base+123]=NaN;
+   if(I[base+7]===0)cullSphere(object,s.geometry,s.skeleton,F,base+124);
    // Step 3: the material record is refreshed (same id; a changed record is queued again), so per-tick map transforms (ammo
    // digits), colours and animated parameters reach the host on delta ticks too.
-   if(s.material)I[base+1]=this.materialId(s.material,u);
+   if(s.material){this.materialExact=I[base+7]!==0;I[base+1]=this.materialId(s.material,u);}
   }
+  this.materialExact=false;
   const materialsRequeued=this.pendingMaterials.length;
   let hostPosed=0;
   for(const [skeleton,at] of this.boneBases){const count=skeleton.bones.length;if((at+count)*16>this.bones.length)continue;
@@ -573,10 +746,11 @@ export class NativeViewObjects{
  // root names that camera's slot in header word 27 (the host draws it in the main view only, under that camera) and loses the soft
  // depth (the browser's foreground pass disables soft particles).
  setParticleSystems(systems,{cameraFor=null}={}){
-  const list=this.particleSystems=[];let rows=0;this.stats.meshParticleRows=0;this.stats.firstPersonParticleSystems=0;this.stats.distortionRows=0;
+  const list=this.particleSystems=[],programList=this.programSystems=[],effectList=this.effectSystems=[];let rows=0,programEmitters=0;this.stats.meshParticleRows=0;this.stats.firstPersonParticleSystems=0;this.stats.distortionRows=0;
   if(systems)for(const s of systems){
-   if(!s||!(s.count>0)||!s.data?.array||!s.world||!s.mesh)continue;
-   let o=s.mesh,visible=false;while(o){if(o.visible===false)break;if(o.isScene){visible=true;break;}o=o.parent;}
+   if(!s||!s.mesh)continue;const hasRows=s.count>0&&!!s.data?.array&&!!s.world,programs=s.programs?.length?s.programs:null,effect=s.effectProgram?.records?.length?s.effectProgram:null;if(!hasRows&&!programs&&!effect)continue;
+   // A program-only system keeps its mesh hidden (no rows for three): its ancestors decide.
+   let o=hasRows?s.mesh:s.mesh.parent,visible=false;while(o){if(o.visible===false)break;if(o.isScene){visible=true;break;}o=o.parent;}
    if(!visible)continue;
    const material=s.material,u=material?.userData?.nativeUniforms,source=material?.userData?.nativeParticleSource;
    if(!u||!source){this.skip('particle rows without a native material');continue;}
@@ -595,6 +769,10 @@ export class NativeViewObjects{
    // Model rows (particle-rows.js ModelRowCollector): the particle model as an object geometry (section 1, queued like a draw's) in word
    // 68 and the layer's near / edge fade vector in 69-72 (the host's ModelVS).
    if(model){h[68]=this.geometryId(s.geometry);for(let i=0;i<4;i++)h[69+i]=num(s.fade?.[i],0);}
+   // Sprite rows (not model, not mesh rows): word 69 = the billboard type whose plane the host builds per view from the row's axis
+   // (particle-row-layout.js billboardStyle), 71-72 = the edge fade as for models (appearance flag 128: alpha falls as the plane turns
+   // edge-on to the eye ray), flag edgeFade.
+   else if(!oriented&&Number.isInteger(s.layer?.appearanceFlags)){h[69]=billboardStyle(s.layer);if(s.layer.appearanceFlags&128&&s.layer.edgeRange>0){h[6]+=PARTICLE_FLAG.edgeFade;h[71]=180/(Math.PI*s.layer.edgeRange);h[72]=num(s.layer.edgeCutoff,0)*Math.PI/180;}}
    // Distortion model rows (flag 4096: the bubble shield_sphere shell, a distortion-category particle): words 73-76 = distortion_scale,
    // the sprite corner z / w (spriteBounds[0][2..3], g_sprite.m_corner), whether the base texture is sampled as sRGB (the host re-encodes
    // it to the stored bytes the native warp map reads). The host draws them into its distortion buffer only (DrawDistortion).
@@ -617,18 +795,23 @@ export class NativeViewObjects{
    else if(Number.isInteger(s.firstPersonActor)&&s.firstPersonActor>=0)h[79]=1e6+s.firstPersonActor+1;
    // Billboard and oriented rows: the per-row near-camera fade (particle-rows.js near) in row fields 0-1 (unused by the host for these
    // rows); never for a first-person system (g_render_state.m_first_person) or model rows (fields 0-2 = their third column).
+   if(programs){programList.push({header:h,programs:programs.slice(),check:hasRows?list.length:-1});programEmitters+=programs.length;}
+   if(effect)effectList.push({header:h,effect,check:hasRows?list.length:-1});
+   if(!hasRows)continue;
    list.push({header:h,count:s.count,data:s.data.array,world:s.world,near:model?undefined:foreground?null:s.near??null});rows+=s.count;if(oriented)this.stats.meshParticleRows=(this.stats.meshParticleRows||0)+s.count;if(model)this.stats.modelParticleRows=(this.stats.modelParticleRows||0)+s.count;
   }
-  this.stats.particleSystems=list.length;this.stats.particleRows=rows;this.stats.particleOrigins=list.slice(0,16).map(p=>[+p.header[20].toFixed(2),+p.header[21].toFixed(2),+p.header[22].toFixed(2),p.count,p.header[4]]);return list.length;
+  this.stats.particleSystems=list.length;this.stats.particleRows=rows;this.stats.programSystems=programList.length;this.stats.effectSystems=effectList.length;this.stats.programEmitters=programEmitters;this.stats.particleOrigins=list.slice(0,16).map(p=>[+p.header[20].toFixed(2),+p.header[21].toFixed(2),+p.header[22].toFixed(2),p.count,p.header[4]]);return list.length;
  }
  setEffectMeshes(list){
   const out=this.effectMeshes=[];let vertices=0,skipped=0;
   if(list)for(const e of list){
    let o=e.root,visible=false;while(o){if(o.visible===false)break;if(o.isScene){visible=true;break;}o=o.parent;}if(!visible)continue;
    const d=e.material?.userData?.nativeEffect;if(!d){skipped++;continue;}
-   const g=e.geometry,count=e.vertices?e.vertexCount|0:g?Math.min(g.drawRange.count,g.attributes.position?.count??0):0;if(!(count>0))continue;
+   const g=e.geometry,count=e.vertices||e.program&&!g?e.vertexCount|0:g?Math.min(g.drawRange.count,g.attributes.position?.count??0):0;if(!(count>0))continue;
+   // A host-built contrail (native-shot-effects.js CONTRAIL_WORDS record): with a geometry too (check) both go, the counts must agree.
+   if(e.program&&g&&count!==(e.vertexCount|0)){skipped++;this.skip('contrail check count');continue;}
    const base=this.textureId(d.base);if(!base){skipped++;this.skip('effect texture without a file');continue;}
-   out.push({key:g??e.key,geometry:g,vertices:e.vertices??null,count,d,revision:e.revision??geometryRevision(g),base,palette:this.textureId(d.palette)||base,alpha:this.textureId(d.alpha)||base});vertices+=count;
+   out.push({key:g??e.key,geometry:g,vertices:e.vertices??null,program:e.program??null,count,d,revision:e.revision??geometryRevision(g),base,palette:this.textureId(d.palette)||base,alpha:this.textureId(d.alpha)||base});vertices+=count;
   }
   this.stats.effectMeshes={meshes:out.length,vertices,skipped,held:this.effectSent.size};return out.length;
  }
@@ -651,6 +834,7 @@ export class NativeViewObjects{
   const capacity=Number.isInteger(limit)?Math.min(limit,buffer.byteLength-base):buffer.byteLength-base;if(capacity<HEADER_BYTES+DRAW_WORDS*4*4)return null;
   const u32=new Uint32Array(buffer,base,capacity>>2),f32=new Float32Array(buffer,base,capacity>>2),u8=new Uint8Array(buffer,base,capacity);this.views={u32,f32,u8,i32:new Int32Array(buffer,base,capacity>>2),f64:new Float64Array(buffer,base,capacity>>3)};
   const sections=[];let at=HEADER_BYTES;
+  const R=this.retain,sendRetained=R.revision!==R.sentRevision||(this.reset&&R.sentRevision!==-1),retainedBytes=sendRetained?R.count*DRAW_WORDS*16:0;
   const drawBytes=this.drawCount*DRAW_WORDS*16,boneBytes=pad16(this.boneCount*64),cameraBytes=this.cameras.length*128;
   // Phase 5 step 1: rig records (once) and the picture's pose records (every packet). A reset resends the rigs of the picture's
   // skeletons and every chain rig (rig pictures are re-sent by the page after a reset, re-registering their rigs).
@@ -665,10 +849,10 @@ export class NativeViewObjects{
   const shadowInputs=this.shadowInputs;this.shadowInputs=null;const shadowBytes=shadowInputs?(SHADOW_HEADER_WORDS+shadowInputs.roots.reduce((n,r)=>n+SHADOW_ROOT_WORDS+r.spheres.length*SHADOW_SPHERE_WORDS,0))*4:0;
   // Effect meshes: a header each, the vertices of meshes the host does not hold at this revision.
   const effects=this.effectMeshes;this.effectMeshes=null;if(this.reset)this.effectSent.clear();let effectBytes=0;
-  if(effects){for(const e of effects){const s=this.effectSent.get(e.key);e.send=!s||s.revision!==e.revision;e.id=s?.id??this.nextEffect++;effectBytes+=EFFECT_HEADER_FLOATS*4+(e.send?e.count*EFFECT_VERTEX_FLOATS*4:0);}}
+  if(effects){for(const e of effects){const s=this.effectSent.get(e.key);e.send=!s||s.revision!==e.revision;e.id=s?.id??this.nextEffect++;effectBytes+=EFFECT_HEADER_FLOATS*4+(e.send?effectDataBytes(e):0);}}
   // + room for the lighting sections written last (strings, blobs, material lighting, roots: writeLighting defers ALL of them when
   // they do not fit, and a frame without its roots section has no lit roots). Geometry filled the packet to the byte before (12-08).
-  const reserve=drawBytes+boneBytes+cameraBytes+rigBytes+poseBytes+trsBytes+particleBytes+lightBytes+shadowBytes+effectBytes+Math.min(256<<10,capacity>>4);
+  const reserve=retainedBytes+drawBytes+boneBytes+cameraBytes+rigBytes+poseBytes+trsBytes+particleBytes+lightBytes+shadowBytes+effectBytes+Math.min(256<<10,capacity>>4);
   // Geometries.
   let geometries=0;const geometryStart=at;
   while(this.pendingGeometries.length){
@@ -697,7 +881,9 @@ export class NativeViewObjects{
   if(materials)sections.push({type:SECTION.material,offset:materialStart,bytes:at-materialStart,count:materials});
   if(this.pendingMaterials.length)this.stats.deferred++;
   // Draws and bones.
-  if(this.drawCount&&at+drawBytes<=capacity){f32.set(this.draws.subarray(0,this.drawCount*DRAW_WORDS*4),at/4);sections.push({type:SECTION.draws,offset:at,bytes:drawBytes,count:this.drawCount});at+=drawBytes;}
+  if(sendRetained&&at+retainedBytes<=capacity){if(R.count)f32.set(R.rows.subarray(0,R.count*DRAW_WORDS*4),at/4);sections.push({type:SECTION.retained,offset:at,bytes:retainedBytes,count:R.count});at+=retainedBytes;R.sentRevision=R.revision;R.stats.resent++;}
+  else if(sendRetained)this.skip('retained rows over capacity');
+  if((this.drawCount||R.count)&&at+drawBytes<=capacity){if(this.drawCount)f32.set(this.draws.subarray(0,this.drawCount*DRAW_WORDS*4),at/4);sections.push({type:SECTION.draws,offset:at,bytes:drawBytes,count:this.drawCount});at+=drawBytes;}
   if(this.boneCount&&at+boneBytes<=capacity){f32.set(this.bones.subarray(0,this.boneCount*16),at/4);sections.push({type:SECTION.bones,offset:at,bytes:boneBytes,count:this.boneCount});at+=boneBytes;}
   if(this.cameras.length&&at+cameraBytes<=capacity){const cameraStart=at;for(const c of this.cameras){f32.set(c,at/4);at+=128;}sections.push({type:SECTION.cameras,offset:cameraStart,bytes:cameraBytes,count:this.cameras.length});}
   if(rigRecords.length&&at+rigBytes<=capacity){const start=at;for(let i=0;i<rigRecords.length;i++){f32.set(rigRecords[i],at/4);at+=rigRecords[i].length*4;this.rigsSent.add(this.pendingRigs[i].id);}this.pendingRigs=[];sections.push({type:SECTION.rigs,offset:start,bytes:rigBytes,count:rigRecords.length});}
@@ -706,6 +892,29 @@ export class NativeViewObjects{
   let particlesWritten=0;
   if(particleBytes&&at+particleBytes<=capacity){const start=at;for(const p of particleSystems){f32.set(p.header,at/4);at+=PARTICLE_HEADER_FLOATS*4;const d=p.data,w=p.world;for(let i=0;i<p.count;i++){const o=at/4;f32.set(d.subarray(i*33,i*33+33),o);if(p.near!==undefined){f32[o]=p.near?p.near[i*2]:0;f32[o+1]=p.near?p.near[i*2+1]:0;}f32[o+33]=w[i*3];f32[o+34]=w[i*3+1];f32[o+35]=w[i*3+2];at+=PARTICLE_ROW_FLOATS*4;}particlesWritten++;}sections.push({type:SECTION.particles,offset:start,bytes:at-start,count:particlesWritten});}
   else if(particleBytes)this.skip('particles over capacity');
+  {const P=this.programSystems||[],E=this.effectSystems||[];this.programSystems=null;this.effectSystems=null;if(this.reset){programsSent.clear();birthsSent.clear();}programPacket++;
+   if(programPacket%300===0)for(const [uid,seen] of birthsSent)if(programPacket-seen>600)birthsSent.delete(uid);
+   if(P.length||E.length){const defs=[],seen=new Set(),births=[],queued=new Set();
+    const addDef=(layer,json)=>{const id=programLayerId(layer);if(programsSent.has(id)||seen.has(id))return;seen.add(id);defs.push({id,bytes:new TextEncoder().encode(json())});};
+    for(const p of P)for(const e of p.programs)addDef(e.layer,()=>programLayerJson(e.layer));
+    for(const p of E){p.id=programJsonId(p.effect.json);if(!programsSent.has(p.id)&&!seen.has(p.id)){seen.add(p.id);defs.push({id:p.id,bytes:new TextEncoder().encode(p.effect.json)});}for(const r of p.effect.records)if(!birthsSent.has(r.uid)&&!queued.has(r.uid)){queued.add(r.uid);births.push(r);}}
+    let bytes=8;for(const d of defs)bytes+=8+((d.bytes.length+3)&~3);for(const p of P)bytes+=328+p.programs.length*PROGRAM_EMITTER_BYTES;
+    bytes+=8+births.length*(8+BIRTH_WORDS*8);for(const p of E)bytes+=EFFECT_SYSTEM_BYTES+p.effect.records.length*16;bytes=(bytes+15)&~15;
+    if(at+bytes<=capacity){const start=at,dv=new DataView(buffer,base+at,bytes);let q=0;dv.setUint32(q,defs.length,true);q+=4;
+     for(const d of defs){dv.setUint32(q,d.id,true);dv.setUint32(q+4,d.bytes.length,true);q+=8;u8.set(d.bytes,at+q);q+=(d.bytes.length+3)&~3;programsSent.add(d.id);}
+     dv.setUint32(q,P.length,true);q+=4;
+     for(const p of P){for(let i=0;i<80;i++)dv.setFloat32(q+i*4,p.header[i],true);q+=320;dv.setUint32(q,p.programs.length,true);dv.setInt32(q+4,p.check,true);q+=8;
+      for(const e of p.programs){dv.setUint32(q,programLayerId(e.layer),true);dv.setUint32(q+4,e.seed>>>0,true);dv.setFloat64(q+8,e.age,true);dv.setFloat64(q+16,e.clock,true);dv.setFloat64(q+24,e.start,true);dv.setFloat64(q+32,e.end,true);for(let i=0;i<16;i++)dv.setFloat64(q+40+i*8,e.matrix[i],true);dv.setFloat64(q+168,e.share??1,true);q+=PROGRAM_EMITTER_BYTES;}}
+     dv.setUint32(q,births.length,true);q+=4;
+     for(const r of births){dv.setUint32(q,r.uid,true);dv.setUint32(q+4,0,true);q+=8;for(let i=0;i<BIRTH_WORDS;i++)dv.setFloat64(q+i*8,r.words[i],true);q+=BIRTH_WORDS*8;}
+     dv.setUint32(q,E.length,true);q+=4;
+     for(const p of E){const x=p.effect;for(let i=0;i<80;i++)dv.setFloat32(q+i*4,p.header[i],true);dv.setInt32(q+320,p.check,true);dv.setUint32(q+324,p.id,true);dv.setUint32(q+328,x.records.length,true);dv.setUint32(q+332,0,true);
+      dv.setFloat64(q+336,x.clock,true);dv.setFloat64(q+344,x.inputs1,true);for(let i=0;i<16;i++)dv.setFloat64(q+352+i*8,x.group[i],true);
+      // Local frame (words 480..591): has frame, has basis, origin, basis rows.
+      const fr=x.frame||null;dv.setFloat64(q+480,fr?1:0,true);dv.setFloat64(q+488,fr?.basis?1:0,true);for(let i=0;i<3;i++)dv.setFloat64(q+496+i*8,fr?fr.origin[i]:0,true);for(let i=0;i<9;i++)dv.setFloat64(q+520+i*8,fr?.basis?fr.basis[i]:0,true);q+=EFFECT_SYSTEM_BYTES;
+      for(let k=0;k<x.records.length;k++){const r=x.records[k];dv.setUint32(q,r.uid,true);dv.setUint32(q+4,0,true);dv.setFloat64(q+8,x.ages[k],true);q+=16;birthsSent.set(r.uid,programPacket);}}
+     at+=bytes;sections.push({type:SECTION.programs,offset:start,bytes,count:P.length+E.length});this.stats.programDefinitionsSent=(this.stats.programDefinitionsSent||0)+defs.length;this.stats.effectBirthsSent=(this.stats.effectBirthsSent||0)+births.length;}
+    else this.skip('particle programs over capacity');}}
   if(lightBytes&&at+lightBytes<=capacity){const l=this.simpleLights;u32.set([l.count,0,0,0],at/4);if(l.count)f32.set(l.data.subarray(0,l.count*20),at/4+4);
    // Candidates (words 1-3 of the header: count + 1, budget, main first-person track + 2 with 0 unknown and 1 none), then
    // {scale, 0, 0, 0} and 20 floats per candidate: position, radius, colour, flags, parent track (-2 unknown, -1 none), near, far,
@@ -721,15 +930,16 @@ export class NativeViewObjects{
    sections.push({type:SECTION.shadows,offset:start,bytes:at-start,count:S.roots.length});}
   else if(shadowBytes)this.skip('shadow inputs over capacity');
   if(effects){const start=at,live=new Map();let listed=0;
-   for(const e of effects){const need=EFFECT_HEADER_FLOATS*4+(e.send?e.count*EFFECT_VERTEX_FLOATS*4:0);
+   for(const e of effects){const need=EFFECT_HEADER_FLOATS*4+(e.send?effectDataBytes(e):0);
     if(at+need>capacity){this.skip('effect mesh over capacity');continue;}
     const h=at/4,d=e.d,u=d.uniforms,factor=f=>Number.isInteger(f)&&f>=200&&f<=209?f-199:0,src=factor(d.src),dst=factor(d.dst);f32.fill(0,h,h+EFFECT_HEADER_FLOATS);
-    f32[h]=e.id;f32[h+1]=e.count;f32[h+2]=e.send?1:0;f32[h+3]=d.kind;f32[h+4]=e.base;f32[h+5]=e.palette;f32[h+6]=e.alpha;f32[h+7]=d.albedo|0;
+    f32[h]=e.id;f32[h+1]=e.count;f32[h+2]=!e.send?0:!e.program?1:e.geometry||e.vertices?3:2;f32[h+29]=e.program?e.program.length:0;f32[h+3]=d.kind;f32[h+4]=e.base;f32[h+5]=e.palette;f32[h+6]=e.alpha;f32[h+7]=d.albedo|0;
     f32[h+8]=(d.blackPoint?EFFECT_FLAG.blackPoint:0)|(d.tinting?EFFECT_FLAG.tinting:0)|(d.lit?EFFECT_FLAG.lit:0)|(d.premultiplied?EFFECT_FLAG.premultiplied:0)|(d.base&&d.base.flipY!==false?EFFECT_FLAG.flipBase:0)|(d.palette&&d.palette.flipY!==false?EFFECT_FLAG.flipPalette:0)|(d.alpha&&d.alpha.flipY!==false?EFFECT_FLAG.flipAlpha:0)|(d.base?.wrapS===1000?EFFECT_FLAG.wrapBase:0)|(d.alpha?.wrapS===1000?EFFECT_FLAG.wrapAlpha:0)|(d.polygonOffset?EFFECT_FLAG.polygonOffset:0)|(d.twoPass?EFFECT_FLAG.twoPass:0)|(d.viewRibbon?EFFECT_FLAG.viewRibbon:0)|(d.viewVolume?EFFECT_FLAG.viewVolume:0);
     f32[h+9]=d.fadeMode|0;f32[h+10]=d.contract|0;f32[h+11]=d.side|0;f32[h+12]=src;f32[h+13]=dst;f32[h+14]=d.srcAlpha==null?src:factor(d.srcAlpha);f32[h+15]=d.dstAlpha==null?dst:factor(d.dstAlpha);
     f32[h+16]=num(u?.paletteV,0);f32[h+17]=num(u?.blackPoint,0);f32[h+18]=num(d.intensity,1);f32[h+19]=num(d.modulation,0);f32[h+20]=num(d.tint?.[0],1);f32[h+21]=num(d.tint?.[1],1);f32[h+22]=num(d.tint?.[2],1);f32[h+23]=num(d.renderOrder,0);f32[h+24]=num(d.distanceFade?.[0],0);f32[h+25]=num(d.distanceFade?.[1],0);f32[h+26]=num(d.edgeFade?.[0],0);f32[h+27]=num(d.edgeFade?.[1],0);f32[h+28]=d.edgeFade?num(d.edgeFade[2],0):0;
     at+=EFFECT_HEADER_FLOATS*4;
-    if(e.send){if(e.vertices)f32.set(e.vertices.subarray(0,e.count*EFFECT_VERTEX_FLOATS),at/4);else fillEffectVertices(e.geometry,e.count,f32,at/4);at+=e.count*EFFECT_VERTEX_FLOATS*4;}
+    if(e.send){if(e.vertices){f32.set(e.vertices.subarray(0,e.count*EFFECT_VERTEX_FLOATS),at/4);at+=e.count*EFFECT_VERTEX_FLOATS*4;}else if(e.geometry){fillEffectVertices(e.geometry,e.count,f32,at/4);at+=e.count*EFFECT_VERTEX_FLOATS*4;}
+     if(e.program){const p=e.program;u8.set(new Uint8Array(p.buffer,p.byteOffset,p.length*8),at);at+=p.length*8;this.stats.contrailRecords=(this.stats.contrailRecords||0)+1;}}
     live.set(e.key,{id:e.id,revision:e.revision});listed++;}
    this.effectSent=live;sections.push({type:SECTION.effects,offset:start,bytes:at-start,count:listed});this.stats.effectsListed=listed;}
   if(this.hostLighting){if(this.reset){this.stringsPending=this.stringList.map((_,i)=>i+1);this.blobsPending=this.blobList.map(b=>b.id);for(const id of this.materialLightingSent)if(!this.materialLightingPending.includes(id))this.materialLightingPending.push(id);this.materialLightingSent.clear();}
@@ -753,7 +963,7 @@ export class NativeViewObjects{
   this.rootEntries=roots;this.extraTrsRecords=records;this.particleSystems=null;const keptLights=this.simpleLights;this.simpleLights=null;const keptShadows=this.shadowInputs;this.shadowInputs=null;const keptEffects=this.effectMeshes;this.effectMeshes=null;
   try{return this.write(buffer,limit,base);}finally{this.rootEntries=null;this.extraTrsRecords=null;this.simpleLights=keptLights;this.shadowInputs=keptShadows;this.effectMeshes=keptEffects;}
  }
- snapshot(){return {...this.stats,trsSelfCheck:this.stats.trsSelfCheck??null,lastDelta:this.lastDelta??null,drawCount:this.drawCount,boneCount:this.boneCount,cameras:this.cameras.length,open:this.open,pendingGeometries:this.pendingGeometries.length,pendingMaterials:this.pendingMaterials.length,textures:this.textureRecords.length};}
+ snapshot(){return {...this.stats,trsSelfCheck:this.stats.trsSelfCheck??null,lastDelta:this.lastDelta??null,retained:{objects:this.retain.objects.size,rows:this.retain.count,revision:this.retain.revision,sent:this.retain.sentRevision,watch:this.retain.watch.size,last:this.retain.lastFilter??null,...this.retain.stats},drawCount:this.drawCount,boneCount:this.boneCount,cameras:this.cameras.length,open:this.open,pendingGeometries:this.pendingGeometries.length,pendingMaterials:this.pendingMaterials.length,textures:this.textureRecords.length};}
 }
 // Phase 5 step 1. Rig record of a three Skeleton: per bone its parent's index among the skeleton's bones (-1 for a root
 // bone, whose parent is the rig root) and its inverse bind matrix. Ints are stored as floats (exact below 2^24).
@@ -912,6 +1122,21 @@ export function camouflaged(object,cache){
  cache.set(parent,known);return known;
 }
 // The inverse-transpose 3x3 of a column-major 4x4 (three's Matrix3.getNormalMatrix), written as three float4 columns.
+// A world-camera row's cull sphere (draw words 124-127) for the host's per-view frustum test: three's own input to
+// Frustum.intersectsObject (the geometry's bounding sphere under the object's world matrix, radius x the largest axis scale).
+// Radius 0 = never culled: skinned rows (their bounds follow the bones), geometry whose streams the page rewrites (vehicle
+// deformation, cloth: an attribute version above 0 or nativeViewDynamic), objects three does not cull (frustumCulled false).
+export function cullSphere(object,geometry,skeleton,out,at){
+ out[at]=out[at+1]=out[at+2]=out[at+3]=0;
+ if(skeleton||!geometry||!object.isMesh||object.isInstancedMesh||object.isBatchedMesh||object.isSkinnedMesh||object.frustumCulled===false||geometry.userData?.nativeViewDynamic===true)return;
+ const a=geometry.attributes;if(!a?.position||(a.position.version|0)>0||(a.normal?.version|0)>0)return;
+ if(geometry.boundingSphere===null&&typeof geometry.computeBoundingSphere==="function")geometry.computeBoundingSphere();
+ const b=geometry.boundingSphere;if(!b||!(b.radius>=0)||!Number.isFinite(b.radius))return;
+ const e=object.matrixWorld.elements,x=b.center.x,y=b.center.y,z=b.center.z;
+ const sx=e[0]*e[0]+e[1]*e[1]+e[2]*e[2],sy=e[4]*e[4]+e[5]*e[5]+e[6]*e[6],sz=e[8]*e[8]+e[9]*e[9]+e[10]*e[10];
+ const r=b.radius*Math.sqrt(Math.max(sx,sy,sz));if(!(r>0)||!Number.isFinite(r))return;
+ out[at]=e[0]*x+e[4]*y+e[8]*z+e[12];out[at+1]=e[1]*x+e[5]*y+e[9]*z+e[13];out[at+2]=e[2]*x+e[6]*y+e[10]*z+e[14];out[at+3]=r;
+}
 export function normalColumns(m,out,at){
  const a=m[0],b=m[4],c=m[8],d=m[1],e=m[5],f=m[9],g=m[2],h=m[6],i=m[10];
  const A=e*i-f*h,B=f*g-d*i,C=d*h-e*g,det=a*A+b*B+c*C;
@@ -994,6 +1219,8 @@ export function materialRecord(id,material,u,textureId,cubeIndex=()=>-1,out=null
  if(material.isMeshBasicMaterial===true)r[5]|=MATERIAL_FLAG.unlit;
  const contract=material.userData?.sceneRadianceBinding?.exposure??material.userData?.sceneRadiance?.exposure??(material.userData?.nativeDisplay||material.userData?.nativeParticleSource||material.userData?.nativeContrailSource?'emissive':'surface');
  if(contract==='emissive')r[5]|=MATERIAL_FLAG.emissive;else if(contract==='already-exposed')r[5]|=MATERIAL_FLAG.alreadyExposed;else if(contract==='multiplicative')r[5]|=MATERIAL_FLAG.multiplicative;
+ // An object shader with blend_mode multiply / double_multiply (native-object-lighting.js objectMultiply): a blend factor, as a multiply decal.
+ if(u?.objectMultiply?.value===true)r[5]=(r[5]&~(MATERIAL_FLAG.emissive|MATERIAL_FLAG.alreadyExposed))|MATERIAL_FLAG.multiplicative;
  r[160]=num(material.blending,1);r[161]=num(material.blendSrc,204);r[162]=num(material.blendDst,205);
  r[164]=num(material.blendEquation,100);r[165]=material.premultipliedAlpha===true?1:0;r[166]=num(material.blendSrcAlpha,-1);r[167]=num(material.blendDstAlpha,-1);
  // Alpha test (native-object-lighting.js normalShade: objectAlphaClip discards alpha_test_map.a < .5; three's alphaTest on the
@@ -1030,13 +1257,14 @@ export function materialRecord(id,material,u,textureId,cubeIndex=()=>-1,out=null
  // words 152-153, its transform words 44-47 (the three fallback transform, unused by a lit material), the thinness words 148-150.
  if(r[117]===9){set4(r,44,u.objectPlasmaNoiseTransform?.value,1,1,0,0);r[152]=textureId(u.objectPlasmaNoiseMap?.value??null);r[153]=num(u.objectPlasmaNoiseGamma?.value,1);set3(r,148,u.objectPlasmaThinness?.value,0,0,0);}
  set4(r,156,u.objectMaterialTransform?.value,1,1,0,0);
- const env=bool(u.objectEnvironment?.value)&&(perPixel?r[112]>0:r[112]>=0||r[113]>=0);
+ // A terrain shader's per_pixel cube is the host's own copy (ObjectTerrains), so no page texture id is needed for it.
+ const terrain=num(u.objectTerrain?.value,-1)>=0,env=bool(u.objectEnvironment?.value)&&(perPixel?r[112]>0||terrain:r[112]>=0||r[113]>=0);
  // The material texture (cook roughness / coefficient per pixel) is a compile-time option in the browser (OBJECT_MATERIAL_TEXTURE:
  // use_material_texture true and the slot present); the enabled holder is always true, use_material_texture rides objectPbrDiffuseFromTexture.
  r[163]=(bool(u.objectBumpEnabled?.value)&&r[104]?MATERIAL_FLAG2.bump:0)|(bool(u.objectBumpDetail?.value)&&r[105]?MATERIAL_FLAG2.bumpDetail:0)|(bool(u.objectAuthoredBasis?.value)?MATERIAL_FLAG2.authoredBasis:0)
   |(bool(u.objectSpecularTextureEnabled?.value)&&r[106]?MATERIAL_FLAG2.specularTexture:0)|(bool(u.objectMaterialTextureEnabled?.value)&&r[107]&&(bool(u.objectPbrDiffuseFromTexture?.value)||r[61]===4)?MATERIAL_FLAG2.materialTexture:0)|(bool(u.objectPbrDiffuseFromTexture?.value)?MATERIAL_FLAG2.pbrDiffuseFromTexture:0)
   |(env?MATERIAL_FLAG2.environment:0)|(bool(u.objectEnvironmentPerPixel?.value)?MATERIAL_FLAG2.environmentPerPixel:0)|(bool(u.objectEmission?.value)&&r[117]>0?MATERIAL_FLAG2.emission:0)|(bool(u.objectSimpleEmission?.value)?MATERIAL_FLAG2.simpleEmission:0)
-  |(bool(u.objectMaterialNone?.value)?MATERIAL_FLAG2.materialNone:0)|(bool(u.cookTintAlbedo?.value)?MATERIAL_FLAG2.cookTintAlbedo:0)|(bool(u.objectOrder3?.value)?MATERIAL_FLAG2.order3:0)|(bool(u.objectMask?.value)?MATERIAL_FLAG2.mask:0)|(bool(u.objectPrtEnabled?.value)?MATERIAL_FLAG2.prt:0)|(bool(u.objectNoDynamicLights?.value)?MATERIAL_FLAG2.noDynamicLights:0);
+  |(bool(u.objectMaterialNone?.value)?MATERIAL_FLAG2.materialNone:0)|(bool(u.cookTintAlbedo?.value)?MATERIAL_FLAG2.cookTintAlbedo:0)|(bool(u.objectOrder3?.value)?MATERIAL_FLAG2.order3:0)|(bool(u.objectMask?.value)?MATERIAL_FLAG2.mask:0)|(bool(u.objectPrtEnabled?.value)?MATERIAL_FLAG2.prt:0)|(bool(u.objectNoDynamicLights?.value)?MATERIAL_FLAG2.noDynamicLights:0)|(terrain?MATERIAL_FLAG2.terrain:0);
  // Halogram overlays and warp (H3EK overlays_fx calc_overlay_*_ps + calc_edge_fade_simple_ps, warp_fx calc_warp_from_texture_ps): the
  // browser compiles them in unless its texture-unit trim gave them up; the host has no such limit and always applies them.
  const overlay=num(u.objectOverlayMode?.value,0),edge=bool(u.objectEdgeFade?.value),warp=u.objectWarpMap?.value??null;
@@ -1051,6 +1279,8 @@ export function materialRecord(id,material,u,textureId,cubeIndex=()=>-1,out=null
  }
  // Fog (native-object-lighting.js objectFogEnabled / objectFogInscatterScale / objectFogCustom), word 191: 1 enabled, 2 inscatter,
  // 4 custom setting (its index in word 207); the host selects the atmosphere vectors the page sends with the post parameters.
+ // Terrain shader on an object (MATERIAL_FLAG2 terrain): its shader tag id in word 200 (the warp transform, unused without a warp map).
+ if(terrain)r[200]=u.objectTerrain.value;
  if(u?.objectFogEnabled?.value===true){const custom=u.objectFogCustom?.value??-1;r[191]=1|(num(u.objectFogInscatterScale?.value,1)!==0?2:0)|(custom>=0?4:0);r[207]=custom>=0?custom:0;}
  return r;
 }

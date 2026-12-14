@@ -100,7 +100,7 @@ export async function loadMaterialResources(local,materials,{topOriginUv=false}=
   timings.hashMs+=performance.now()-t1;
   if(digest!==meta.sha256)throw Error('Material resource identity mismatch: '+meta.file);return data;
  }
- const pending=new Map();
+ const pending=new Map(),sceneKey=String(local.sourceUrl).match(/\/local-scene\/([a-f0-9]{64})\//)?.[1]??null;
  // per_pixel environment_map: original MCC cube blocks with the view halo3.dll
  // 1802A233C selects from the bitmap curve (recorded by the extractor).
  function cubeTexture(data,meta){
@@ -126,7 +126,11 @@ export async function loadMaterialResources(local,materials,{topOriginUv=false}=
     if(meta.view==='srgb')described.colorSpace=T.SRGBColorSpace;described.userData.nativeTransfer=meta.view;timings.described++;
     if(disposed){described.dispose();return;}textures.set(meta.file,hostOwned(described));owned.push(described);return;
    }
-   const data=await bytes(meta,/^query-object-texture-\d+\.(png|dds)$/);let texture;
+   // Host-drawn scene, PNG: only its size is needed here (the host renderer decodes the file itself), and the host reads that
+   // from the file's header (image-sizes.js), so the file is not downloaded. Without an answer the file is read as before.
+   const sized=local.hostDrawn===true&&sceneKey&&meta.encoding!=='mcc-source-dds/v1'&&/^query-object-texture-\d+\.png$/.test(meta.file)&&window.HaloPrototype?.describedObjectTextures!==false?await window.HaloImageSizes?.of('scene/'+sceneKey,meta.file)??null:null;
+   const data=sized?null:await bytes(meta,/^query-object-texture-\d+\.(png|dds)$/);let texture;
+   if(sized){texture=new T.Texture({width:sized[0],height:sized[1],data:null});texture.flipY=false;texture.colorSpace=T.NoColorSpace;texture.wrapS=texture.wrapT=T.RepeatWrapping;texture.needsUpdate=true;timings.described++;timings.sized=(timings.sized||0)+1;}else
    // Multi-view tile frames (local.textureDiet): source levels the tile never samples are not uploaded or retained.
    if(meta.encoding==='mcc-source-dds/v1'){timings.ddsFiles++;texture=nativeDdsTexture(data,meta,local.gl,local.textureDiet?(w,h,levels,compressed)=>local.dietSkip(null,w,h,levels,compressed):null);if(topOriginUv)texture.userData.nativeSource.flipSampleY=false;
     const s=texture.userData.nativeSource,stats=local.textureDietStats;if(stats&&s.skippedLevels>0){stats.objectTextures++;stats.objectBytesSkipped+=s.skippedBytes;}}
@@ -162,8 +166,10 @@ export async function loadMaterialResources(local,materials,{topOriginUv=false}=
   }));
  }
  try{
-  if(local.gl.getExtension('WEBGL_compressed_texture_s3tc_srgb'))for(const meta of [...(local.scene.reflections?.cubes||[]),...(local.scene.reflections?.defaultDynamicCube?.file?[{...local.scene.reflections.defaultDynamicCube,index:'default'}]:[])]){
-   const data=await bytes(meta,/^reflection-cube-(\d+|default)\.bin$/);if(data.length!==meta.bytes||meta.format!=='BC3_SRGB')throw Error('Unsupported authored reflection format');
+  const cubeMetas=local.gl.getExtension('WEBGL_compressed_texture_s3tc_srgb')?[...(local.scene.reflections?.cubes||[]),...(local.scene.reflections?.defaultDynamicCube?.file?[{...local.scene.reflections.defaultDynamicCube,index:'default'}]:[])]:[];
+  const cubeBytes=local.constructor.readAhead(cubeMetas.length,i=>bytes(cubeMetas[i],/^reflection-cube-(\d+|default)\.bin$/));
+  for(const [cubeIndex,meta] of cubeMetas.entries()){
+   const data=await cubeBytes(cubeIndex);if(data.length!==meta.bytes||meta.format!=='BC3_SRGB')throw Error('Unsupported authored reflection format');
    const faces=Array.from({length:6},(_,face)=>({width:meta.width,height:meta.height,mipmaps:meta.subresources.filter(p=>p.face===face).sort((a,b)=>a.mip-b.mip).map(p=>{if(p.offset+p.length>data.length)throw Error('Invalid cube mip range');return {data:data.subarray(p.offset,p.offset+p.length),width:Math.max(1,meta.width>>p.mip),height:Math.max(1,meta.height>>p.mip)};})}));
    const texture=new T.CompressedCubeTexture(faces,T.RGBA_S3TC_DXT5_Format);texture.colorSpace=T.SRGBColorSpace;texture.minFilter=T.LinearMipmapLinearFilter;texture.magFilter=T.LinearFilter;texture.userData.nativeCubeLevels=faces[0].mipmaps.length;texture.needsUpdate=true;cubes.set(meta.index,texture);owned.push(texture);
   }

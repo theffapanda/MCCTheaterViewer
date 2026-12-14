@@ -49,6 +49,10 @@ internal sealed class LocalScenes : IDisposable
     private Process? backgroundConverter;
     private string current = "", message = "", state = "idle", sceneUrl = "", prewarmMap = "", prewarmState = "idle", prewarmMessage = "";
     private bool upgrading;
+    // A finished upgrade whose visuals differ from the scene on screen. That scene stays for the whole view; the next
+    // opening of the map uses the new one.
+    private bool updated;
+    private string currentSources = "";
     private bool disposed;
     private readonly bool prototypeDds, reuseEarlierScenes, reuseStages;
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -97,7 +101,7 @@ internal sealed class LocalScenes : IDisposable
     }
     public void SetCacheBudget(long bytes) => Interlocked.Exchange(ref cacheBudget, Math.Max(0, bytes));
     private long CacheBudget => Interlocked.Read(ref cacheBudget);
-    public object Status(string name) { lock (gate) return new { map = name, state = current == name ? state : "idle", message = current == name ? message : "", url = current == name ? sceneUrl : "", upgrading = current == name && upgrading }; }
+    public object Status(string name) { lock (gate) return new { map = name, state = current == name ? state : "idle", message = current == name ? message : "", url = current == name ? sceneUrl : "", upgrading = current == name && upgrading, updated = current == name && updated }; }
     // A campaign map is prepared one section (scenario structure BSP) at a time: the same installed
     // files give a different scene per section. The section joins the shared-cache identity, the one
     // value every cache key, completion marker and reuse lookup already compares, so each section
@@ -109,7 +113,12 @@ internal sealed class LocalScenes : IDisposable
     {
         lock (gate)
         {
-            if (disposed || current == name && state == "preparing") return;
+            // The host starts a film's map when its page begins to open and the page asks again once the film is decoded.
+            // The second request joins the first: restarting would stop a conversion that is already under way.
+            var sources = SourceStamp(mapFile);
+            if (disposed || current == name && (state == "preparing" || state == "ready" && !updated) && currentSources == sources) return;
+            if (updated) { foreach (var pair in available.Where(pair => sceneUrl.Contains(pair.Key)).ToArray()) available.TryRemove(pair.Key, out _); sourceMapDirectories.Clear(); updated = false; }
+            currentSources = sources;
             if (!string.Equals(prewarmMap, name, StringComparison.OrdinalIgnoreCase)) prewarmCancellation?.Cancel();
             else SetPriority(backgroundConverter, ProcessPriorityClass.Normal);
             cancellation?.Cancel(); cancellation = new CancellationTokenSource();
@@ -136,7 +145,8 @@ internal sealed class LocalScenes : IDisposable
                             // Every converter build has its own cache key, yet a rebuild
                             // changes only a few of a scene's files. Show the newest
                             // complete scene an earlier converter made from these same
-                            // installed files, and replace it once this one finishes.
+                            // installed files, and keep it on screen while this one is
+                            // made (FinishUpgrade): replacing the scene reloads the view.
                             bool earlierReady = reuseEarlierScenes && ActivateEarlierScene(name, token, requestMapHash, SourcesIdentity(requestSharedHash, section));
                             // Every map prepares its complete scene the same way; no map is
                             // shown from a reduced first-frame scene.
@@ -158,6 +168,70 @@ internal sealed class LocalScenes : IDisposable
                 catch (Exception e) { lock (gate) if (current == name && cancellation?.Token == token) upgrading = false; Update(name, token, "error", "MCC visuals could not be prepared: " + e.Message + " The embedded map is still available."); }
             });
         }
+    }
+    private static string SourceStamp(string mapFile)
+    {
+        string Stamp(string file) { try { var info = new FileInfo(file); return info.Exists ? info.Length + "/" + info.LastWriteTimeUtc.Ticks : "none"; } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return "none"; } }
+        return mapFile + "|" + Stamp(mapFile) + "|" + Stamp(Path.Combine(Path.GetDirectoryName(mapFile) ?? "", "shared.map"));
+    }
+    // An upgrade finished behind a scene that is already on screen. Swapping the scene url makes the 3D view drop its
+    // materials and load again (~30 s), so it is never swapped under a viewer: mostly only the recorded build recipes
+    // differ, and real differences are offered (Status.updated) and used the next time the map opens.
+    private void FinishUpgrade(string name, CancellationToken token, string finished)
+    {
+        string shownUrl; lock (gate) shownUrl = sceneUrl;
+        var match = Regex.Match(shownUrl, "^/local-scene/([a-f0-9]{64})/");
+        bool same = match.Success && SameVisuals(Path.Combine(root, match.Groups[1].Value), finished);
+        lock (gate)
+        {
+            if (disposed || token.IsCancellationRequested || current != name || state != "ready") return;
+            updated = !same;
+            message = same ? "MCC visuals ready - cached locally" : "Updated MCC visuals are ready; they are used the next time this map opens.";
+        }
+        try { diagnostics?.Invoke("local-scenes-upgrade-finished", new { map = name, same }); } catch { }
+    }
+    // Two complete scenes draw the same when every file but scene.json has the same hash and the two scene.json differ
+    // only inside "recipe":"<64 hex>" values (SceneReuse.cs: the converter code that made a stage, not its output).
+    // Reads in small pieces: this runs while a film plays.
+    internal static bool SameVisuals(string earlier, string later)
+    {
+        try
+        {
+            Dictionary<string, string> Files(string directory)
+            {
+                using var marker = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "complete.json")));
+                return marker.RootElement.GetProperty("files").EnumerateArray().Where(file => file.GetProperty("name").GetString() != "scene.json")
+                    .ToDictionary(file => file.GetProperty("name").GetString()!, file => file.GetProperty("hash").GetString()!, StringComparer.Ordinal);
+            }
+            var before = Files(earlier); var after = Files(later);
+            if (before.Count != after.Count || before.Any(pair => !after.TryGetValue(pair.Key, out var hash) || hash != pair.Value)) return false;
+            using var left = new FileStream(Path.Combine(earlier, "scene.json"), FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var right = new FileStream(Path.Combine(later, "scene.json"), FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (left.Length != right.Length) return false;
+            const int Size = 65536, Hex = 64; const string Label = "\"recipe\":\"";
+            var a = new byte[Size]; var b = new byte[Size]; long position = 0;
+            int Fill(FileStream stream, byte[] buffer) { int total = 0, read; while (total < buffer.Length && (read = stream.Read(buffer, total, buffer.Length - total)) > 0) total += read; return total; }
+            while (position < left.Length)
+            {
+                left.Position = right.Position = position;
+                int count = Fill(left, a); if (count == 0 || Fill(right, b) != count) return false;
+                int at = 0; while (at < count && a[at] == b[at]) at++;
+                if (at == count) { position += count; continue; }
+                // The first difference must lie in a recipe's value; continue behind that value.
+                long difference = position + at, start = Math.Max(0, difference - Hex - Label.Length);
+                var window = new byte[2 * Hex + Label.Length + 2]; var other = new byte[window.Length];
+                left.Position = right.Position = start;
+                int length = Fill(left, window); if (Fill(right, other) != length) return false;
+                string one = Encoding.ASCII.GetString(window, 0, length), two = Encoding.ASCII.GetString(other, 0, length);
+                int offset = (int)(difference - start), label = one.LastIndexOf(Label, offset, StringComparison.Ordinal);
+                if (label < 0 || offset < label + Label.Length || offset >= label + Label.Length + Hex) return false;
+                var value = new Regex("\\G[a-f0-9]{64}\"");
+                if (string.CompareOrdinal(one, label, two, label, Label.Length) != 0 || !value.IsMatch(one, label + Label.Length) || !value.IsMatch(two, label + Label.Length)) return false;
+                position = start + label + Label.Length + Hex;
+            }
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException) { return false; }
     }
     public Task<object> StartPrewarm(IEnumerable<(string Name, string MapFile)> maps, Action<string> report)
     {
@@ -217,7 +291,7 @@ internal sealed class LocalScenes : IDisposable
         });
     }
     public void CancelPrewarm() { lock (gate) prewarmCancellation?.Cancel(); }
-    public void Cancel() { lock (gate) { cancellation?.Cancel(); state = "idle"; message = "Embedded map active."; sceneUrl = ""; upgrading = false; } }
+    public void Cancel() { lock (gate) { cancellation?.Cancel(); state = "idle"; message = "Embedded map active."; sceneUrl = ""; upgrading = false; updated = false; } }
     private void Update(string name, CancellationToken token, string next, string text, string url = "")
     { lock (gate) if (!disposed && !token.IsCancellationRequested && current == name) { state = next; message = text; sceneUrl = url; } }
     private static string Digest(string path, bool sha512 = false)
@@ -401,8 +475,14 @@ internal sealed class LocalScenes : IDisposable
                 {
                     using var marker = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "complete.json")));
                     if (!marker.RootElement.TryGetProperty("converterHash", out var converter)) continue;
-                    using var scene = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "scene.json")));
-                    var full = scene.RootElement.TryGetProperty("nativeLightingQuery", out var query) && query.ValueKind == JsonValueKind.Object;
+                    // This converter's two identities say whether the scene is full; only other converters' scenes are opened
+                    // to see. Parsing every scene.json here took 3 s and 1.2 GB of allocations while a film was loading.
+                    bool full = converter.GetString() == currentFull;
+                    if (!full && converter.GetString() != currentFirstFrame)
+                    {
+                        using var scene = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "scene.json")));
+                        full = scene.RootElement.TryGetProperty("nativeLightingQuery", out var query) && query.ValueKind == JsonValueKind.Object;
+                    }
                     var sources = marker.RootElement.GetProperty("mapHash").GetString() + "/" + marker.RootElement.GetProperty("sharedHash").GetString();
                     scenes.Add((directory, sources, full, converter.GetString() == (full ? currentFull : currentFirstFrame), CompletedUtc(directory)));
                 }
@@ -612,10 +692,11 @@ internal sealed class LocalScenes : IDisposable
         Trace("cache-validation-ready", new { hit = cacheValid, previousPreparation = cacheValid && key != CacheKey(mapHash, sharedHash, converterHash, firstFrame) });
         if (cacheValid)
         {
-            if (foreground)
+            if (foreground && quiet) FinishUpgrade(name, token, destination);
+            else if (foreground)
             {
                 Trace("cache-activation-start");
-                Activate(key, destination, name, token);
+                Activate(key, destination, name, token, mapHash);
                 Trace("cache-activation-ready");
                 Update(name, token, "ready", "MCC visuals ready - cached locally", "/local-scene/" + key + "/scene.json");
             }
@@ -698,6 +779,8 @@ internal sealed class LocalScenes : IDisposable
                     backgroundConverter = process;
                     if (!string.Equals(current, name, StringComparison.OrdinalIgnoreCase) || state != "preparing") SetPriority(process, ProcessPriorityClass.BelowNormal);
                 }
+                // Nobody waits for an upgrade behind a visible scene: leave the processor to the film that is loading.
+                else if (quiet) SetPriority(process, ProcessPriorityClass.BelowNormal);
                 try
                 {
                     using var stop = token.Register(() => { try { if (!process.HasExited) process.Kill(); } catch (InvalidOperationException) { } });
@@ -726,7 +809,7 @@ internal sealed class LocalScenes : IDisposable
             Trace("conversion-file-hash-start");
             // Thousands of freshly written files: one-at-a-time hashing waits on
             // each open and read in turn. Order is kept for complete.json.
-            var files = Directory.GetFiles(staging).AsParallel().AsOrdered().WithDegreeOfParallelism(Math.Max(1, Math.Min(8, Environment.ProcessorCount)))
+            var files = Directory.GetFiles(staging).AsParallel().AsOrdered().WithDegreeOfParallelism(quiet ? 1 : Math.Max(1, Math.Min(8, Environment.ProcessorCount)))
                 .Select(f => new { name = Path.GetFileName(f), bytes = new FileInfo(f).Length, hash = Digest(f) }).ToArray();
             Trace("conversion-file-hash-ready", new { files = files.Length, bytes = files.Sum(f => f.bytes) });
             if (packagedFiles != null && (files.Length != packagedFiles.Count || files.Any(f => !packagedFiles.TryGetValue(f.name, out var expected) || f.bytes != expected.Bytes || f.hash != expected.Hash))) throw new IOException("Packaged Construct lighting did not match its source manifest.");
@@ -768,9 +851,10 @@ internal sealed class LocalScenes : IDisposable
             validatedScenes.TryRemove(destination, out _);
             Directory.Move(staging, destination);
             RememberValidatedScene(destination, mapHash, sharedHash, firstFrame, files.Select(f => (f.name, f.bytes)));
-            if (foreground) Activate(key, destination, name, token);
+            if (foreground && quiet) FinishUpgrade(name, token, destination);
+            else if (foreground) Activate(key, destination, name, token, mapHash);
             Trace("cache-activation-ready");
-            if (foreground) Update(name, token, "ready", firstFrame ? "Baked lighting and base textures ready; preparing complete details..." : "MCC visuals ready - prepared from your game files", "/local-scene/" + key + "/scene.json");
+            if (foreground && !quiet) Update(name, token, "ready", firstFrame ? "Baked lighting and base textures ready; preparing complete details..." : "MCC visuals ready - prepared from your game files", "/local-scene/" + key + "/scene.json");
             Trace("prepare-ready", new { cached = false });
             return false;
         }
@@ -819,7 +903,7 @@ internal sealed class LocalScenes : IDisposable
         if (directory == null) return false;
         var key = Path.GetFileName(directory);
         // RemoveSupersededScenes may hold this scene's lease while deleting it.
-        try { Activate(key, directory, name, token); }
+        try { Activate(key, directory, name, token, mapHash); }
         catch (IOException) { return false; }
         lock (gate)
         {
@@ -970,14 +1054,14 @@ internal sealed class LocalScenes : IDisposable
                 var name = value.GetString()!;
                 // Equipment meshes have inline base64 vertices/indices. Only
                 // filename references consume resources from the scene server.
-                if (!name.EndsWith(".bin", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".png", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".dds", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) return true;
+                if (!name.EndsWith(".bin", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".png", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".dds", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".json", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)) return true;
                 return SafeAsset(name) && files.Contains(name);
             }
             return true;
         }
         return Visit(root);
     }
-    private static bool SafeAsset(string name) => Regex.IsMatch(name, "^(query-[a-zA-Z0-9-]+\\.(json|bin|dds|png)|(scene|acoustics|devices|weapon-state|vehicle-animations|hud-shield|hud-equipment|viewfinders|mp-palette|impact-dispatch)\\.json|hud-bitmap-[0-9]+\\.png|vertices\\.bin|indices\\.bin|tangents\\.bin|exposure-weight\\.bin|cook-(cc0236|c78d78|dd0236)\\.bin|reflection-cube-([0-9]+|default)\\.bin|texture-[0-9]+\\.png|mips-[0-9]+\\.bin|effect-[0-9]+-[0-9]+\\.png|lighting\\.bin|lighting-[0-9]+-(coeff|intensity)-[0-9]+\\.png|decorators\\.json|decorator-(vertices|instances|wind)\\.bin|collision-surfaces\\.bin)$");
+    private static bool SafeAsset(string name) => Regex.IsMatch(name, "^(query-[a-zA-Z0-9-]+\\.(json|bin|dds|png)|(scene|acoustics|devices|weapon-state|vehicle-animations|hud-shield|hud-equipment|viewfinders|mp-palette|impact-dispatch|effect-sounds)\\.json|wreckage-[0-9]+\\.json|effect-sound-[a-z]+-[0-9a-f]{8}\\.wav|hud-bitmap-[0-9]+\\.png|vertices\\.bin|indices\\.bin|tangents\\.bin|exposure-weight\\.bin|cook-(cc0236|c78d78|dd0236)\\.bin|reflection-cube-([0-9]+|default)\\.bin|texture-[0-9]+\\.png|mips-[0-9]+\\.bin|effect-[0-9]+-[0-9]+\\.png|lighting\\.bin|lighting-[0-9]+-(coeff|intensity)-[0-9]+\\.png|decorators\\.json|decorator-(vertices|instances|wind)\\.bin|collision-surfaces\\.bin)$");
     // The prepared scene directory for a map file hash (scene.json sourceMapHash); the directory key is a different hash.
     private readonly ConcurrentDictionary<string, string> sourceMapDirectories = new(StringComparer.OrdinalIgnoreCase);
     public string? DirectoryForSourceMap(string hash)
@@ -1012,7 +1096,7 @@ internal sealed class LocalScenes : IDisposable
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException) { }
         return CacheStorage.Bytes(root, directory);
     }
-    private void Activate(string key, string directory, string name, CancellationToken token)
+    private void Activate(string key, string directory, string name, CancellationToken token, string mapHash)
     {
         lock (gate)
         {
@@ -1020,6 +1104,8 @@ internal sealed class LocalScenes : IDisposable
             if (disposed || current != name) throw new OperationCanceledException(token);
             var next = CacheStorage.Lease(directory);
             sceneLease?.Dispose(); sceneLease = next; available[key] = directory;
+            // The host renderer draws the same scene the page was given, also after an earlier one of this map.
+            sourceMapDirectories[mapHash] = directory;
         }
     }
     public async Task<object> ClearUnused()

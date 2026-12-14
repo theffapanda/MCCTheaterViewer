@@ -137,7 +137,7 @@ export class NativeAttachmentEffectScene extends NativeImpactScene{
   // A marker with fewer instances has no location for this one.
   if(!matrix)return record.instance>0?{restricted:true}:{unsupportedLocation:true,reason:'attachment-marker-or-weapon-unavailable'};
   // Effect lightprobe: an attached effect copies its object's lighting unless effect flag bit 7.
-  const lighting=Number.isInteger(e.effectFlags)&&!(e.effectFlags&0x80)?context.parentLighting?.(record.trackId,record.weaponTagIndex,record.weaponSlot)??null:null;
+  const lighting=(e.shaderOptions?.[3]||0)>0&&Number.isInteger(e.effectFlags)&&!(e.effectFlags&0x80)?context.parentLighting?.(record.trackId,record.weaponTagIndex,record.weaponSlot)??null:null;
   return {matrix,firstPerson:view.firstPerson,lighting,reason:firstOwner&&!Number.isInteger(context.zoomLevel)?'attachment-zoom-state-unavailable':null};
  }
  // context: weapons (WeaponMarkerWorld.published()), markerInstances(trackId, marker, mode, identity),

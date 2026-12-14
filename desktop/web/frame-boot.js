@@ -85,6 +85,32 @@
     try { worker = new Worker('frame-sim-worker.js'); } catch (error) { stats.enabled = false; stats.error = String(error?.message ?? error); return null; }
     let beta = null, seq = 0, pending = null, result = null, prev = null;
     const oneShots = new Map();
+    // The worker builds its pose world (270 MB of animation and body files) for the first packet it composes. That used to be the
+    // first tick of play; the stopped view's own tick is composed there once instead, while the film loads (nothing draws it).
+    // HaloPrototype.simWorkerPrime=false leaves it to the first played tick.
+    let primeTimer = null, primeDone = false, primeInput = null;
+    function prime(c, scopeValue) {
+      primeInput = {c, scopeValue};
+      if (primeDone || primeTimer !== null || window.HaloPrototype?.simWorkerPrime === false || window.HaloPrototype?.simWorkerPoses === false) return;
+      primeTimer = setTimeout(async () => {
+        const {c, scopeValue} = primeInput;
+        if (stats.ready && !stats.error && !c.playing && (c.mode ?? 'off') !== 'off') {
+          try { const answer = await request(c, c.clock, Number.isFinite(c.order) ? c.order : Infinity, scopeValue); stats.prime = {asked: (stats.prime?.asked ?? 0) + 1, ok: answer.ok, reason: answer.reason ?? null, sinceInitMs: performance.now() - t0}; primeDone = answer.ok; }
+          catch (error) { stats.prime = {error: String(error?.message ?? error)}; primeDone = true; }
+        }
+        primeTimer = null;
+        if (stats.answered > 0 || stats.error) primeDone = true;
+        if (!primeDone) prime(primeInput.c, primeInput.scopeValue);
+      }, 300);
+    }
+    // One tick on demand: the worker's answer for exactly this clock and order.
+    function request(c, clock, order, scopeValue) {
+      return new Promise((resolve, reject) => {
+        const s = ++seq; oneShots.set(s, resolve);
+        setTimeout(() => { if (oneShots.delete(s)) reject(Error('Sim worker did not answer')); }, 20000);
+        worker.postMessage({type: 'tick', seq: s, clock, order, controls: c, scopeValue, key: keyOf(c, scopeValue), oneShot: true});
+      });
+    }
     const ema = (old, value, alpha = 0.25) => old == null ? value : old + (value - old) * alpha;
     worker.onmessage = e => {
       const m = e.data; if (!m || typeof m !== 'object') return;
@@ -172,6 +198,7 @@
           else { stats.clock.ticksPerMs = null; stats.clock.intervalMs = null; }
         }
         prev = {clock: c.clock, at: appliedAt, playing: !!c.playing};
+        if (!tile) prime(c, scopeValue);
         // An answer that did not arrive within three intervals is not waited for any longer.
         if (pending && appliedAt - pending.at > Math.max(50, 3 * (stats.clock.intervalMs ?? 20))) { pending = null; stats.timeouts++; }
         if (!stats.ready || tile || !c.playing || (c.mode ?? 'off') === 'off' || Number.isFinite(c.order) || pending || stats.clock.ticksPerMs == null) return;
@@ -187,14 +214,7 @@
         if (watch?.ids?.length) { stats.motion.requested++; stats.motion.tracks = watch.ids.length; }
         worker.postMessage({type: 'tick', seq: pending.seq, clock, order: Infinity, controls: c, scopeValue, key: keyOf(c, scopeValue), motionTracks: watch?.ids?.length ? watch.ids : null, motionResend: watch?.resend && Object.keys(watch.resend).length ? watch.resend : null});
       },
-      // One tick on demand (diagnostics): the worker's answer for exactly this clock and order.
-      request(c, clock, order, scopeValue) {
-        return new Promise((resolve, reject) => {
-          const s = ++seq; oneShots.set(s, resolve);
-          setTimeout(() => { if (oneShots.delete(s)) reject(Error('Sim worker did not answer')); }, 20000);
-          worker.postMessage({type: 'tick', seq: s, clock, order, controls: c, scopeValue, key: keyOf(c, scopeValue), oneShot: true});
-        });
-      }
+      request
     };
   }
   window.addEventListener('message', event => {
@@ -208,16 +228,29 @@
   try {
     const filmId = new URLSearchParams(location.search).get('film');
     if (!filmId) throw Error('frame.html needs ?film=<id>');
+    // The embed page opens now, next to the film read, so its modules and assets arrive meanwhile (slice/embed-preload.js);
+    // preview.js itself runs once animated-beta.js has the first frame (embedGo). HaloPrototype.embedEarly=false opens it then.
+    if (!tile && window.HaloPrototype?.embedEarly !== false) {
+      const early = window.HaloEmbedEarly = document.createElement('iframe');
+      early.title = 'First Person playback'; early.className = 'animated-beta-frame'; early.style.visibility = 'hidden'; early.hidden = true;
+      early.src = 'slice/embed.html'; stage.append(early);
+    }
+    // The modules animated-beta.js imports at attach(), requested now so they arrive during the film read (its modules list).
+    // HaloPrototype.earlyModules=false (host: MCC_EARLY_MODULES=0) leaves them to attach().
+    if (window.HaloPrototype?.earlyModules !== false && window.HaloEarlyModules !== false) for (const name of window.HaloAnimatedBeta?.modules ?? []) import(name).catch(() => { /* attach() imports it again and reports the failure */ });
     status('catalog');
     const catalog = await window.MCCDesktop.native('catalog');
     const film = catalog.films.find(f => f.id === filmId);
     if (!film) throw Error('Film is not in the catalog');
     if (!film.canDecode) throw Error(film.reason);
+    const namePreload = () => window.HaloEmbedEarly?.contentWindow?.HaloEmbedPreload?.map(film.map);
+    namePreload(); window.HaloEmbedEarly?.addEventListener('load', namePreload);
     status('decoding', {text: 'Reading this recording'});
-    const result = await window.HaloLibrary.openReplay({...film, ...(tile ? {cache: false} : {}), filmUrl: toFrameOrigin(film.filmUrl), mapUrl: toFrameOrigin(film.mapUrl), mapMetadataUrl: toFrameOrigin(film.mapMetadataUrl), geometryUrl: film.geometryUrl ? toFrameOrigin(film.geometryUrl) : null}, text => status('decoding', {text}));
+    const result = await window.HaloLibrary.openReplay({...film, ...(tile ? {cache: false} : {sharedDecode: port => post({type: 'share-decode', cacheKey: film.cacheKey}, [port])}), filmUrl: toFrameOrigin(film.filmUrl), mapUrl: toFrameOrigin(film.mapUrl), mapMetadataUrl: toFrameOrigin(film.mapMetadataUrl), geometryUrl: film.geometryUrl ? toFrameOrigin(film.geometryUrl) : null}, text => status('decoding', {text}));
     const replay = window.HALO_REPLAY = result.replay, map = window.HALO_MAP = result.map;
     // Native film input records before the frame drops the unit-physics-input ones (frame-services.js): the sim worker gate below.
-    const filmRecords = (replay.nativeFilmInputs?.records?.length ?? 0);
+    // A copy stored without them (library.js leanReplay) carries their count.
+    const filmRecords = (replay.nativeFilmInputs?.records?.length ?? 0) + (replay.nativeFilmInputs?.droppedRecordKinds?.['unit-physics-input'] ?? 0);
     window.HaloFrameServices.dropPhysicsRecords(replay);
     if (replay.map.sha256 !== map.sourceMapHash || replay.map.scenario !== map.scenario) throw Error('Map and replay identities do not match.');
     // Stage 2 (docs/threading-plan.md): the sim worker reads its own copy of the decoded replay from this origin's
@@ -500,50 +533,15 @@
     window.addEventListener('halo-animated-presented', e => { post({type: 'event', name: 'halo-animated-presented', detail: e.detail ?? null}); postState(); });
     window.addEventListener('halo-animated-ready', () => { post({type: 'event', name: 'halo-animated-ready', detail: null}); postState(); });
     window.addEventListener('halo-follow-camera-input', e => post({type: 'event', name: 'halo-follow-camera-input', detail: e.detail ?? null}));
-    // Diagnostics (playback-matrix.mjs --isolated-frame): a fixed set of operations on this realm and
-    // the embed's. __pGl and __pArchitecture arrive through the frame's own debugger target.
-    let glRecorder = null, glUnscope = null, architecture = null, savedPrototype;
+    // Diagnostics over the frame-op request (window.HaloAnimatedFrameOp on the page): a fixed set of operations on this realm and the embed's.
+    let savedPrototype;
     async function frameOp(op, args = {}) {
       const win = embedWindow(); let gl = null; try { gl = win?.document?.querySelector('#stage canvas')?.getContext('webgl2') ?? null; } catch { gl = null; }
       switch (op) {
-        case 'ping': return {ready: true, embed: !!win, slicePreview: embedApi()?.ready === true, gl: !!gl, pGl: !!window.__pGl, pArchitecture: !!window.__pArchitecture, architectureModules: !!win?.__pArchitectureModules};
-        case 'canvas': { let c = null; try { c = win?.document?.querySelector('#stage canvas') ?? null; } catch { c = null; } return c ? {width: c.width, height: c.height, clientWidth: c.clientWidth, clientHeight: c.clientHeight, childDpr: win.devicePixelRatio} : null; }
-        case 'gl-error': return gl ? {error: gl.getError(), contextLost: gl.isContextLost()} : null;
-        case 'gl-install': {
-          if (!window.__pGl) throw Error('GL instruments are not installed in the frame realm');
-          if (!gl || !window.HaloLocalScene?.prototype?.draw) throw Error('LocalScene.draw or embed WebGL2 context unavailable');
-          glRecorder = window.__pGl.installGlStateRecorder(gl, {maxRecords: args.maxRecords || 20000});
-          glUnscope = glRecorder.scoped(window.HaloLocalScene.prototype, 'draw');
-          return true;
-        }
-        case 'gl-arm': if (!glRecorder) throw Error('GL recorder not installed'); glRecorder.arm(args.label); return true;
-        case 'gl-disarm': { if (!glRecorder) throw Error('GL recorder not installed'); const frame = glRecorder.disarm(); return frame ? glRecorder.summarize(frame) : null; }
-        case 'gl-overflow': return glRecorder?.overflow() ?? null;
-        case 'gl-uninstall': glUnscope?.(); glRecorder?.uninstall(); glUnscope = null; glRecorder = null; return true;
-        case 'has-architecture-modules': return !!win?.__pArchitectureModules;
-        case 'architecture': {
-          if (!window.__pArchitecture) throw Error('Architecture probe is not installed in the frame realm');
-          if (!win) throw Error('Embed window unavailable');
-          architecture = await window.__pArchitecture(win, args.mode);
-          return {stats: sanitize(architecture.stats)};
-        }
-        case 'architecture-stats': return architecture ? sanitize(architecture.stats) : null;
-        case 'architecture-restore': architecture?.restore(); architecture = null; return true;
+        case 'ping': return {ready: true, embed: !!win, slicePreview: embedApi()?.ready === true, gl: !!gl};
         case 'set-prototype': { if (!win) throw Error('Embed window unavailable'); savedPrototype ??= win.HaloPrototype; win.HaloPrototype = {...win.HaloPrototype, ...args.flags}; return true; }
         case 'restore-prototype': if (win && savedPrototype !== undefined) { win.HaloPrototype = savedPrototype; savedPrototype = undefined; } return true;
         case 'memory': return win?.performance?.memory ? {usedJSHeapSize: win.performance.memory.usedJSHeapSize} : null;
-        // Stage 3 pixel check: redraw the current controls synchronously and hash the presented canvas
-        // (and the HUD overlay canvas) before the task ends and the drawing buffer is composited away.
-        case 'pixel-hash': {
-          if (!controls || !win || !gl) throw Error('No controls or embed canvas yet');
-          latest = controls; applyLatest();
-          const canvas = gl.canvas, fnv = bytes => { let h = 2166136261; for (let i = 0; i < bytes.length; i++) h = Math.imul(h ^ bytes[i], 16777619) >>> 0; return h.toString(16).padStart(8, '0'); };
-          const pixels = new Uint8Array(canvas.width * canvas.height * 4);
-          gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-          const hud = embedApi()?.surfaceLayers?.()?.slice(1) ?? [], hudHashes = hud.map(layer => { try { return fnv(layer.getContext('2d').getImageData(0, 0, layer.width, layer.height).data); } catch { return null; } });
-          // HaloLocalScene lives in this frame realm (frame.html loads local-scene.js), so its status getter is on this window.
-          return {width: canvas.width, height: canvas.height, hash: fnv(pixels), hud: hudHashes, bindless: (window.HaloBindlessStatus ?? win.HaloBindlessStatus)?.() ?? null, tiles: embedApi()?.tiles ?? null, glError: gl.getError()};
-        }
         case 'scene-material-timings': return sanitize(embedApi()?.sceneMaterialTimings ?? null);
         case 'resize': win?.dispatchEvent(new Event('resize')); return true;
         // Stage 2 diagnostics: the sim worker's counters, and a one-tick equivalence check of the worker's packet
@@ -574,20 +572,19 @@
         const args = m.args || {};
         switch (m.name) {
           case 'prepare': reply(true, await beta.prepare(progress => post({type: 'response-progress', id: m.id, progress}), {scope: args.scope ?? 'film', prepareScene: args.prepareScene !== false})); break;
-          case 'physicsPreparationIdentity': reply(true, embedApi()?.physicsPreparationIdentity?.() ?? null); break;
-          case 'missingPreparedDeaths': { const api = embedApi(), frame = window.HaloAnimatedInput?.frame; reply(true, api?.missingPreparedDeaths && frame ? api.missingPreparedDeaths(frame).map(r => ({trackId: r.track?.id ?? null, lifetime: r.track?.lifetime ?? null, key: r.death?.key ?? null})) : []); break; }
-          case 'drawTile': {
-            if (!controls) throw Error('No controls received yet');
-            multiView.forced = {id: args.playerId, requestId: m.id};
-            try { latest = controls; applyLatest(); } finally { if (multiView.forced?.requestId === m.id) { multiView.forced = null; reply(false, null, 'Tile was not drawn'); } }
-            break;
-          }
           case 'frame-op': reply(true, await frameOp(args.op, args.args)); break;
           default: throw Error('Unknown request ' + m.name);
         }
       } catch (error) { reply(false, null, String(error?.message ?? error)); }
     };
-    handleCommand = function (m) { try { if (m.name === 'cancelPreparation') embedApi()?.cancelPreparation?.(...(m.args || [])); else if (m.name === 'resize') embedWindow()?.dispatchEvent(new Event('resize')); } catch (error) { reportError('command ' + m.name, error); } };
+    handleCommand = function (m) { try { if (m.name === 'cancelPreparation') embedApi()?.cancelPreparation?.(...(m.args || [])); else if (m.name === 'resize') embedWindow()?.dispatchEvent(new Event('resize')); else if (m.name === 'prefetchFilm') prefetchFilm(m.args?.[0]); } catch (error) { reportError('command ' + m.name, error); } };
+    // The page's film switcher asks for a background decode of the film under the pointer (library.js prefetch): this
+    // origin keeps its own decoded-film cache, which this frame reads when that film is opened. Never in a tile frame.
+    async function prefetchFilm(id) {
+      if (tile || !id || id === filmId) return;
+      const film = (await window.MCCDesktop.native('catalog')).films.find(f => f.id === id); if (!film) return;
+      await window.HaloLibrary.prefetch({...film, filmUrl: toFrameOrigin(film.filmUrl), mapUrl: toFrameOrigin(film.mapUrl), mapMetadataUrl: toFrameOrigin(film.mapMetadataUrl), geometryUrl: film.geometryUrl ? toFrameOrigin(film.geometryUrl) : null});
+    }
     // represent (11-28): one more application of the newest controls when the page sent none (paused). The lens flares' host
     // occlusion result arrives after the frame that planned the test; native keeps rendering while the theater is paused, so the
     // next frame draws the flare. Here a paused frame is drawn once per page update, and a newly visible flare never drew.

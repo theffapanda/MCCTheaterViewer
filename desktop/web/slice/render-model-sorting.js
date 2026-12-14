@@ -27,7 +27,6 @@ export function setRenderModelSorting(table){
  models=new Map();for(const m of table.models)if(typeof m?.tag==='string')models.set(m.tag.toLowerCase(),m);
  return true;
 }
-export function renderModelSortingReady(){sync();return !!models;}
 // {model, region, node, nodeName, local:[x,y,z], bias} or null (no table, model or matching part: the caller keeps its stand-in).
 export function resolveSortPart(native,source){
  sync();

@@ -1,5 +1,8 @@
 // Same-origin, lazy renderer. Main replay remains the only playback clock.
 window.HaloAnimatedBeta={
+ // Every module attach() imports below. frame-boot.js imports them while the film is read: their 61-file graph arrives in
+ // five dependency waves, 1.2-1.6 s through the host, and used to start only once the film was ready (measured 12-14).
+ modules:['./slice/native-device-effects.js','./slice/native-film-accessors.js','./slice/native-accepted-state.js','./slice/native-film-executor.js','./slice/death-camera-target.js','./slice/recorder-fire-simulation.js','./slice/native-weapon-heat-state.js','./slice/native-character-channels.js','./slice/playback-zoom.js','./slice/native-weapon-zoom.js','./corpse-ahead.mjs','./slice/shield-state.js','./slice/carried-slots.mjs','./slice/equipment-state.js','./slice/native-graph-entry.mjs','./slice/native-dual-hand-actions.js'],
  attach(replay,map,stage,hooks={}){
   const button=document.getElementById('animatedBeta'),note=document.createElement('div');note.className='animated-beta-note';note.hidden=true;stage.append(note);
   let followCameraProvider=null,orbitCameraProvider=null,submittingFrame=false;
@@ -550,6 +553,15 @@ window.HaloAnimatedBeta={
    samplingOptions={...samplingOptions,interpolateAim:true};
    last=[clock,order,selectedState,samplingOptions,overlays];stage.classList.toggle('animated-mode',enabled);if(!enabled){if(iframe)iframe.hidden=true;note.hidden=true;return;}
    recordedStatePending=null;
+   // Two-phase start (12-14): the 3D view's startup needs the map, the weapon profiles and the scene address, but the first
+   // composed frame only late (slice/preview.js, HaloEmbedFrame). It is released here, as soon as the profiles are read,
+   // so its HUD and asset loads run next to the first compose. HaloPrototype.embedTwoPhase=false (host: MCC_TWO_PHASE=0)
+   // releases it with the first frame as before.
+   if(!iframe&&!window.HaloAnimatedInput&&registry&&profiles&&!error&&window.HaloEmbedEarly&&window.HaloPrototype?.embedTwoPhase!==false&&window.HaloEmbedTwoPhase!==false){
+    window.HaloAnimatedInput={map,frame:null,visuals:hooks.visuals?.()??null,profile:null,profiles:mapProfiles(),profileTags:registry.maps?.[replay.map.sha256]?.tags??{},prepareCameraResources:hooks.prepareCameraResources};
+    window.HaloEmbedStarted=()=>{if(enabled&&last)update(...last);};
+    window.HaloEmbedEarly.contentWindow?.embedGo?.();
+   }
    const followSource=followCameraProvider?.()??null;
    const followMode=followSource?.freecam?'freecam':followSource?.thirdPerson?'third':followSource?'follow':null;
    const selectedNow=hooks.selectedPlayer?.();
@@ -784,7 +796,13 @@ window.HaloAnimatedBeta={
    }
    const {frame,track,bodyTrack,death,weaponProfile,profile,selectedProfile,authoredProfiles}=composed;selectedState=composed.selectedState;
    window.HaloAnimatedInput={map,frame,profile:selectedProfile,profiles:authoredProfiles,profileTags:registry.maps?.[replay.map.sha256]?.tags??{},prepareCameraResources:hooks.prepareCameraResources};
-   if(!iframe){iframe=document.createElement('iframe');iframe.title='First Person playback';iframe.className='animated-beta-frame';iframe.style.visibility='hidden';iframe.src='slice/embed.html';iframe.hidden=true;stage.append(iframe);iframe.onload=()=>{if(enabled&&last)update(...last);};}
+   if(!iframe){
+    window.HaloEmbedStarted=()=>{if(enabled&&last)update(...last);};
+    // The isolated frame opened the embed page while the film was read (frame-boot.js HaloEmbedEarly): it starts now.
+    iframe=window.HaloEmbedEarly??null;
+    if(iframe)iframe.contentWindow?.embedGo?.();
+    else{iframe=document.createElement('iframe');iframe.title='First Person playback';iframe.className='animated-beta-frame';iframe.style.visibility='hidden';iframe.src='slice/embed.html';iframe.hidden=true;stage.append(iframe);}
+   }
    // HUD tag coordinates cover the rendered viewport. Toolbar controls overlay
    // it; their height must not add a second vertical offset to the native HUD.
    iframe.style.top='0px';iframe.style.height='100%';iframe.style.pointerEvents=orbitCameraProvider||frame.followCamera?.freecam?'none':'auto';

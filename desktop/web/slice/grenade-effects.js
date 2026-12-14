@@ -1,13 +1,15 @@
+import {particleGameTime} from './equipment-particles.js';
 import * as T from './three.module.js';
 import './native-particle-functions.js';
 import { nativeParticleMaterial,nativeMeshParticle } from './native-particle-material.js';
-import {particleRowsEnabled,ParticleRowSystem,particleSortInputs,loadParticleSortTable,particleRowHolder,MeshRowCollector} from './particle-rows.js';
+import {particleRowsEnabled,ParticleRowSystem,particleSortInputs,loadParticleSortTable,particleRowHolder,MeshRowCollector,hostParticlePrograms,programJson} from './particle-rows.js';
 import {particleResourceLayer,markEffectResourcesChanged} from './particle-resource-identity.js';
 import { particleDisplacement,cachedTagScalar } from './particle-displacement.js';
 import {surfaceParticleEvents,nativeSurfaceBasis} from './native-surface-effects.js';
 import {particleInitialColor} from './native-particle-tint.js';
 import {NativeParticleSeed,nativeParticleWords,nativeParticleDraws,nativeEmitterSpawn,nativeSpawnSpeed,nativeDetonationDirection,detonationLocation,standInSystemSeed} from './native-particle-spawn.js';
 const Native=globalThis.HaloNativeFunctions;
+const HOST_JSON_FIELDS=['nativeGpu','physicsProperties','frames','spriteBounds','uvScroll','shaderOptions','animationFlags','appearanceFlags','shaderConstants','origin','nearRange','nearCutoff'],HOST_JSON_NO_MATERIAL={};
 // Particle-model layers (IsParticleModel, style VelocityHorizontalParticleModels) draw an authored
 // mesh: the concrete/dirt/snow debris chunks a blast throws off a surface. This export carries only
 // that mesh's opaque UV texture, so a billboard of one is a textured square on every map. Never
@@ -142,6 +144,77 @@ export class GrenadeEffects {
  // index is the layer's position among its source event's layers (particle-sort-bias.json keys event:system).
  sortLayer(layer,layerIndex,definition){const cache=this.sortLayers??=new WeakMap();let s=cache.get(layer);if(s)return s;let systemIndex=0;for(let i=0;i<layerIndex;i++)if(definition.layers[i].sourceEventIndex===layer.sourceEventIndex)systemIndex++;s={...layer,eventIndex:layer.sourceEventIndex,systemIndex};cache.set(layer,s);return s;}
  remove(key,item){for(const sprite of item.sprites){this.releaseMaterial(sprite.userData.nativePoolLayer,sprite.material);this.group.remove(sprite);}for(const system of item.rowSystems?.values()||[])system.dispose();item.rowSystems?.clear();for(const c of item.meshRows?.values()||[])c.dispose();item.meshRows?.clear();this.instances.delete(key);}
+ // The emitted particle's birth record (seeded inputs, native words): kept per event x layer x index while it is listed.
+ birthFor(item,event,layer,layerIndex,i,draws,key){
+  const birthKey=layerIndex+':'+i;
+  let birth=item.births.get(birthKey);
+  if(!birth||birth.order!==event.key[1]||birth.layer!==layerIndex||birth.index!==i||!!birth.native!==!!draws){
+   const random=n=>{let x=(event.key[1]*1664525+(layerIndex+1)*1013904223+(i+1)*69069+n*362437)>>>0;x^=x>>>16;x=Math.imul(x,0x45d9f3b);x^=x>>>16;return (x>>>0)/4294967296;};
+   const z=2*random(1)-1,a=random(2)*Math.PI*2,r=Math.sqrt(1-z*z);
+   // Halo's Tube emitter places these zero-velocity energy pulses on a
+   // horizontal radial cross-section. The source Start/End are both zero.
+   birth={order:event.key[1],layer:layerIndex,index:i,inputs:Array.from({length:27},(_,n)=>random(n+10)),direction:layer.shape==='Tube'?[Math.cos(a),Math.sin(a),0]:[r*Math.cos(a),r*Math.sin(a),z]};
+   if(draws){
+    // 0x180269880: every particle takes the same number of system-seed draws, so this
+    // particle's eight words start after i earlier particles. The seed is a stand-in.
+    const seed=standInSystemSeed(key,layerIndex),rng=new NativeParticleSeed(seed).skip(i*draws),words=nativeParticleWords(rng);
+    for(let n=0;n<4;n++){birth.inputs[4+n]=words[n];birth.inputs[21+n]=words[4+n];}
+    // 0x140679B20 reads these from the system and location: one value per system.
+    const system=new NativeParticleSeed(seed^0x9E3779B9);for(const n of [3,8,9,16,25,26])birth.inputs[n]=system.range(0,1);
+    birth.native=true;birth.nativeSeed=rng.seed;
+   }
+   item.births.set(birthKey,birth);
+  }
+  return birth;
+ }
+ // Effects move step 2 (12-11): the host's record of one particle (NlParticlePrograms.cs EmitEffect, birth words): every fact that is
+ // constant for its life, built once (again while its lightmap tint is unresolved; a newly resolved tint is a new record). Null: no origin.
+ hostBirth(birth,event,layer,born,emitterFrame,clock){
+  const old=birth.hostRecord;if(old&&old.final)return old;
+  const source=layer.sourceDuration??layer.duration,birthInputs=birth.inputs.slice();birthInputs[0]=0;birthInputs[1]=source?Math.min(1,Math.max(0,born/source)):1;birthInputs[10]=layer.delay+born;birthInputs[11]=1;birthInputs[12]=particleGameTime(event.key[0]+(layer.delay+born)*60);birthInputs[15]=0;
+  const life=layer.birthProperties?cachedTagScalar(Native,layer.birthProperties.lifespan,birthInputs,birth):layer.lifeBounds?.[1]>layer.lifeBounds?.[0]?layer.lifeBounds[0]+(layer.lifeBounds[1]-layer.lifeBounds[0])*birth.inputs[2]:layer.life;
+  const birthClock=event.key[0]+60*(layer.delay+born),basis=emitterFrame?.(layer,birthClock),rotate=vector=>basis?[0,1,2].map(j=>vector.reduce((sum,v,k)=>sum+v*basis[k][j],0)):vector;
+  const local=layer.coordinateSystem==='Local',d=birth.direction;let start=null;
+  // Local systems: origin and basis follow the owner at the presented clock (projectile-effects.js sampleOrigin/sampleBasis), so the
+  // host takes them per system and tick (hostLocalFrame); a world birth keeps its birth-clock origin.
+  const origin=local?[0,0,0]:event.sampleOrigin?event.sampleOrigin(layer,birthClock):event.position;if(!origin)return null;
+  if(birth.native){const spawn=birth.nativeStart??=this.nativeSpawn(layer,birth,birthInputs);start=local?spawn:{position:rotate(spawn.position),velocity:rotate(spawn.velocity)};}
+  const cache=birth.displacementCache??={},radius=start?0:layer.birthProperties?cachedTagScalar(Native,layer.birthProperties.radius,birthInputs,cache):layer.radius,speed=start?0:layer.birthProperties?cachedTagScalar(Native,layer.birthProperties.velocity,birthInputs,cache):layer.velocity;
+  const initialColor=(event.sampleInitialColor||this.initialColorProvider||particleInitialColor)({layer,event,birthClock,position:event.sampleBirthOrigin?event.sampleBirthOrigin(layer,birthClock):event.position});
+  const resolved=Array.isArray(initialColor)&&initialColor.length>=4&&initialColor.every(Number.isFinite),tint=resolved?initialColor:[1,1,1,0];
+  const w=new Float64Array(64),offset=local?[0,0,0]:rotate(layer.origin),dd=local?d:rotate(d);
+  w[0]=life;w[1]=layer.birthProperties?cachedTagScalar(Native,layer.birthProperties.animationRate,birthInputs,birth):0;
+  w[2]=layer.sourceEmitterSizeBounds?.[1]>layer.sourceEmitterSizeBounds?.[0]?(layer.sourceEmitterSizeBounds[0]+(layer.sourceEmitterSizeBounds[1]-layer.sourceEmitterSizeBounds[0])*birth.inputs[3])/((layer.sourceEmitterSizeBounds[0]+layer.sourceEmitterSizeBounds[1])/2):1;
+  w[3]=2**tint[3];w[4]=tint[0];w[5]=tint[1];w[6]=tint[2];for(let j=0;j<3;j++){w[7+j]=origin[j];w[10+j]=offset[j];w[24+j]=dd[j];}
+  w[13]=local?1:0;w[14]=basis&&!local?1:0;if(basis&&!local)for(let k=0;k<3;k++)for(let j=0;j<3;j++)w[15+k*3+j]=basis[k][j];
+  w[27]=start?1:0;if(start)for(let j=0;j<3;j++){w[28+j]=start.position[j];w[31+j]=start.velocity[j];}w[34]=radius;w[35]=speed;
+  for(let n=0;n<27;n++)w[36+n]=birth.inputs[n];w[36+10]=layer.delay+born;w[36+11]=1;w[36+15]=0;
+  // Final once the tint resolved and the birth clock is behind the presented clock (at the same clock the owner is sampled at this
+  // tick's order, later at Infinity). A rebuilt record keeps its uid while its words are unchanged.
+  const same=old&&old.words.every((v,n)=>Object.is(v,w[n])),uid=same?old.uid:(GrenadeEffects.nextUid=(GrenadeEffects.nextUid||0)+1);
+  return birth.hostRecord={uid,words:w,final:resolved&&birthClock!==clock,resolved,life,unresolvedTint:!resolved&&!!layer.appearanceFlags?.includes('TintFromLightmap')};
+ }
+ // A local system's origin and basis this tick (once per system). False: no origin (the browser draws none of its particles).
+ hostLocalFrame(program,event,layer,birthClock,emitterFrame){
+  if(program.frame!==undefined)return !!program.frame;
+  const origin=event.sampleOrigin?event.sampleOrigin(layer,birthClock):event.position;if(!origin){program.frame=null;return false;}
+  const basis=emitterFrame?.(layer,birthClock);program.frame={origin:origin.slice(0,3),basis:basis?[...basis[0],...basis[1],...basis[2]]:null};return true;
+ }
+ hostLayerJson(layer,material){
+  // Keyed by material and by the authored layer: flight layers are re-timed copies every tick (particle-resource-identity.js
+  // timedParticleLayer, timing fields only); a copy whose definition fields are all the authored layer's own shares its text.
+  const source=particleResourceLayer(layer),key=source!==layer&&HOST_JSON_FIELDS.every(k=>layer[k]===source[k])?source:layer;
+  const byMaterial=this.hostJson??=new WeakMap(),owner=material||HOST_JSON_NO_MATERIAL;let json=byMaterial.get(owner);if(!json)byMaterial.set(owner,json=new WeakMap());let s=json.get(key);if(s)return s;layer=key;
+  const g=layer.nativeGpu,tagOf=p=>p?{data:(p.Function||p.MappingFunction).Data,input:p.__enums?.InputVariable??0,range:p.__enums?.RangeVariable??0,modifier:p.__enums?.OutputModifier??0,modifierInput:p.__enums?.OutputModifierInput??0}:null;
+  const phys={};for(const id of [0,1,2]){const p=layer.physicsProperties?.find(q=>q.ParameterId===id)?.Property;if(p)phys[id]=tagOf(p);}
+  const src=material?.userData?.nativeParticleSource?.layer??layer,flags=layer.animationFlags||[],look=layer.appearanceFlags||[];
+  s=programJson({kind:'effect',gpu:{properties:g.properties,functions:g.functions.map(f=>[f.type,f.domain,f.min,f.max,f.flags,f.excludeMin,f.excludeMax,0,...f.innards]),colors:g.colors},phys,
+   frames:textureFrames(layer.frames,material?.userData?.nativeUniforms?.nativeBase?.value),bounds:layer.spriteBounds?.[0]||[-1,-1,2,2],uvScroll:[layer.uvScroll?.X||0,layer.uvScroll?.Y||0],
+   frameBlend:!!layer.shaderOptions?.[8]&&!flags.includes('DisableFrameBlending'),uvOption:!!layer.shaderOptions?.[8],startUv:layer.shaderConstants?.starting_uv_scale?.[0]??1,endUv:layer.shaderConstants?.ending_uv_scale?.[0]??1,
+   oneShot:flags.includes('OneShot'),backwards:flags.includes('CanAnimateBackwards'),randomU:look.includes('RandomUMirror'),randomV:look.includes('RandomVMirror'),iaa:look.includes('IntensityAffectsAlpha'),
+   nearRange:src?.nearRange>0?src.nearRange:0,nearCutoff:src?.nearCutoff||0,origin:layer.origin||[0,0,0]});
+  json.set(key,s);return s;
+ }
  update(events,clock,order,rate,camera=this.camera){
   // Particle rows (particle-rows.js, HaloPrototype.particleRows): screen-facing layers draw one row object per
   // event x layer instead of a Sprite per particle; the per-particle evaluation below is unchanged and runs on
@@ -188,11 +261,21 @@ export class GrenadeEffects {
     if(rowLayer){item.rowSystems??=new Map();system=item.rowSystems.get(layerIndex);if(!system){system=new ParticleRowSystem(layer,this.textures);item.rowSystems.set(layerIndex,system);this.group.add(system.mesh);}
      const sort=particleSortInputs(this.sortLayer(layer,layerIndex,definition),definition.tag??null);if(!sort.resolved)unresolvedSortInputs++;
      system.begin(event.position??event.sampleOrigin?.(layer,event.key[0])??[0,0,0],sort);system.begun=true;}
+    // Step 2: a row layer with native GPU properties (and native or no physics properties) is stepped by the host.
+    const hosted=!!system&&hostParticlePrograms.on&&!!layer.nativeGpu&&(!!layer.physicsProperties||!layer.movementProfiles);
+    if(hosted){const source=layer.sourceDuration??layer.duration;system.effectProgram={layer,json:this.hostLayerJson(layer,system.material),clock,inputs1:source?Math.min(1,Math.max(0,emissionAge/source)):1,group:Array.from(this.group.matrixWorld.elements),records:[],ages:[]};}
     // Mesh layers: the native view's oriented rows (particle-rows.js MeshRowCollector), one per event x layer like a row system.
     let meshRows=null;if(!rowLayer&&this.meshLayer(layer)){item.meshRows??=new Map();meshRows=item.meshRows.get(layerIndex);if(!meshRows){meshRows=new MeshRowCollector(layer,this.group);item.meshRows.set(layerIndex,meshRows);}
      meshRows.begin(event.position??event.sampleOrigin?.(layer,event.key[0])??[0,0,0],particleSortInputs(this.sortLayer(layer,layerIndex,definition),definition.tag??null));meshRows.begun=true;}
     const slots=item.slots[layerIndex]??=[];let index=0;
     for(const i of indices){
+     if(hosted&&!hostParticlePrograms.check){
+      const born=i<layer.count?0:(i-layer.count)/Math.max(layer.rate,1),particleAge=emissionAge-born;if(layer.delay+born>=(event.emissionEnd??Infinity))continue;
+      const birth=this.birthFor(item,event,layer,layerIndex,i,draws,key);birth.seen=clock;
+      if(particleAge<0)continue;const record=this.hostBirth(birth,event,layer,born,emitterFrame,clock);if(!record||!(particleAge<record.life))continue;
+      if(layer.coordinateSystem==='Local'&&!this.hostLocalFrame(system.effectProgram,event,layer,event.key[0]+60*(layer.delay+born),emitterFrame))continue;
+      if(record.unresolvedTint)unresolvedParticleLighting++;particles++;system.effectProgram.records.push(record);system.effectProgram.ages.push(particleAge);continue;
+     }
      let sprite=slots[index];
      if(sprite&&sprite.userData.layerIndex!==layerIndex){this.releaseMaterial(sprite.userData.nativePoolLayer,sprite.material);this.group.remove(sprite);item.sprites.splice(item.sprites.indexOf(sprite),1);sprite=null;}
      if(!sprite){
@@ -206,28 +289,10 @@ export class GrenadeEffects {
      // Stable distribution permits exact forward/reverse seek of this reconstruction.
      // Presentation slots slide as older particles expire. Simulation history
      // belongs to the emitted particle, not the reusable sprite at that slot.
-     const birthKey=layerIndex+':'+i;
-     let birth=item.births.get(birthKey);
-     if(!birth||birth.order!==event.key[1]||birth.layer!==layerIndex||birth.index!==i||!!birth.native!==!!draws){
-      const random=n=>{let x=(event.key[1]*1664525+(layerIndex+1)*1013904223+(i+1)*69069+n*362437)>>>0;x^=x>>>16;x=Math.imul(x,0x45d9f3b);x^=x>>>16;return (x>>>0)/4294967296;};
-      const z=2*random(1)-1,a=random(2)*Math.PI*2,r=Math.sqrt(1-z*z);
-      // Halo's Tube emitter places these zero-velocity energy pulses on a
-      // horizontal radial cross-section. The source Start/End are both zero.
-      birth={order:event.key[1],layer:layerIndex,index:i,inputs:Array.from({length:27},(_,n)=>random(n+10)),direction:layer.shape==='Tube'?[Math.cos(a),Math.sin(a),0]:[r*Math.cos(a),r*Math.sin(a),z]};
-      if(draws){
-       // 0x180269880: every particle takes the same number of system-seed draws, so this
-       // particle's eight words start after i earlier particles. The seed is a stand-in.
-       const seed=standInSystemSeed(key,layerIndex),rng=new NativeParticleSeed(seed).skip(i*draws),words=nativeParticleWords(rng);
-       for(let n=0;n<4;n++){birth.inputs[4+n]=words[n];birth.inputs[21+n]=words[4+n];}
-       // 0x140679B20 reads these from the system and location: one value per system.
-       const system=new NativeParticleSeed(seed^0x9E3779B9);for(const n of [3,8,9,16,25,26])birth.inputs[n]=system.range(0,1);
-       birth.native=true;birth.nativeSeed=rng.seed;
-      }
-      item.births.set(birthKey,birth);
-     }
+     const birth=this.birthFor(item,event,layer,layerIndex,i,draws,key);
      birth.seen=clock;sprite.userData.birthRandom=birth;
-     const inputs=birth.frameInputs??=birth.inputs.slice();inputs[0]=0;inputs[1]=(layer.sourceDuration??layer.duration)?Math.min(1,Math.max(0,emissionAge/(layer.sourceDuration??layer.duration))):1;inputs[10]=layer.delay+born;inputs[11]=1;inputs[12]=clock/60;inputs[15]=0;
-     const birthInputs=birth.birthInputs??=inputs.slice();birthInputs[1]=(layer.sourceDuration??layer.duration)?Math.min(1,Math.max(0,born/(layer.sourceDuration??layer.duration))):1;birthInputs[12]=event.key[0]/60+layer.delay+born;
+     const inputs=birth.frameInputs??=birth.inputs.slice();inputs[0]=0;inputs[1]=(layer.sourceDuration??layer.duration)?Math.min(1,Math.max(0,emissionAge/(layer.sourceDuration??layer.duration))):1;inputs[10]=layer.delay+born;inputs[11]=1;inputs[12]=particleGameTime(clock);inputs[15]=0;
+     const birthInputs=birth.birthInputs??=inputs.slice();birthInputs[1]=(layer.sourceDuration??layer.duration)?Math.min(1,Math.max(0,born/(layer.sourceDuration??layer.duration))):1;birthInputs[12]=particleGameTime(event.key[0]+(layer.delay+born)*60);
      const life=layer.birthProperties?cachedTagScalar(Native,layer.birthProperties.lifespan,birthInputs,birth):layer.lifeBounds?.[1]>layer.lifeBounds?.[0]?layer.lifeBounds[0]+(layer.lifeBounds[1]-layer.lifeBounds[0])*birth.inputs[2]:layer.life;
      sprite.visible=particleAge>=0&&particleAge<life;if(!sprite.visible)continue;particles++;
      const t=particleAge/life;inputs[0]=t;
@@ -272,13 +337,14 @@ export class GrenadeEffects {
      // Reconstructed spawns of still particles have no velocity to align with: use the birth direction.
      if(sprite.isMesh&&layer.style!=='Vertical'){const v=birth.displacementCache.currentVelocity,local=layer.coordinateSystem==='Local',moving=v?.some(c=>c!==0);if(!this.orientParallel(sprite,moving?(local?rotate(v):v):rotate(d),camera)){sprite.visible=false;particles--;unresolvedParticleBillboards++;}}
      // Row carrier: its world matrix as the scene update would form it (group x local), then its row.
-     if(system){sprite.updateMatrix();sprite.matrixWorld.multiplyMatrices(this.group.matrixWorld,sprite.matrix);system.pushSprite(sprite,sprite.material);}
+     if(system){sprite.updateMatrix();sprite.matrixWorld.multiplyMatrices(this.group.matrixWorld,sprite.matrix);system.pushSprite(sprite,sprite.material);
+      if(hosted){const record=this.hostBirth(birth,event,layer,born,emitterFrame,clock);if(record&&(layer.coordinateSystem!=='Local'||this.hostLocalFrame(system.effectProgram,event,layer,event.key[0]+60*(layer.delay+born),emitterFrame))){system.effectProgram.records.push(record);system.effectProgram.ages.push(particleAge);}}}
      // The quad's vertex = (uv - centre) in its plane: Vertical is the centred PlaneGeometry, ParallelToDirection the sprite-bounds one.
      else if(meshRows&&sprite.visible){sprite.updateMatrix();sprite.matrixWorld.multiplyMatrices(this.group.matrixWorld,sprite.matrix);if(layer.style==='Vertical')meshRows.push(sprite,sprite.material,.5,.5);else meshRows.push(sprite,sprite.material,-bounds[0]/bounds[2],-bounds[1]/bounds[3]);}
     }
    }
    for(const [layerIndex,slots]of item.slots.entries())if(slots)for(let i=used[layerIndex]||0;i<slots.length;i++)slots[i].visible=false;
-   for(const system of item.rowSystems?.values()||[]){if(!system.begun)system.count=0;system.begun=false;system.end();if(system.count)rowSystems++;}
+   for(const system of item.rowSystems?.values()||[]){if(!system.begun){system.count=0;system.effectProgram=null;}system.begun=false;system.end();if(system.count)rowSystems++;}
    for(const c of item.meshRows?.values()||[]){if(!c.begun)c.count=0;c.begun=false;c.end();}
    for(const [id,birth]of item.births)if(birth.seen!==clock)item.births.delete(id);
   }

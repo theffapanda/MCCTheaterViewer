@@ -1,7 +1,7 @@
 // The scene cache's object-lighting query resources for the host (the browser's halo3-playback-probes.js create()):
 // query-manifest.json and its BSP files, the lightmap DXT arrays, the material query textures, the object bindings and
 // scene.json's lightingSpatial / reflections / atmosphere.minimumLuminance. Large JSON files (the collision BSP is
-// ~90 MB on Cyberdyne) are streamed with Newtonsoft's reader; only the needed blocks are materialized.
+// ~130 MB on Assembly) are read a row at a time with NlJsonRows.cs; only the needed blocks are kept.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -84,86 +84,61 @@ namespace MCCTheaterViewer.NativeLighting
             return r;
         }
 
-        // ---- streaming helpers ----
-        static void Expect(JsonTextReader reader, JsonToken token) { if (reader.TokenType != token) throw new InvalidDataException("Expected " + token + " at " + reader.Path); }
-        // reader at StartObject: calls onProperty(name) with the reader on the value's first token; a handler that does not consume the value returns false.
-        static void StreamObject(JsonTextReader reader, Func<string, bool> onProperty)
-        {
-            Expect(reader, JsonToken.StartObject);
-            while (reader.Read())
-            {
-                if (reader.TokenType == JsonToken.EndObject) return;
-                Expect(reader, JsonToken.PropertyName); string name = (string)reader.Value!;
-                if (!reader.Read()) throw new InvalidDataException("Truncated JSON");
-                if (!onProperty(name)) { if (reader.TokenType == JsonToken.StartObject || reader.TokenType == JsonToken.StartArray) reader.Skip(); }
-            }
-        }
-        // reader at StartArray: onElement with the reader on each element's first token; the handler consumes the element.
-        static void StreamArray(JsonTextReader reader, Action<JsonTextReader> onElement)
-        {
-            Expect(reader, JsonToken.StartArray);
-            while (reader.Read()) { if (reader.TokenType == JsonToken.EndArray) return; onElement(reader); }
-        }
-        static JsonTextReader Open(string path) => new(new StreamReader(path)) { DateParseHandling = DateParseHandling.None, FloatParseHandling = FloatParseHandling.Double };
+        // ---- reading helpers ----
+        static double D(JsonRow t) => t.Double;
+        static int I(JsonRow t) => t.Int;
+        static int EnumValue(JsonRow t) => t.IsObject ? t["value"].Int : t.Int;
         static double D(JToken? t) => t == null || t.Type == JTokenType.Null ? 0 : (double)t;
         // JS numbers used as int32 (bit operations) or as plain indices: a uint32 field (FirstBsp2dReference of an unreferenced leaf) wraps.
         static int I(JToken? t) => t == null || t.Type == JTokenType.Null ? 0 : t.Type == JTokenType.Integer ? unchecked((int)(long)t) : (int)(double)t;
         static int EnumValue(JToken? t) => t == null ? 0 : (t.Type == JTokenType.Object ? I(t["value"]) : I(t));
 
-        static void CompileGeometry(CollisionBsp.Builder builder, JsonTextReader reader)
+        // The blocks of a compact collision BSP (Bsp3dNodes ... Vertices), one row each; the same rows whether the BSP is streamed (the world) or part of a row (an instance).
+        static readonly Dictionary<string, Action<CollisionBsp.Builder, JsonRow>> GeometryRows = new()
         {
-            // reader at the StartObject of a compact collision block (Bsp3dNodes ... Vertices).
-            StreamObject(reader, name =>
-            {
-                switch (name)
-                {
-                    case "Bsp3dNodes": StreamArray(reader, rd => { var row = JToken.ReadFrom(rd); builder.Node(ulong.Parse((string)row["Value"]!["uint64"]!)); }); return true;
-                    case "Planes": StreamArray(reader, rd => { var v = JToken.ReadFrom(rd)["Value"]!; builder.Plane(D(v["I"]), D(v["J"]), D(v["K"]), D(v["Distance"] ?? v["D"])); }); return true;
-                    case "Leaves": StreamArray(reader, rd => { var row = JToken.ReadFrom(rd); builder.Leaf(EnumValue(row["Flags"]), I(row["Bsp2dReferenceCount"]), I(row["FirstBsp2dReference"])); }); return true;
-                    case "Bsp2dReferences": StreamArray(reader, rd => { var row = JToken.ReadFrom(rd); builder.Reference(I(row["PlaneIndex"]), I(row["Bsp2dNodeIndex"])); }); return true;
-                    case "Bsp2dNodes": StreamArray(reader, rd => { var row = JToken.ReadFrom(rd); var p = row["Plane"]!; builder.Node2d(D(p["I"]), D(p["J"]), D(p["Distance"] ?? p["D"]), I(row["LeftChild"]), I(row["RightChild"])); }); return true;
-                    case "Surfaces": StreamArray(reader, rd => { var row = JToken.ReadFrom(rd); builder.Surface(I(row["Plane"]), I(row["FirstEdge"]), I(row["MaterialIndex"]), I(row["BreakableSurfaceSet"]), I(row["BreakableSurfaceIndex"]), EnumValue(row["Flags"])); }); return true;
-                    case "Edges": StreamArray(reader, rd => { var row = JToken.ReadFrom(rd); builder.Edge(I(row["StartVertex"]), I(row["EndVertex"]), I(row["ForwardEdge"]), I(row["ReverseEdge"]), I(row["LeftSurface"]), I(row["RightSurface"])); }); return true;
-                    case "Vertices": StreamArray(reader, rd => { var row = JToken.ReadFrom(rd); var p = row["Point"]!; builder.Vertex(D(p["X"]), D(p["Y"]), D(p["Z"])); }); return true;
-                    default: return false;
-                }
-            });
-        }
-        static CollisionBsp CompileGeometry(JToken source)
+            ["Bsp3dNodes"] = (b, r) => b.Node(r["Value"]["uint64"].UInt64Text),
+            ["Planes"] = (b, r) => { var v = r["Value"]; var d = v["Distance"]; b.Plane(D(v["I"]), D(v["J"]), D(v["K"]), D(d.Exists ? d : v["D"])); },
+            ["Leaves"] = (b, r) => b.Leaf(EnumValue(r["Flags"]), I(r["Bsp2dReferenceCount"]), I(r["FirstBsp2dReference"])),
+            ["Bsp2dReferences"] = (b, r) => b.Reference(I(r["PlaneIndex"]), I(r["Bsp2dNodeIndex"])),
+            ["Bsp2dNodes"] = (b, r) => { var p = r["Plane"]; var d = p["Distance"]; b.Node2d(D(p["I"]), D(p["J"]), D(d.Exists ? d : p["D"]), I(r["LeftChild"]), I(r["RightChild"])); },
+            ["Surfaces"] = (b, r) => b.Surface(I(r["Plane"]), I(r["FirstEdge"]), I(r["MaterialIndex"]), I(r["BreakableSurfaceSet"]), I(r["BreakableSurfaceIndex"]), EnumValue(r["Flags"])),
+            ["Edges"] = (b, r) => b.Edge(I(r["StartVertex"]), I(r["EndVertex"]), I(r["ForwardEdge"]), I(r["ReverseEdge"]), I(r["LeftSurface"]), I(r["RightSurface"])),
+            ["Vertices"] = (b, r) => { var p = r["Point"]; b.Vertex(D(p["X"]), D(p["Y"]), D(p["Z"])); },
+        };
+        static CollisionBsp CompileGeometry(JsonRows reader)
         {
             var builder = new CollisionBsp.Builder();
-            foreach (var n in (JArray)source["Bsp3dNodes"]!) builder.Node(ulong.Parse((string)n["Value"]!["uint64"]!));
-            foreach (var p in (JArray)source["Planes"]!) { var v = p["Value"]!; builder.Plane(D(v["I"]), D(v["J"]), D(v["K"]), D(v["Distance"] ?? v["D"])); }
-            foreach (var l in (JArray)source["Leaves"]!) builder.Leaf(EnumValue(l["Flags"]), I(l["Bsp2dReferenceCount"]), I(l["FirstBsp2dReference"]));
-            foreach (var x in (JArray)source["Bsp2dReferences"]!) builder.Reference(I(x["PlaneIndex"]), I(x["Bsp2dNodeIndex"]));
-            foreach (var n in (JArray)source["Bsp2dNodes"]!) { var p = n["Plane"]!; builder.Node2d(D(p["I"]), D(p["J"]), D(p["Distance"] ?? p["D"]), I(n["LeftChild"]), I(n["RightChild"])); }
-            foreach (var s in (JArray)source["Surfaces"]!) builder.Surface(I(s["Plane"]), I(s["FirstEdge"]), I(s["MaterialIndex"]), I(s["BreakableSurfaceSet"]), I(s["BreakableSurfaceIndex"]), EnumValue(s["Flags"]));
-            foreach (var e in (JArray)source["Edges"]!) builder.Edge(I(e["StartVertex"]), I(e["EndVertex"]), I(e["ForwardEdge"]), I(e["ReverseEdge"]), I(e["LeftSurface"]), I(e["RightSurface"]));
-            foreach (var v in (JArray)source["Vertices"]!) { var p = v["Point"]!; builder.Vertex(D(p["X"]), D(p["Y"]), D(p["Z"])); }
+            reader.Object(name => { if (!GeometryRows.TryGetValue(name, out var add)) return false; reader.Rows(row => add(builder, row)); return true; });
+            return builder.Build();
+        }
+        static CollisionBsp CompileGeometry(JsonRow source)
+        {
+            var builder = new CollisionBsp.Builder();
+            foreach (var block in GeometryRows) foreach (var row in source[block.Key].Required()) block.Value(builder, row);
             return builder.Build();
         }
 
         static void LoadCollision(BspEntry entry, string path)
         {
-            using var reader = Open(path); reader.Read();
+            using var reader = new JsonRows(path);
             int bspCount = 0, largeCount = 0; var geometry = new List<InstanceGeometryDef>();
-            StreamObject(reader, name =>
+            reader.Object(name =>
             {
                 switch (name)
                 {
-                    case "CollisionBsps": StreamArray(reader, rd => { bspCount++; var builder = new CollisionBsp.Builder(); CompileGeometry(builder, rd); entry.World = builder.Build(); }); return true;
-                    case "LargeCollisionBsps": StreamArray(reader, rd => { largeCount++; JToken.ReadFrom(rd); }); return true;
+                    case "CollisionBsps": reader.Elements(() => { bspCount++; entry.World = CompileGeometry(reader); }); return true;
+                    case "LargeCollisionBsps": reader.Rows(_ => largeCount++); return true;
                     case "InstancedGeometry":
-                        StreamArray(reader, rd =>
+                        reader.Rows(row =>
                         {
-                            var row = JToken.ReadFrom(rd); var g = new InstanceGeometryDef { Collision = CompileGeometry(row["CollisionInfo"]!), MeshIndex = I(row["MeshIndex"]), CompressionIndex = I(row["CompressionIndex"]) };
-                            if (row["RenderBsp"] is JArray render && render.Count > 0) g.RenderBsp = CompileGeometry(render[0]);
-                            var planes = row["SurfacePlanes"] as JArray ?? new JArray(); g.SurfacePlaneFirst = new int[planes.Count]; g.SurfacePlaneCount = new int[planes.Count];
-                            for (int i = 0; i < planes.Count; i++) { g.SurfacePlaneFirst[i] = I(planes[i]["FirstSurfaceToTriangleMappingIndex"]); g.SurfacePlaneCount[i] = I(planes[i]["SurfaceToTriangleMappingCount"]); }
-                            var mappings = row["Planes"] as JArray ?? new JArray(); g.MappingTriangle = new int[mappings.Count]; g.MappingCluster = new int[mappings.Count];
-                            for (int i = 0; i < mappings.Count; i++) { g.MappingTriangle[i] = I(mappings[i]["TriangleIndex"]); g.MappingCluster[i] = I(mappings[i]["ClusterIndex"]); }
+                            var g = new InstanceGeometryDef { Collision = CompileGeometry(row["CollisionInfo"]), MeshIndex = I(row["MeshIndex"]), CompressionIndex = I(row["CompressionIndex"]) };
+                            if (row["RenderBsp"].Count > 0) g.RenderBsp = CompileGeometry(row["RenderBsp"][0]);
+                            var planes = row["SurfacePlanes"]; g.SurfacePlaneFirst = new int[planes.Count]; g.SurfacePlaneCount = new int[planes.Count]; int i = 0;
+                            foreach (var p in planes.Items()) { g.SurfacePlaneFirst[i] = I(p["FirstSurfaceToTriangleMappingIndex"]); g.SurfacePlaneCount[i++] = I(p["SurfaceToTriangleMappingCount"]); }
+                            var mappings = row["Planes"]; g.MappingTriangle = new int[mappings.Count]; g.MappingCluster = new int[mappings.Count]; i = 0;
+                            foreach (var p in mappings.Items()) { g.MappingTriangle[i] = I(p["TriangleIndex"]); g.MappingCluster[i++] = I(p["ClusterIndex"]); }
                             geometry.Add(g);
-                        }); return true;
+                        }, "CollisionMoppCodes", "BreakableSurfaces", "Polyhedra", "PolyhedraFourVectors", "PolyhedraPlaneEquations", "SmallSurfacesPlanes", "ExtraData", "MeshMopp"); return true;
                     default: return false;
                 }
             });
@@ -171,42 +146,42 @@ namespace MCCTheaterViewer.NativeLighting
             entry.InstanceGeometry = geometry.ToArray();
         }
 
-        static MoppCode ReadMopp(JToken code)
+        static MoppCode ReadMopp(JsonRow code)
         {
-            var data = (JArray)code["Data"]!; var bytes = new byte[data.Count]; for (int i = 0; i < bytes.Length; i++) bytes[i] = (byte)I(data[i]);
-            var offset = code["Info"]!["Offset"]!; return new MoppCode { Data = bytes, OffsetI = D(offset["I"]), OffsetJ = D(offset["J"]), OffsetK = D(offset["K"]), OffsetW = D(offset["W"]) };
+            var data = code["Data"].Required(); var bytes = new byte[data.Count]; int n = 0; foreach (var b in data) bytes[n++] = (byte)I(b);
+            var offset = code["Info"]["Offset"]; return new MoppCode { Data = bytes, OffsetI = D(offset["I"]), OffsetJ = D(offset["J"]), OffsetK = D(offset["K"]), OffsetW = D(offset["W"]) };
         }
         static void LoadDefinition(BspEntry entry, string path)
         {
-            using var reader = Open(path); reader.Read();
+            using var reader = new JsonRows(path);
             var leaves = new List<int>(); var mopps = new List<List<MoppCode>>(); var meshes = new List<int>(); var cubemaps = new List<List<ClusterCubemap>>(); var instances = new List<InstanceDescriptor>();
-            StreamObject(reader, name =>
+            reader.Object(name =>
             {
                 switch (name)
                 {
                     case "Physics":
-                        StreamObject(reader, inner =>
+                        reader.Object(inner =>
                         {
-                            if (inner == "MoppBoundsMin" || inner == "MoppBoundsMax") { var v = JToken.ReadFrom(reader); int k = inner == "MoppBoundsMin" ? 0 : 1; for (int i = 0; i < 3; i++) { entry.Bounds[i] ??= new double[2]; entry.Bounds[i][k] = D(v[i == 0 ? "X" : i == 1 ? "Y" : "Z"]); } return true; }
+                            if (inner == "MoppBoundsMin" || inner == "MoppBoundsMax") { var v = reader.Read(); int k = inner == "MoppBoundsMin" ? 0 : 1; for (int i = 0; i < 3; i++) { entry.Bounds[i] ??= new double[2]; entry.Bounds[i][k] = D(v[i == 0 ? "X" : i == 1 ? "Y" : "Z"]); } return true; }
                             return false;
                         }); return true;
-                    case "SeamIdentifiers": { int count = 0; StreamArray(reader, rd => { count++; JToken.ReadFrom(rd); }); entry.SeamCount = count; return true; }
-                    case "Leaves": StreamArray(reader, rd => { var row = JToken.ReadFrom(rd); leaves.Add(row["ClusterNew"] == null || row["ClusterNew"]!.Type == JTokenType.Null ? int.MinValue : I(row["ClusterNew"])); }); return true;
+                    case "SeamIdentifiers": { int count = 0; reader.Rows(_ => count++); entry.SeamCount = count; return true; }
+                    case "Leaves": reader.Rows(row => { leaves.Add(row["ClusterNew"].Exists ? I(row["ClusterNew"]) : int.MinValue); }); return true;
                     case "Clusters":
-                        StreamArray(reader, rd =>
+                        reader.Rows(row =>
                         {
-                            var row = JToken.ReadFrom(rd); meshes.Add(I(row["MeshIndex"]));
-                            var codes = new List<MoppCode>(); if (row["InstancedGeometryPhysics"]?["MoppCodes"] is JArray list) foreach (var c in list) codes.Add(ReadMopp(c));
+                            meshes.Add(I(row["MeshIndex"]));
+                            var codes = new List<MoppCode>(); foreach (var c in row["InstancedGeometryPhysics"]["MoppCodes"].Items()) codes.Add(ReadMopp(c));
                             mopps.Add(codes);
-                            var cubes = new List<ClusterCubemap>(); if (row["ClusterCubemaps"] is JArray cl) foreach (var c in cl) { var p = c["Position"]!; cubes.Add(new ClusterCubemap { Position = new[] { (float)D(p["X"]), (float)D(p["Y"]), (float)D(p["Z"]) }, Bitmap = I(c["CubemapBitmapIndex"]) }); }
+                            var cubes = new List<ClusterCubemap>(); foreach (var c in row["ClusterCubemaps"].Items()) { var p = c["Position"]; cubes.Add(new ClusterCubemap { Position = new[] { (float)D(p["X"]), (float)D(p["Y"]), (float)D(p["Z"]) }, Bitmap = I(c["CubemapBitmapIndex"]) }); }
                             cubemaps.Add(cubes);
                         }); return true;
                     case "InstancedGeometryInstances":
-                        StreamArray(reader, rd =>
+                        reader.Rows(p =>
                         {
-                            var p = JToken.ReadFrom(rd); var d = new InstanceDescriptor { Index = instances.Count, Flags = EnumValue(p["Flags"]), DefinitionIndex = I(p["DefinitionIndex"]), LightmapTexcoordBlockIndex = I(p["LightmapTexcoordBlockIndex"]), MeshIndex = I(p["MeshIndex"]), CompressionIndex = I(p["CompressionIndex"]), LightmappingPolicy = EnumValue(p["LightmappingPolicy"]) };
-                            d.Transform[0] = D(p["Scale"]); var m = p["Matrix"]!; int k = 1; for (int row = 1; row <= 4; row++) for (int col = 1; col <= 3; col++) d.Transform[k++] = D(m["m" + row + col]);
-                            var c = p["WorldBoundingSphereCenter"]!; d.Center = new[] { D(c["X"]), D(c["Y"]), D(c["Z"]) }; d.Radius = D(p["BoundingSphereRadiusBounds"]!["Lower"]);
+                            var d = new InstanceDescriptor { Index = instances.Count, Flags = EnumValue(p["Flags"]), DefinitionIndex = I(p["DefinitionIndex"]), LightmapTexcoordBlockIndex = I(p["LightmapTexcoordBlockIndex"]), MeshIndex = I(p["MeshIndex"]), CompressionIndex = I(p["CompressionIndex"]), LightmappingPolicy = EnumValue(p["LightmappingPolicy"]) };
+                            d.Transform[0] = D(p["Scale"]); var m = p["Matrix"]; int k = 1; for (int row = 1; row <= 4; row++) for (int col = 1; col <= 3; col++) d.Transform[k++] = D(m["m" + row + col]);
+                            var c = p["WorldBoundingSphereCenter"]; d.Center = new[] { D(c["X"]), D(c["Y"]), D(c["Z"]) }; d.Radius = D(p["BoundingSphereRadiusBounds"]["Lower"]);
                             instances.Add(d);
                         }); return true;
                     default: return false;
@@ -217,52 +192,53 @@ namespace MCCTheaterViewer.NativeLighting
         }
         static void LoadSurfaceMappings(BspEntry entry, string path)
         {
-            using var reader = Open(path); reader.Read();
+            using var reader = new JsonRows(path);
             var first = new List<int>(); var count = new List<int>(); var tri = new List<int>(); var cluster = new List<int>();
-            StreamObject(reader, name =>
+            reader.Object(name =>
             {
                 switch (name)
                 {
-                    case "SurfacePlanes": StreamArray(reader, rd => { var row = JToken.ReadFrom(rd); first.Add(I(row["FirstSurfaceToTriangleMappingIndex"])); count.Add(I(row["SurfaceToTriangleMappingCount"])); }); return true;
-                    case "Planes": StreamArray(reader, rd => { var row = JToken.ReadFrom(rd); tri.Add(I(row["TriangleIndex"])); cluster.Add(I(row["ClusterIndex"])); }); return true;
+                    case "SurfacePlanes": reader.Rows(row => { first.Add(I(row["FirstSurfaceToTriangleMappingIndex"])); count.Add(I(row["SurfaceToTriangleMappingCount"])); }); return true;
+                    case "Planes": reader.Rows(row => { tri.Add(I(row["TriangleIndex"])); cluster.Add(I(row["ClusterIndex"])); }); return true;
                     default: return false;
                 }
             });
             entry.WorldSurfaceFirst = first.ToArray(); entry.WorldSurfaceCount = count.ToArray(); entry.WorldMappingTriangle = tri.ToArray(); entry.WorldMappingCluster = cluster.ToArray();
         }
         static int[] Ints(JToken? t) { if (t is not JArray a) return Array.Empty<int>(); var r = new int[a.Count]; for (int i = 0; i < r.Length; i++) r[i] = I(a[i]); return r; }
-        static HalfProbe ReadHalfProbe(JToken p) => new HalfProbe { DirectionHalf = Ints(p["DominantLightDirection"]), IntensityHalf = Ints(p["DominantLightIntensity"]), ShHalf = new[] { Ints(p["SHRed"]), Ints(p["SHGreen"]), Ints(p["SHBlue"]) } };
+        static int[] Ints(JsonRow t) { if (!t.IsArray) return Array.Empty<int>(); var r = new int[t.Count]; int i = 0; foreach (var v in t.Items()) r[i++] = I(v); return r; }
+        static T[] Each<T>(JsonRow t, Func<JsonRow, T> read) { var items = t.Required(); var r = new T[items.Count]; int i = 0; foreach (var v in items) r[i++] = read(v); return r; }
+        static HalfProbe ReadHalfProbe(JsonRow p) => new HalfProbe { DirectionHalf = Ints(p["DominantLightDirection"]), IntensityHalf = Ints(p["DominantLightIntensity"]), ShHalf = new[] { Ints(p["SHRed"]), Ints(p["SHGreen"]), Ints(p["SHBlue"]) } };
         static void LoadLightmap(BspEntry entry, string path)
         {
-            using var reader = Open(path); reader.Read();
-            StreamObject(reader, name =>
+            using var reader = new JsonRows(path);
+            reader.Object(name =>
             {
                 switch (name)
                 {
-                    case "CoefficientsMapScale": { var a = (JArray)JToken.ReadFrom(reader); entry.CoefficientsMapScale = new double[a.Count]; for (int i = 0; i < a.Count; i++) entry.CoefficientsMapScale[i] = D(a[i]["Scale"]); return true; }
-                    case "ClusterStaticPerVertexLightingBuffers": { var a = (JArray)JToken.ReadFrom(reader); entry.ClusterLightmapImage = new int[a.Count]; for (int i = 0; i < a.Count; i++) entry.ClusterLightmapImage[i] = I(a[i]["LightmapBitmapsImageIndex"]); return true; }
-                    case "InstancedGeometry": { var a = (JArray)JToken.ReadFrom(reader); entry.InstanceLightmaps = new InstanceLightmap[a.Count]; for (int i = 0; i < a.Count; i++) entry.InstanceLightmaps[i] = new InstanceLightmap { LightmapBitmapsImageIndex = I(a[i]["LightmapBitmapsImageIndex"]), StaticPerVertexLightingIndex = I(a[i]["StaticPerVertexLightingIndex"]), InstancedGeometryLightProbesIndex = I(a[i]["InstancedGeometryLightProbesIndex"]) }; return true; }
-                    case "StaticPerVertexLightingBuffers": { var a = (JArray)JToken.ReadFrom(reader); entry.PerVertexVertexBuffer = new int[a.Count]; for (int i = 0; i < a.Count; i++) entry.PerVertexVertexBuffer[i] = I(a[i]["VertexBufferIndex"]); return true; }
-                    case "InstancedGeometryLightProbes": { var a = (JArray)JToken.ReadFrom(reader); entry.InstanceLightProbes = new HalfProbe[a.Count]; for (int i = 0; i < a.Count; i++) entry.InstanceLightProbes[i] = ReadHalfProbe(a[i]["LightProbe"]!); return true; }
+                    case "CoefficientsMapScale": entry.CoefficientsMapScale = Each(reader.Read(), v => D(v["Scale"])); return true;
+                    case "ClusterStaticPerVertexLightingBuffers": entry.ClusterLightmapImage = Each(reader.Read(), v => I(v["LightmapBitmapsImageIndex"])); return true;
+                    case "InstancedGeometry": entry.InstanceLightmaps = Each(reader.Read(), v => new InstanceLightmap { LightmapBitmapsImageIndex = I(v["LightmapBitmapsImageIndex"]), StaticPerVertexLightingIndex = I(v["StaticPerVertexLightingIndex"]), InstancedGeometryLightProbesIndex = I(v["InstancedGeometryLightProbesIndex"]) }); return true;
+                    case "StaticPerVertexLightingBuffers": entry.PerVertexVertexBuffer = Each(reader.Read(), v => I(v["VertexBufferIndex"])); return true;
+                    case "InstancedGeometryLightProbes": entry.InstanceLightProbes = Each(reader.Read(), v => ReadHalfProbe(v["LightProbe"])); return true;
                     case "SceneryLightProbes":
                         {
-                            var a = (JArray)JToken.ReadFrom(reader); entry.SceneryLightProbes = new SceneryLightProbe[a.Count];
-                            for (int i = 0; i < a.Count; i++) { var o = a[i]["ObjectId"]!; entry.SceneryLightProbes[i] = new SceneryLightProbe { UniqueId = unchecked((uint)(long)D(o["UniqueHandle"]!["Value"])), OriginBsp = I(o["OriginBspIndex"]), ObjectType = EnumValue(o["ObjectType"]!["Halo3Retail"]), Source = EnumValue(o["Source"]), Probe = ReadHalfProbe(a[i]["LightProbe"]!) }; }
+                            entry.SceneryLightProbes = Each(reader.Read(), v => { var o = v["ObjectId"]; return new SceneryLightProbe { UniqueId = unchecked((uint)(long)D(o["UniqueHandle"]["Value"])), OriginBsp = I(o["OriginBspIndex"]), ObjectType = EnumValue(o["ObjectType"]["Halo3Retail"]), Source = EnumValue(o["Source"]), Probe = ReadHalfProbe(v["LightProbe"]) }; });
                             return true;
                         }
                     case "Geometry":
-                        StreamObject(reader, inner =>
+                        reader.Object(inner =>
                         {
                             switch (inner)
                             {
                                 case "Meshes":
                                     {
                                         var list = new List<MeshDef>();
-                                        StreamArray(reader, rd =>
+                                        reader.Rows(m =>
                                         {
-                                            var m = JToken.ReadFrom(rd); var mesh = new MeshDef { VertexBufferIndices = Ints(m["VertexBufferIndices"]), IndexBufferIndices = Ints(m["IndexBufferIndices"]) };
-                                            var parts = m["Parts"] as JArray ?? new JArray(); mesh.Parts = new MeshPart[parts.Count];
-                                            for (int i = 0; i < parts.Count; i++) mesh.Parts[i] = new MeshPart { MaterialIndex = I(parts[i]["MaterialIndex"]), FirstIndex = I(parts[i]["FirstIndex"]?["Value"] ?? parts[i]["FirstIndex"]), IndexCount = I(parts[i]["IndexCount"]?["Value"] ?? parts[i]["IndexCount"]) };
+                                            var mesh = new MeshDef { VertexBufferIndices = Ints(m["VertexBufferIndices"]), IndexBufferIndices = Ints(m["IndexBufferIndices"]) };
+                                            var parts = m["Parts"]; mesh.Parts = new MeshPart[parts.Count]; int i = 0;
+                                            foreach (var p in parts.Items()) { var first = p["FirstIndex"]; var count = p["IndexCount"]; mesh.Parts[i++] = new MeshPart { MaterialIndex = I(p["MaterialIndex"]), FirstIndex = I(first.IsObject ? first["Value"] : first), IndexCount = I(count.IsObject ? count["Value"] : count) }; }
                                             list.Add(mesh);
                                         });
                                         entry.Meshes = list.ToArray(); return true;
@@ -270,10 +246,10 @@ namespace MCCTheaterViewer.NativeLighting
                                 case "Compression":
                                     {
                                         var list = new List<double[][]>();
-                                        StreamArray(reader, rd => { var c = JToken.ReadFrom(rd); var b = new double[5][]; int k = 0; foreach (var axis in new[] { "X", "Y", "Z", "U", "V" }) b[k++] = new[] { D(c[axis]!["Lower"]), D(c[axis]!["Upper"]) }; list.Add(b); });
+                                        reader.Rows(c => { var b = new double[5][]; int k = 0; foreach (var axis in new[] { "X", "Y", "Z", "U", "V" }) b[k++] = new[] { D(c[axis]["Lower"]), D(c[axis]["Upper"]) }; list.Add(b); });
                                         entry.Compression = list.ToArray(); return true;
                                     }
-                                case "InstancedGeometryPerPixelLighting": { var list = new List<int>(); StreamArray(reader, rd => { var e = JToken.ReadFrom(rd); list.Add(I(e["VertexBufferIndex"])); }); entry.PerPixelVertexBuffer = list.ToArray(); return true; }
+                                case "InstancedGeometryPerPixelLighting": { var list = new List<int>(); reader.Rows(e => { list.Add(I(e["VertexBufferIndex"])); }); entry.PerPixelVertexBuffer = list.ToArray(); return true; }
                                 default: return false;
                             }
                         }); return true;
@@ -324,46 +300,46 @@ namespace MCCTheaterViewer.NativeLighting
         }
         static void LoadBindings(SceneLightingResources r, string path)
         {
-            using var reader = Open(path); reader.Read();
-            StreamObject(reader, name =>
+            using var reader = new JsonRows(path);
+            reader.Object(name =>
             {
                 if (name != "objects") return false;
-                StreamArray(reader, rd =>
+                reader.Rows(o =>
                 {
-                    var o = JToken.ReadFrom(rd); var data = o["data"]!; var offset = data["BoundingOffset"]!;
-                    var d = new ObjectDefinition { TagId = I(o["tagId"]), Tag = (string?)o["tag"] ?? "", BoundingRadius = D(data["BoundingRadius"]), OffsetX = D(offset["X"]), OffsetY = D(offset["Y"]), OffsetZ = D(offset["Z"]), ObjectType = EnumValue(data["ObjectType"]?["Halo3Retail"]) };
-                    if (data["Functions"] is JArray fns)
+                    var data = o["data"]; var offset = data["BoundingOffset"];
+                    var d = new ObjectDefinition { TagId = I(o["tagId"]), Tag = o["tag"].Text ?? "", BoundingRadius = D(data["BoundingRadius"]), OffsetX = D(offset["X"]), OffsetY = D(offset["Y"]), OffsetZ = D(offset["Z"]), ObjectType = EnumValue(data["ObjectType"]["Halo3Retail"]) };
+                    var fns = data["Functions"]; if (fns.IsArray)
                     {
                         d.Functions = new Dictionary<string, ObjectFunctionDefinition>();
-                        foreach (var f in fns)
+                        foreach (var f in fns.Items())
                         {
-                            string? b64 = (string?)f["DefaultFunction"]?["Data"]?["base64"];
-                            var def = new ObjectFunctionDefinition { Flags = EnumValue(f["Flags"]), ImportValue = I(f["ImportName"]?["value"]), ImportName = (string?)f["ImportName"]?["text"] ?? "", ExportValue = I(f["ExportName"]?["value"]), ExportName = (string?)f["ExportName"]?["text"] ?? "", TurnOffValue = I(f["TurnOffWith"]?["value"]), TurnOffName = (string?)f["TurnOffWith"]?["text"] ?? "", ScaleByValue = I(f["ScaleBy"]?["value"]), ScaleByName = (string?)f["ScaleBy"]?["text"] ?? "", MinimumValue = (float)D(f["MinimumValue"]), Data = b64 != null ? Convert.FromBase64String(b64) : Array.Empty<byte>() };
+                            string? b64 = f["DefaultFunction"]["Data"]["base64"].Text;
+                            var def = new ObjectFunctionDefinition { Flags = EnumValue(f["Flags"]), ImportValue = I(f["ImportName"]["value"]), ImportName = f["ImportName"]["text"].Text ?? "", ExportValue = I(f["ExportName"]["value"]), ExportName = f["ExportName"]["text"].Text ?? "", TurnOffValue = I(f["TurnOffWith"]["value"]), TurnOffName = f["TurnOffWith"]["text"].Text ?? "", ScaleByValue = I(f["ScaleBy"]["value"]), ScaleByName = f["ScaleBy"]["text"].Text ?? "", MinimumValue = (float)D(f["MinimumValue"]), Data = b64 != null ? Convert.FromBase64String(b64) : Array.Empty<byte>() };
                             // exportsOf: a Map from the export name; a later duplicate name replaces the earlier one.
                             d.Functions[def.ExportName] = def;
                         }
                     }
-                    if (data["ChangeColors"] is JArray colors) { d.ChangeColorCount = colors.Count; AuthoredChangeColors(d, colors); }
+                    var colors = data["ChangeColors"]; if (colors.IsArray) { d.ChangeColorCount = colors.Count; AuthoredChangeColors(d, colors); }
                     r.ObjectsByTag[d.Tag] = d; r.ObjectsById[d.TagId] = d;
                 });
                 return true;
             });
         }
         // native-object-lighting.js authoredChangeColors(definition): the vehicle fallback colours.
-        static void AuthoredChangeColors(ObjectDefinition d, JArray entries)
+        static void AuthoredChangeColors(ObjectDefinition d, JsonRow entries)
         {
             var colors = new float[entries.Count][];
-            for (int slot = 0; slot < entries.Count; slot++)
+            int slot = -1; foreach (var entry in entries.Items())
             {
-                var entry = entries[slot]; var permutations = entry["InitialPermutations"] as JArray ?? new JArray();
-                if (entry["Functions"] is JArray fns && fns.Count > 0) { colors[slot] = new float[] { 1, 1, 1 }; d.AuthoredUnresolved.Add(slot + ": runtime change-color functions"); continue; }
-                bool variant = false; foreach (var p in permutations) if (I(p["VariantName"]?["value"]) != 0) variant = true;
+                slot++; var permutations = entry["InitialPermutations"];
+                if (entry["Functions"].IsArray && entry["Functions"].Count > 0) { colors[slot] = new float[] { 1, 1, 1 }; d.AuthoredUnresolved.Add(slot + ": runtime change-color functions"); continue; }
+                bool variant = false; foreach (var p in permutations.Items()) if (I(p["VariantName"]["value"]) != 0) variant = true;
                 if (variant) { colors[slot] = new float[] { 1, 1, 1 }; d.AuthoredUnresolved.Add(slot + ": variant-specific permutations need the recorded object variant"); continue; }
-                var weighted = new List<JToken>(); foreach (var p in permutations) if (D(p["Weight"]) > 0) weighted.Add(p);
+                var weighted = new List<JsonRow>(); foreach (var p in permutations.Items()) if (D(p["Weight"]) > 0) weighted.Add(p);
                 if (weighted.Count == 0) { colors[slot] = new float[] { 1, 1, 1 }; continue; }
-                double[] Rgb(JToken b) => new[] { D(b["Red"]), D(b["Green"]), D(b["Blue"]) };
-                var first = Rgb(weighted[0]["ColorLowerBound"]!); bool same = true;
-                foreach (var p in weighted) foreach (var c in new[] { Rgb(p["ColorLowerBound"]!), Rgb(p["ColorUpperBound"]!) }) for (int i = 0; i < 3; i++) if (c[i] != first[i]) same = false;
+                double[] Rgb(JsonRow b) => new[] { D(b["Red"]), D(b["Green"]), D(b["Blue"]) };
+                var first = Rgb(weighted[0]["ColorLowerBound"]); bool same = true;
+                foreach (var p in weighted) foreach (var c in new[] { Rgb(p["ColorLowerBound"]), Rgb(p["ColorUpperBound"]) }) for (int i = 0; i < 3; i++) if (c[i] != first[i]) same = false;
                 if (!same) { colors[slot] = new float[] { 1, 1, 1 }; d.AuthoredUnresolved.Add(slot + ": color depends on the position-seeded pick"); continue; }
                 colors[slot] = new[] { (float)Math.Min(1, Math.Max(0, first[0])), (float)Math.Min(1, Math.Max(0, first[1])), (float)Math.Min(1, Math.Max(0, first[2])) };
             }

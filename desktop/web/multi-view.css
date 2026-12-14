@@ -43,9 +43,6 @@
 .stage.multi-view-active>#objectiveHud,.stage.multi-view-active>#markupCanvas{z-index:43}
 .option-one-ui .stage.multi-view-active>#markupTools{z-index:44}
 .stage>.match-analysis{z-index:45}
-/* Theater view hides the toolbar: its exit button stays reachable beside the grid's own Close. */
-.option-one-ui.theater-mode .stage.multi-view-active>#theaterModeExit{z-index:44;top:5px;right:8px}
-.option-one-ui.theater-mode .multi-view-bar{padding-right:120px}
 /* Team blocks (multi-view.js layout, team games with every player shown): two rows, one block per team, red left. */
 .multi-view-team{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-start;align-content:center;flex:none}
 /* Auto director: instant replay banner over the selected view (multi-view.js; the native view draws its own copy). */

@@ -22,6 +22,13 @@ internal sealed class EmbeddedAssets : IDisposable
     private readonly long cacheBudget;
     private readonly Dictionary<string, (long Bytes, string Hash, string ArchivePath)> files = new(StringComparer.Ordinal);
     private readonly HashSet<string> ready = new(StringComparer.Ordinal);
+    // Files already checked in this run, with their paths. A later request for one repeats the live inspection of its path
+    // outside the gate: under the gate the lookups of a burst of requests ran one at a time, and a film open makes about
+    // 1,300 of them (measured 12-14: 27 ms average per lookup, nearly all of it waiting for the gate, and 42 ms more queued
+    // for a pool thread behind the waiting ones). MCC_LOOKUP_GATE=1 puts them back under the gate.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Output, string Physical)> readyPaths = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> fileGates = new(StringComparer.Ordinal);
+    private static readonly bool GatedLookups = Environment.GetEnvironmentVariable("MCC_LOOKUP_GATE") == "1";
     private readonly object gate = new();
     private readonly object maintenanceGate = new();
     private bool maintenanceQueued;
@@ -70,8 +77,39 @@ internal sealed class EmbeddedAssets : IDisposable
     }
     public string Ensure(string name)
     {
+        long asked = System.Diagnostics.Stopwatch.GetTimestamp(), held = asked; double Since(long from) => (System.Diagnostics.Stopwatch.GetTimestamp() - from) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        try
+        {
+        if (!GatedLookups && readyPaths.TryGetValue(name, out var known))
+        {
+            if (disposed) throw new ObjectDisposedException(nameof(EmbeddedAssets));
+            if (!CacheStorage.IsOwned(cacheRoot, known.Output)) throw new IOException("Unsafe embedded asset cache path.");
+            HostStalls.Count("lookup of a checked file", Since(asked));
+            return known.Physical;
+        }
+        // First request for a file in this run: its checksum is taken here, outside the gate and under a lock of its own, so
+        // one large file does not hold up every other lookup (measured 12-14: the checksum of the 85 MB armor mesh file held
+        // the gate 1.2 s during a film open, and the sim worker's 27 scripts, loaded one after another, waited behind it).
+        // A file that passes is ready. One that does not, or cannot be read, goes through the gate below, which unpacks it.
+        if (!GatedLookups && !disposed && files.TryGetValue(name, out var listed))
+        {
+            var candidate = CacheStorage.CanonicalPath(Path.Combine(Root, name.Replace('/', Path.DirectorySeparatorChar)));
+            if (candidate.StartsWith(Root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) && CacheStorage.IsOwned(cacheRoot, candidate))
+                lock (fileGates.GetOrAdd(name, _ => new object()))
+                {
+                    if (readyPaths.TryGetValue(name, out known)) return known.Physical;
+                    bool valid; try { valid = Valid(candidate, listed); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { valid = false; }
+                    if (valid)
+                    {
+                        var physical = CacheStorage.IOPath(candidate); lock (gate) ready.Add(name); readyPaths[name] = (candidate, physical);
+                        HostStalls.Count("lookup first check outside gate", Since(asked));
+                        return physical;
+                    }
+                }
+        }
         lock (gate)
         {
+            held = System.Diagnostics.Stopwatch.GetTimestamp(); HostStalls.Count("lookup wait for gate", (held - asked) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
             if (disposed) throw new ObjectDisposedException(nameof(EmbeddedAssets));
             if (!files.TryGetValue(name, out var entry)) throw new FileNotFoundException("Asset not included: " + name);
             var output = CacheStorage.CanonicalPath(Path.Combine(Root, name.Replace('/', Path.DirectorySeparatorChar)));
@@ -109,10 +147,12 @@ internal sealed class EmbeddedAssets : IDisposable
                 var physicalCached = CacheStorage.IOPath(cached);
                 if (!CreateHardLink(physicalOutput, physicalCached, IntPtr.Zero)) File.Copy(physicalCached, physicalOutput, true);
             }
-            ready.Add(name);
+            ready.Add(name); readyPaths[name] = (output, physicalOutput);
             if (addedBytesSinceTrim >= 64L * 1024 * 1024) { QueueMaintenance(); addedBytesSinceTrim = 0; }
             return physicalOutput;
         }
+        }
+        finally { HostStalls.Count("lookup work", Since(held)); HostStalls.Note("asset", Since(held), name + " waited " + (held - asked) * 1000 / System.Diagnostics.Stopwatch.Frequency); }
     }
     // A group that was ensured in the last minute is not walked again. Every native-world-open ensures three groups
     // (626 files on Guardian), and each file's Ensure re-inspects every path component under the one gate: with the

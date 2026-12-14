@@ -16,7 +16,7 @@ export class NativeCorpseBakeWorker extends NativeCorpseBakeCache{
  receive(m){
   if(!m||typeof m!=='object')return;
   if(m.type==='native'){this.stats.relayed++;
-   Promise.resolve().then(()=>this.rawNative(m.name,m.text!==undefined?{__rawRequest:m.text}:m.args)).then(result=>this.worker.postMessage(result&&typeof result==='object'&&result.__rawJson!==undefined?{type:'native-result',id:m.id,raw:result.__rawJson}:{type:'native-result',id:m.id,result}),error=>{this.stats.relayErrors++;this.worker.postMessage({type:'native-result',id:m.id,error:String(error?.message||error),sessionLost:error?.sessionLost===true||/session/i.test(String(error?.message||''))});});
+   Promise.resolve().then(()=>this.rawNative(m.name,m.world!==undefined?{__worldText:m.world}:m.text!==undefined?{__rawRequest:m.text}:m.args)).then(result=>this.worker.postMessage(result&&typeof result==='object'&&result.__rawJson!==undefined?{type:'native-result',id:m.id,raw:result.__rawJson}:{type:'native-result',id:m.id,result}),error=>{this.stats.relayErrors++;this.worker.postMessage({type:'native-result',id:m.id,error:String(error?.message||error),sessionLost:error?.sessionLost===true||/session/i.test(String(error?.message||''))});});
    return;}
   if(m.type==='initialized'){const p=this.pendingInit;this.pendingInit=null;if(!p)return;
    if(m.ok){this.physicsModelTags=m.physicsModelTags;this.physicsModelTag=m.physicsModelTag;this.status=m.status;if(m.worldStats)Object.assign(this.worldStats,m.worldStats);p.resolve();}else p.reject(Error(m.error));return;}

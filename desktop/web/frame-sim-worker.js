@@ -45,8 +45,9 @@ function post(message, transfer) { self.postMessage(message, transfer); }
 // so the render thread never serializes its 300 MB copy. A test realm passes the replay in the init message.
 function cachedReplay(key) {
   return new Promise((resolve, reject) => {
-    const r = indexedDB.open('mcc-theater-beta', 2);
-    r.onupgradeneeded = () => { const store = r.result.objectStoreNames.contains('replays') ? r.transaction.objectStore('replays') : r.result.createObjectStore('replays', {keyPath: 'key'}); if (!store.indexNames.contains('saved')) store.createIndex('saved', 'saved'); };
+    // Same version and stores as library.js cacheDB (version 3 adds 'recent'); an older version here fails to open.
+    const r = indexedDB.open('mcc-theater-beta', 3);
+    r.onupgradeneeded = () => { const store = r.result.objectStoreNames.contains('replays') ? r.transaction.objectStore('replays') : r.result.createObjectStore('replays', {keyPath: 'key'}); if (!store.indexNames.contains('saved')) store.createIndex('saved', 'saved'); if (!r.result.objectStoreNames.contains('recent')) r.result.createObjectStore('recent', {keyPath: 'key'}); };
     r.onsuccess = () => { const db = r.result; try { const g = db.transaction('replays').objectStore('replays').get(key); g.onsuccess = () => { db.close(); resolve(g.result?.replay ?? null); }; g.onerror = () => { db.close(); reject(g.error); }; } catch (error) { db.close(); reject(error); } };
     r.onerror = () => reject(r.error);
   });

@@ -48,7 +48,9 @@ namespace MCCTheaterViewer.NativeLighting
 
     internal sealed class SceneQuery
     {
-        readonly List<BspEntry> entries; readonly MaterialSamplingContext materials; readonly bool eldoLike;
+        readonly List<BspEntry> entries; readonly MaterialSamplingContext materials; bool eldoLike;
+        // The map's object-lighting route arrives with the first packet, after the resources have loaded.
+        public bool EldoLike { set => eldoLike = value; }
         public SceneQuery(List<BspEntry> entries, MaterialSamplingContext materials, bool eldoLikeObjectLighting) { this.entries = entries; this.materials = materials; eldoLike = eldoLikeObjectLighting; entries.Sort((a, b) => a.Index.CompareTo(b.Index)); }
         public int ActiveMask { get { int m = 0; foreach (var e in entries) m |= 1 << e.Index; return m; } }
 

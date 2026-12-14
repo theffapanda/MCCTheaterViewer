@@ -31,7 +31,6 @@
 //   'glyph' commands here match it. Parent-page canvases (kill feed) still blend in display space.
 // Opt-out: HaloPrototype.chudPass=false keeps the canvas/CSS layers.
 export const CHUD_TESSELLATION={cellSize:20,maxX:12,maxY:8,maxCells:96,extendTexels:2};
-const CHUD_VIRTUAL={width:1280,height:720};
 // hud-projection.js (ui/chud/globals, verified against retained MCC GPU vertices).
 const BASIS=[[-.09382078051567078,.07811303436756134,.9925200939178467],[.09382078051567078,.07811303436756134,.9925200939178467],[.09382078051567078,-.07811303436756134,.9925200939178467],[-.09382078051567078,-.07811303436756134,.9925200939178467]];
 const DEST_OFFSET_Z=-.95,DEPTH_SCALE=.00014681072207167745;
@@ -50,10 +49,6 @@ export const CHUD_BLEND_MODES={
 const D3D11_BLEND={1:'ZERO',2:'ONE',3:'SRC_COLOR',4:'ONE_MINUS_SRC_COLOR',5:'SRC_ALPHA',6:'ONE_MINUS_SRC_ALPHA',7:'DST_ALPHA',8:'ONE_MINUS_DST_ALPHA',9:'DST_COLOR',10:'ONE_MINUS_DST_COLOR'};
 const D3D11_BLEND_OP={1:'FUNC_ADD',2:'FUNC_SUBTRACT',3:'FUNC_REVERSE_SUBTRACT',4:'MIN',5:'MAX'};
 // Unpack one engine blend word; the table above is checked against this in the tests.
-export function decodeBlendWord(word){
- const f=(shift,bits)=>(word>>>shift)&((1<<bits)-1);
- return {color:[D3D11_BLEND[f(0,5)],D3D11_BLEND[f(5,5)],D3D11_BLEND_OP[f(10,3)]],alpha:[D3D11_BLEND[f(13,5)],D3D11_BLEND[f(18,5)],D3D11_BLEND_OP[f(23,3)]],writeMask:f(26,4)};
-}
 // 1409A8350 cell counts for a widget quad of `sourceWidth` x `sourceHeight` bitmap pixels
 // (already including the 2-texel extension when `extended`) drawn at `scaleX`/`scaleY`.
 export function chudCellCounts(sourceWidth,sourceHeight,scaleX,scaleY,{extended=false}={}){
@@ -64,22 +59,10 @@ export function chudCellCounts(sourceWidth,sourceHeight,scaleX,scaleY,{extended=
 // The compiled chud VS in JS (same instruction order as hud-projection.js): virtual
 // (x, y) on the 1280 x 720 CHUD plane -> drawing-buffer pixels.
 const dot3=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],unit3=a=>{const l=Math.hypot(...a);return a.map(x=>x/l);},cross3=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
-function rotate3(a,b,f){
- const d=dot3(a,b),v=2*d*d/(dot3(a,a)*dot3(b,b))-1,q=Math.min(1,Math.abs(v));
- let angle=Math.sqrt(1-q)*(((-.018729*q+.074261)*q-.212114)*q+1.570729);if(v<0)angle=Math.PI-angle;angle*=.5*f;
- const axis=unit3(cross3(a,b)),c=Math.cos(angle),s=Math.sin(angle),k=cross3(axis,a);
- return a.map((x,i)=>x*c+k[i]*s+axis[i]*dot3(axis,a)*(1-c));
-}
 export function chudFrame(width,height){
  const marginX=Math.floor(width*.065),marginY=Math.floor(height*.065);
  return {width,height,marginX,marginY,halfX:(width-2*marginX-1)/2,halfY:(height-2*marginY-1)/2,
   projectX:(BASIS[0][2]+DEST_OFFSET_Z)/Math.abs(BASIS[0][0]),projectY:(BASIS[0][2]+DEST_OFFSET_Z)/Math.abs(BASIS[0][1])};
-}
-export function chudProjectVertex(x,y,frame,depth=0){
- const top=rotate3(BASIS[0],BASIS[1],x/CHUD_VIRTUAL.width),bottom=rotate3(BASIS[3],BASIS[2],x/CHUD_VIRTUAL.width);
- const p=unit3(rotate3(bottom,top,y/CHUD_VIRTUAL.height)).map(c=>c*(1+depth*DEPTH_SCALE));
- const invz=1/Math.max(p[2]+DEST_OFFSET_Z,1e-5);
- return [frame.halfX*(p[0]*frame.projectX*invz)+frame.halfX+frame.marginX,frame.halfY*(p[1]*frame.projectY*invz)+frame.halfY+frame.marginY];
 }
 
 // ---------------------------------------------------------------------------------------
@@ -162,6 +145,54 @@ function ringCanvas(r,lineWidth,style,size){
 // Geometry for one recorded command: 6 vertices per cell, each
 // [x, y, u, v, clipU, clipV, alpha, depth] in the command's layer space.
 export const VERTEX_FLOATS=8;
+// A growable Float64Array of vertex floats (the doubles commandVertices pushes, so the values are the same bits).
+export class VertexBuilder{
+ constructor(n=4096){this.a=new Float64Array(n);this.n=0;}
+ reset(){this.n=0;return this;}
+ ensure(k){if(this.n+k>this.a.length){const g=new Float64Array(Math.max(this.a.length*2,this.n+k));g.set(this.a.subarray(0,this.n));this.a=g;}}
+ push8(x,y,u,v,cu,cv,a,d){const A=this.a,i=this.n;A[i]=x;A[i+1]=y;A[i+2]=u;A[i+3]=v;A[i+4]=cu;A[i+5]=cv;A[i+6]=a;A[i+7]=d;this.n=i+8;}
+ pushAll(list){this.ensure(list.length);const A=this.a;let i=this.n;for(let k=0;k<list.length;k++)A[i++]=list[k];this.n=i;}
+}
+// commandVertices into a VertexBuilder without per-vertex arrays (12-12: the native HUD record pushed ~4,700 vertices a picture through
+// small arrays and spreads, ~0.45 ms). Same arithmetic in the same order; HaloPrototype.hudVertexCheck compares it with commandVertices.
+export function commandVerticesInto(cmd,b){
+ if(cmd.quad){
+  const [u0,v0,u1,v1]=cmd.uv,p=cmd.quad,a=cmd.alpha??1,d=cmd.depth??0;b.ensure(48);
+  b.push8(p[0][0],p[0][1],u0,v0,.5,.5,a,d);b.push8(p[1][0],p[1][1],u1,v0,.5,.5,a,d);b.push8(p[2][0],p[2][1],u1,v1,.5,.5,a,d);
+  b.push8(p[0][0],p[0][1],u0,v0,.5,.5,a,d);b.push8(p[2][0],p[2][1],u1,v1,.5,.5,a,d);b.push8(p[3][0],p[3][1],u0,v1,.5,.5,a,d);
+  return;
+ }
+ const {matrix:m,width:W,height:H}=cmd;
+ let {sx,sy,sw,sh,dx,dy,dw,dh}=cmd;
+ if(sw<0){sx+=sw;sw=-sw;}if(sh<0){sy+=sh;sh=-sh;}if(dw<0){dx+=dw;dw=-dw;}if(dh<0){dy+=dh;dh=-dh;}
+ const ex=apply([m[0],m[1],m[2],m[3],0,0],dw,0),ey=apply([m[0],m[1],m[2],m[3],0,0],0,dh);
+ const scaleX=Math.hypot(...ex)/sw,scaleY=Math.hypot(...ey)/sh;
+ let nx=1,ny=1,e=0;
+ if(cmd.primitive==='widget'||cmd.primitive==='extended'||cmd.primitive==='raw'){
+  [nx,ny]=chudCellCounts(sw,sh,scaleX,scaleY,{extended:cmd.primitive!=='widget'});
+  if(cmd.primitive==='widget')e=CHUD_TESSELLATION.extendTexels;
+  if(nx*ny>CHUD_TESSELLATION.maxCells)return;
+ }
+ const kx=dw/sw,ky=dh/sh,x0=dx-e*kx,x1=dx+dw+e*kx,y0=dy-e*ky,y1=dy+dh+e*ky;
+ const u0=(sx-e)/W,u1=(sx+sw+e)/W,v0=(sy-e)/H,v1=(sy+sh+e)/H;
+ const clip=cmd.clip,alpha=cmd.alpha,depth=cmd.depth,m0=m[0],m1=m[1],m2=m[2],m3=m[3],m4=m[4],m5=m[5];
+ const ci=clip?clip.inverse:null,cr=clip?clip.rect:null;
+ // The grid's corner vertices once per cell corner, emitted per cell in the 1409A8350 order (0,1,2)(0,2,3).
+ const vx=new Float64Array(6);
+ const vertex=(fx,fy,o)=>{
+  const lx=x0+(x1-x0)*fx,ly=y0+(y1-y0)*fy,x=m0*lx+m2*ly+m4,y=m1*lx+m3*ly+m5;
+  let cu=.5,cv=.5;
+  if(clip){const px=ci[0]*x+ci[2]*y+ci[4],py=ci[1]*x+ci[3]*y+ci[5];cu=(px-cr[0])/cr[2];cv=(py-cr[1])/cr[3];}
+  o[0]=x;o[1]=y;o[2]=u0+(u1-u0)*fx;o[3]=v0+(v1-v0)*fy;o[4]=cu;o[5]=cv;
+ };
+ const q0=new Float64Array(6),q1=new Float64Array(6),q2=new Float64Array(6),q3=new Float64Array(6);
+ b.ensure(nx*ny*48);
+ const put=q=>b.push8(q[0],q[1],q[2],q[3],q[4],q[5],alpha,depth);
+ for(let j=0;j<ny;j++)for(let i=0;i<nx;i++){
+  vertex(i/nx,j/ny,q0);vertex((i+1)/nx,j/ny,q1);vertex((i+1)/nx,(j+1)/ny,q2);vertex(i/nx,(j+1)/ny,q3);
+  put(q0);put(q1);put(q2);put(q0);put(q2);put(q3);
+ }
+}
 export function commandVertices(cmd,out=[]){
  // A raw quad (native-page-hud.js pushQuad: the navpoints' per-vertex projected glyphs and icons): four points in the
  // layer's space, one uv rect in unpadded-source units, no clip; the native text vertex path's two triangles.

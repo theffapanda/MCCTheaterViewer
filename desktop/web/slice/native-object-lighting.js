@@ -238,6 +238,24 @@ function buildObjectUniformBlockSource(vertex,fragment){
  return {vertex:v.replace(marker,block),fragment:f.replace(marker,block),members:list};
 }
 
+async function readSharedQueryBuffers(api,scene){
+  const desktop=api?.MCCDesktop,q=scene?.nativeLightingQuery,hash=scene?.sourceMapHash;
+  if(window.HaloPrototype?.sharedLightingQueries===false||typeof desktop?.native!=='function'||typeof desktop.sharedBuffer!=='function'||!Array.isArray(q?.files)||typeof hash!=='string')return null;
+  const names=q.files.filter(f=>/^query-[a-zA-Z0-9-]+\.(bin|dds)$/.test(f)&&!/^query-object-texture-/.test(f));if(!names.length)return null;
+  const reply=await desktop.native('lighting-query-buffers',{hash,files:names});
+  let buffer=desktop.sharedBuffer(reply.channel);for(let i=0;!buffer&&i<100;i++){await new Promise(r=>setTimeout(r,20));buffer=desktop.sharedBuffer(reply.channel);}
+  if(!buffer||!(buffer.byteLength>=reply.bytes))throw Error('Shared lighting query buffer missing');
+  const U8=api.Uint8Array??Uint8Array,map=new Map();
+  for(const [name,offset,length]of reply.files)map.set(name,new U8(buffer,offset,length));
+  map.bytes=reply.bytes;map.readMs=reply.readMs;return map;
+}
+const queryBufferReads=new WeakMap();
+// Starts the host read of a scene's lighting query files; the lighting of that scene takes it (sharedQueryBuffers).
+export function prefetchLightingQueries(api,scene){
+ if(!scene||queryBufferReads.has(scene)||window.HaloPrototype?.objectLighting===false)return;
+ const read=readSharedQueryBuffers(api,scene);read.catch(()=>{});queryBufferReads.set(scene,read);
+}
+
 // Map-authored SH and material constants on existing replay meshes. This shares
 // the established recovered Cook/Phong equations, not Three's fixed light rig.
 // Material resources are map-authored. Runtime customization, multi-probe
@@ -288,7 +306,11 @@ export class NativeObjectLighting {
    const vs=local.nativeShaderSources.vs;this.atmosphereChunk=vs.split('// BEGIN NATIVE ATMOSPHERE')[1].split('// END NATIVE ATMOSPHERE')[0].replace(/\batmosphere\[/g,'objectAtmosphere[').replace('void nativeScattering(','void objectScattering(');
    const fs=local.nativeShaderSources.fs;this.helpers=fs.split('// BEGIN NATIVE COOK AREA')[1].split('// END NATIVE COOK AREA')[0]+fs.split('// BEGIN NATIVE COOK ANALYTIC')[1].split('// END NATIVE COOK ANALYTIC')[0];
    lap(loadTimings,'lookupsAndShaders',t0);loadTimings.totalMs=Math.round(performance.now()-loadTimings.startedAt);
-   this.status.state='ready';if(this.disposed){this.dispose();return;}local.refresh?.();
+   this.status.state='ready';if(this.disposed){this.dispose();return;}
+   // Object parts drawn only by their authored shader (ground-weapons.js showBound) ask for the bind themselves: a hidden
+   // material never reaches the draw that binds the others.
+   if(globalThis.HaloLightingSubjects)globalThis.HaloLightingSubjects.bindMaterial=material=>!this.disposed&&this.enabled!==false&&!!material.userData.nativeMaterial&&!!this.bind(material,material.userData.nativeMaterial);
+   local.refresh?.();
   })().catch(e=>{this.status={state:'unsupported',reason:e.message,nativeFrameParity:false};local.refresh?.();});
  }
  // 11-27: the host reads the object-lighting query files (the set halo3-playback-probes.js loadQueryBuffers takes: .bin/.dds
@@ -296,17 +318,8 @@ export class NativeObjectLighting {
  // Before, the page fetched each file through the host's UI-thread resource callback (Guardian: 1,239 files, 141.6 MB,
  // 3.8 s). Views are made with the probe module's realm Uint8Array so loadQueryBuffers keeps them without a copy.
  // HaloPrototype.sharedLightingQueries=false keeps the page fetch.
- async sharedQueryBuffers(local){
-  const desktop=this.api?.MCCDesktop,q=local.scene?.nativeLightingQuery,hash=local.scene?.sourceMapHash;
-  if(window.HaloPrototype?.sharedLightingQueries===false||typeof desktop?.native!=='function'||typeof desktop.sharedBuffer!=='function'||!Array.isArray(q?.files)||typeof hash!=='string')return null;
-  const names=q.files.filter(f=>/^query-[a-zA-Z0-9-]+\.(bin|dds)$/.test(f)&&!/^query-object-texture-/.test(f));if(!names.length)return null;
-  const reply=await desktop.native('lighting-query-buffers',{hash,files:names});
-  let buffer=desktop.sharedBuffer(reply.channel);for(let i=0;!buffer&&i<100;i++){await new Promise(r=>setTimeout(r,20));buffer=desktop.sharedBuffer(reply.channel);}
-  if(!buffer||!(buffer.byteLength>=reply.bytes))throw Error('Shared lighting query buffer missing');
-  const U8=this.api.Uint8Array??Uint8Array,map=new Map();
-  for(const [name,offset,length]of reply.files)map.set(name,new U8(buffer,offset,length));
-  map.bytes=reply.bytes;map.readMs=reply.readMs;return map;
- }
+ // The read local-world.js began once the scene file named the files (prefetchLightingQueries), else one now.
+ async sharedQueryBuffers(local){const started=queryBufferReads.get(local.scene);queryBufferReads.delete(local.scene);return started??readSharedQueryBuffers(this.api,local.scene);}
  bind(material,source){
   // The opt-in Sentinel foreground candidate owns its compile hook. If object
   // lighting starts between its precompile and the next slice draw, refuse to
@@ -318,7 +331,12 @@ export class NativeObjectLighting {
   if(rejected&&rejected.revision===revision&&rejected.queries===this.queries&&rejected.model===source.model&&rejected.index===source.index&&rejected.name===source.name)return null;
   const binding=this.queries.material(source.model,source.index,source.name);if(!binding)return this.rejectBinding(material,source,revision,this.queries.materialIssue?.(source.model,source.index,source.name)||'No unambiguous map-authored material binding');
   if(this.resourceErrors.has(binding.sourceTag))return this.rejectBinding(material,source,revision,this.resourceErrors.get(binding.sourceTag));
-  if(!material.userData.playerEmblem&&(binding.textures||[]).some(t=>!slotTextureReady(this.resources,t.name,t.resource.file))){if(!this.pendingBindings.has(binding.sourceTag)){const pending=this.resources.ensure(binding).then(()=>{this.pendingBindings.delete(binding.sourceTag);this.resourceRevision=(this.resourceRevision||0)+1;this.local.refresh?.();}).catch(e=>{this.pendingBindings.delete(binding.sourceTag);this.resourceErrors.set(binding.sourceTag,e.message);this.status.resourceError=e.message;this.local.refresh?.();});this.pendingBindings.set(binding.sourceTag,pending);}return null;}
+  // Terrain shaders on objects (rmtr, e.g. Sandbox forge blocks stone_box_objects): the host draws them from its own copy of the
+  // binding (NativeRenderer ObjectTerrains: blend map + four layers, terrain_fx static_sh); the page loads none of their maps and
+  // sends the shader tag id (record word 200). The browser draw keeps the model's fallback map.
+  const terrain=binding.sourceGroup.trim()==='rmtr';
+  if(terrain&&!Number.isInteger(binding.tagId))return this.rejectBinding(material,source,revision,'Terrain shader tag id unavailable');
+  if(!terrain&&!material.userData.playerEmblem&&(binding.textures||[]).some(t=>!slotTextureReady(this.resources,t.name,t.resource.file))){if(!this.pendingBindings.has(binding.sourceTag)){const pending=this.resources.ensure(binding).then(()=>{this.pendingBindings.delete(binding.sourceTag);this.resourceRevision=(this.resourceRevision||0)+1;this.local.refresh?.();}).catch(e=>{this.pendingBindings.delete(binding.sourceTag);this.resourceErrors.set(binding.sourceTag,e.message);this.status.resourceError=e.message;this.local.refresh?.();});this.pendingBindings.set(binding.sourceTag,pending);}return null;}
   const a=new Map(binding.arguments.map(p=>[p.name,p.value])),c=new Map(binding.categories.map(p=>[p.name,p.value])),b=new Map(binding.booleans.map(p=>[p.name,p.value]));
   if(!Number.isFinite(binding.diffuseCoefficient))return this.rejectBinding(material,source,revision,'Authored diffuse coefficient unavailable');
   const value=(name,fallback)=>a.get(name)?.[0]??fallback,vec=(name,fallback)=>a.get(name)?.slice(0,3)??fallback;
@@ -349,7 +367,7 @@ export class NativeObjectLighting {
    // port below (illumModes, e.g. multilayer_additive) would add black. Refusing it makes
    // Environment.nativeModel keep an unchanged placement in the map pass, which ports it (Guardian ring
    // halogram and dataplates, Descent holo panels, Icebox banners, Snowbound storage glow).
-   for(const [category,allowed]of [['self_illumination',['off','simple','3_channel_self_illum','plasma','from_diffuse','illum_detail','meter','self_illum_times_diffuse','scope_blur']],['warp',['none','from_texture']],['soft_fade',['off']],['distortion',['off']],['blend_mode',['opaque','additive','alpha_blend','pre_multiplied_alpha']],['overlay',['none','additive','additive_detail','multiply','multiply_and_additive_detail']],['edge_fade',['none','simple']]]){
+   for(const [category,allowed]of [['self_illumination',['off','simple','3_channel_self_illum','plasma','multilayer_additive','from_diffuse','illum_detail','meter','self_illum_times_diffuse','scope_blur']],['warp',['none','from_texture']],['soft_fade',['off']],['distortion',['off']],['blend_mode',['opaque','additive','alpha_blend','pre_multiplied_alpha']],['overlay',['none','additive','additive_detail','multiply','multiply_and_additive_detail']],['edge_fade',['none','simple']]]){
     const option=c.get(category);if(option!==undefined&&!allowed.includes(option))return this.rejectBinding(material,source,revision,'Unsupported halogram '+category+' '+option);
    }
   }
@@ -366,12 +384,16 @@ export class NativeObjectLighting {
   uniforms.objectAlphaClip={value:!!alphaTexture&&!['cook_torrance','two_lobe_phong','default_skin','glass','organism'].includes(c.get('material_model'))};
   const extraDetail=['two_detail','detail_blend','three_detail_blend','two_detail_overlay'].includes(albedo);
   const sourceAlbedo=albedo==='constant_color'||available('base_map')&&available('detail_map')&&['default','two_change_color','four_change_color','two_detail','detail_blend','three_detail_blend','two_detail_overlay'].includes(albedo)&&(!albedo.includes('change_color')||available('change_color_map'))&&(!extraDetail||available('detail_map2'))&&(albedo!=='three_detail_blend'||available('detail_map3'))&&(albedo!=='two_detail_overlay'||available('detail_map_overlay'));
-  const sourceDecal=decal&&((albedo==='diffuse_only'&&available('base_map'))||(albedo==='change_color'&&available('change_color_map'))||(albedo==='emblem_change_color'&&!!material.userData.playerEmblem))&&['alpha_blend','pre_multiplied_alpha'].includes(c.get('blend_mode'))&&c.get('tinting')==='none';
+  const sourceDecal=decal&&((albedo==='diffuse_only'&&available('base_map'))||(albedo==='change_color'&&available('change_color_map'))||(albedo==='emblem_change_color'&&!!material.userData.playerEmblem))&&(['alpha_blend','pre_multiplied_alpha'].includes(c.get('blend_mode'))||
+   // multiply / double_multiply (H3EK decal_fx default_ps: sample_diffuse, then fade_out with fade 1 on a model, blended DST_COLOR x
+   // ZERO / SRC_COLOR into the albedo target): the base map is the blend factor, set up with the object shaders' multiply below.
+   // Warehouse crates' ware_decal_unscdf_flag, the medical crates' medical_decals. Applied to the lit surface (specular included).
+   albedo==='diffuse_only'&&['multiply','double_multiply'].includes(c.get('blend_mode')))&&c.get('tinting')==='none';
   // A render_method decal only modifies the surface beneath it. Drawn through
   // the generic fallback it becomes an opaque quad (e.g. a multiply stain's
   // white field), so an unreproduced decal permutation is not drawn at all.
   if(decal&&!sourceDecal){material.visible=false;return this.rejectBinding(material,source,revision,'Unsupported decal albedo, tint or blend permutation; not drawn');}
-  if(!decal&&!sourceAlbedo)return this.rejectBinding(material,source,revision,'Unprepared authored albedo permutation '+albedo);
+  if(!decal&&!terrain&&!sourceAlbedo)return this.rejectBinding(material,source,revision,'Unprepared authored albedo permutation '+albedo);
   uniforms.objectAlbedoMode={value:({constant_color:1,two_detail:2,detail_blend:3,three_detail_blend:4,two_detail_overlay:5})[albedo]??0};
   uniforms.objectAlbedoAlpha={value:a.get('albedo_color')?.[3]??1};uniforms.objectSourceAlbedo={value:sourceAlbedo||(sourceDecal&&!material.userData.playerEmblem)};uniforms.objectChangeCount={value:sourceAlbedo?(albedo==='two_change_color'?2:albedo==='four_change_color'?4:0):0};uniforms.objectDecal={value:sourceDecal};uniforms.objectDecalChange={value:sourceDecal&&albedo==='change_color'};
   for(const [slot,label]of [['base_map','Base'],['detail_map','Detail'],['detail_map2','Detail2'],['detail_map3','Detail3'],['detail_map_overlay','DetailOverlay'],['change_color_map','Change']]){const s=slots.get(slot),texture=this.resources.textures.get(s?.resource.file)||null;uniforms['object'+label+'Map']={value:texture};const transform=[...(s?.transform||[1,1,0,0])];if(texture?.userData.nativeSource?.flipSampleY){transform[1]=-transform[1];transform[3]=1-transform[3];}uniforms['object'+label+'Transform']={value:new T.Vector4(...transform)};uniforms['object'+label+'Gamma']={value:texture?.userData.nativeTransfer?1:s?.resource.gamma??1};}
@@ -409,6 +431,8 @@ export class NativeObjectLighting {
   // scope_blur (halogram only): self_illumination_halogram_fx calc_self_illumination_scope_blur_ps;
   // self_illum_heat_color defaults to white (illum_scope_blur.render_method_option).
   if(halogram)illumModes.scope_blur=10;
+  // multilayer_additive (halogram only): self_illumination_halogram_fx calc_self_illumination_multilayer_ps, mode 11.
+  if(halogram)illumModes.multilayer_additive=11;
   uniforms.objectIllumHeatColor={value:new T.Vector3(...vec('self_illum_heat_color',[1,1,1]))};
   const illumOption=c.get('self_illumination');let illumMode=illumModes[illumOption]??0;
   if(illumMode===4&&channels.some(v=>v?.length!==4))illumMode=0;
@@ -421,6 +445,9 @@ export class NativeObjectLighting {
   const selfIllumReason=!illumOption||illumOption==='off'||emission?null:!illumModes[illumOption]?'Unsupported self_illumination option '+illumOption+'; emission not drawn':!illumChangeColor?'self_illumination illum_change_color: object primary change color unavailable (albedo '+albedo+'); emission not drawn':illumMode===0?'self_illumination '+illumOption+': authored channel colors unavailable; emission not drawn':'self_illumination '+illumOption+': authored '+(illumMode===8?'meter_map':illumMode===7&&illumTexture?'self_illum_detail_map':'self_illum_map')+' unavailable; emission not drawn';
   uniforms.objectIllumMode={value:emission?illumMode:0};uniforms.objectIllumChannels={value:channels.map(v=>new T.Vector4(...(v?.length===4?v:[0,0,0,0])))};
   if(plasma)uniforms.objectIllumChannels.value=['color_medium','color_sharp','color_wide'].map(n=>new T.Vector4(...(a.get(n)||[0,0,0,0])));
+  // multilayer (11) has no channel colours: channel 0 carries layer_depth, layer_contrast, layers_of_4, texcoord_aspect_ratio and
+  // channel 1.x depth_darken. Fallbacks are the illum_multilayer.render_method_option defaults (layers_of_4 4, the rest 0).
+  if(illumMode===11)uniforms.objectIllumChannels.value=[new T.Vector4(value('layer_depth',0),value('layer_contrast',0),value('layers_of_4',4),value('texcoord_aspect_ratio',0)),new T.Vector4(value('depth_darken',0),0,0,0),new T.Vector4()];
   uniforms.objectPlasmaThinness={value:new T.Vector3(value('thinness_medium',0),value('thinness_sharp',0),value('thinness_wide',0))};
   uniforms.objectPlasmaNoiseMap={value:noiseBTexture??null};uniforms.objectPlasmaNoiseTransform={value:new T.Vector4(...(noiseB?.transform||[1,1,0,0]))};uniforms.objectPlasmaNoiseGamma={value:noiseBTexture?.userData.nativeTransfer?1:noiseB?.resource.gamma??1};
   if(noiseBTexture?.userData.nativeSource?.flipSampleY){const v=uniforms.objectPlasmaNoiseTransform.value;v.y=-v.y;v.w=1-v.w;}
@@ -456,7 +483,9 @@ export class NativeObjectLighting {
    const animation=binding.animations?.find(v=>v.name===name);if(!animation||animation.functions.some(fn=>fn.input==='shield_intensity'))return [];
    return [{name,uniform,component,source:slot?.transform??a.get(name)??[0,0,0,0],functions:animation.functions,flipY:!!texture?.userData.nativeSource?.flipSampleY}];
   }):[];
-  const perPixelEnvironment=c.get('environment_mapping')==='per_pixel',perPixelCube=perPixelEnvironment?this.resources.textures.get(slots.get('environment_map')?.resource.file)??null:null;
+  // terrain_fx names its environment category environment_map (none / per_pixel / dynamic).
+  const environmentOption=terrain?c.get('environment_map'):c.get('environment_mapping');uniforms.objectTerrain={value:terrain?binding.tagId:-1};
+  const perPixelEnvironment=environmentOption==='per_pixel',perPixelCube=perPixelEnvironment?this.resources.textures.get(slots.get('environment_map')?.resource.file)??null:null;
   uniforms.objectEnvironment={value:false};uniforms.objectEnvironmentPerPixel={value:perPixelEnvironment};uniforms.objectCube={value:null};uniforms.objectCube1={value:null};uniforms.objectCubeBlend={value:1};uniforms.objectEnvTint={value:new T.Vector3(...vec('env_tint_color',[0,0,0]))};uniforms.objectEnvRoughness={value:value('env_roughness_scale',1)};uniforms.objectEnvContribution={value:value('environment_map_specular_contribution',0)};
   const blendMode=c.get('blend_mode');
   // render method flags: bit0 "don't fog me", bit1 "use custom setting"
@@ -475,7 +504,12 @@ export class NativeObjectLighting {
   const atmosphereChunk=this.atmosphereChunk;
   const oldBlend={transparent:material.transparent,depthWrite:material.depthWrite,blending:material.blending,premultipliedAlpha:material.premultipliedAlpha,blendSrc:material.blendSrc,blendDst:material.blendDst,blendEquation:material.blendEquation,blendSrcAlpha:material.blendSrcAlpha,blendDstAlpha:material.blendDstAlpha};
   if(['alpha_blend','pre_multiplied_alpha'].includes(blendMode)){material.transparent=true;material.depthWrite=false;material.blending=T.NormalBlending;material.premultipliedAlpha=blendMode==='pre_multiplied_alpha';}
-  else if(blendMode==='additive'){material.transparent=true;material.depthWrite=false;material.blending=T.CustomBlending;material.blendEquation=T.AddEquation;material.blendSrc=T.OneFactor;material.blendDst=T.OneFactor;material.blendSrcAlpha=T.OneFactor;material.blendDstAlpha=T.OneFactor;material.premultipliedAlpha=false;}
+  // multiply / double_multiply (H3EK blend_fx BLEND_MULTIPLICATIVE 1 / 2, entry_points_fx: out = (albedo + self illumination) x factor,
+  // no lighting, fog or exposure; convert_to_render_target_multiplicative): the target times the output, as native-decals.js
+  // blends them (DstColor x Zero; double: DstColor x SrcColor). objectMultiply tells the host record (MATERIAL_FLAG.multiplicative).
+  else if(blendMode==='multiply'||blendMode==='double_multiply'){material.transparent=true;material.depthWrite=false;material.blending=T.CustomBlending;material.blendEquation=T.AddEquation;material.blendSrc=T.DstColorFactor;material.blendDst=blendMode==='double_multiply'?T.SrcColorFactor:T.ZeroFactor;material.blendSrcAlpha=T.ZeroFactor;material.blendDstAlpha=T.OneFactor;material.premultipliedAlpha=false;}
+  uniforms.objectMultiply={value:blendMode==='multiply'||blendMode==='double_multiply'};
+  if(blendMode==='additive'){material.transparent=true;material.depthWrite=false;material.blending=T.CustomBlending;material.blendEquation=T.AddEquation;material.blendSrc=T.OneFactor;material.blendDst=T.OneFactor;material.blendSrcAlpha=T.OneFactor;material.blendDstAlpha=T.OneFactor;material.premultipliedAlpha=false;}
   // H3EK material_model_none_fx.hlsl_include calc_material_none_ps: diffuse_radiance=0, specular=0;
   // only self-illumination reaches the target (e.g. plasma_rifle_gauge, additive meter display).
   uniforms.objectMaterialNone={value:c.get('material_model')==='none'||halogram};
@@ -537,7 +571,7 @@ export class NativeObjectLighting {
   const release=()=>{const bound=this.entries.get(material);if(bound)this.customFogEntries?.delete(bound);this.entries.delete(material);material.removeEventListener('dispose',release);};material.addEventListener('dispose',release);
   const pbrReason=!pbrMaps||pbrSupported||!maskSupported?null:!pbrMaterial?'cook_torrance_pbr_maps: authored material_texture unavailable':!pbrTintSlot?'cook_torrance_pbr_maps: spec_tint_map not exported (native samples it; source default shaders\\default_bitmaps\\bitmaps\\gray_50_percent)':!pbrTint?'cook_torrance_pbr_maps: spec_tint_map texture unavailable; refresh prepared map':'cook_torrance_pbr_maps: spec_tint_map native view unknown';
   const specularReason=!maskSupported?'Unsupported specular mask '+c.get('specular_mask')+(c.get('specular_mask')==='specular_mask_from_texture'?'; authored specular_mask_texture unavailable':''):pbrReason?pbrReason:b.get('use_material_texture')===true&&!materialTexture?'Authored material_texture unavailable; refresh prepared map':null;
-  const entry={uniforms,fogCustom,previous,key,compile,binding,release,oldBlend,blendMode,alphaTest:!!alphaTexture,sourceAlbedo,sourceDecal,maskTexture,materialTexture,specularReason,selfIllumReason,emissionCurve,timeParameters,staticIllumIntensity:value('self_illum_intensity',0),dynamicEnvironment:c.get('environment_mapping')==='dynamic',perPixelEnvironment,perPixelCube,materialModel:c.get('material_model')};this.entries.set(material,entry);if(fogCustom!==null)(this.customFogEntries??=new Set()).add(entry);return entry;
+  const entry={uniforms,fogCustom,previous,key,compile,binding,release,oldBlend,blendMode,alphaTest:!!alphaTexture,sourceAlbedo,sourceDecal,maskTexture,materialTexture,specularReason,selfIllumReason,emissionCurve,timeParameters,staticIllumIntensity:value('self_illum_intensity',0),dynamicEnvironment:environmentOption==='dynamic',perPixelEnvironment,perPixelCube,terrain,materialModel:c.get('material_model')};this.entries.set(material,entry);if(fogCustom!==null)(this.customFogEntries??=new Set()).add(entry);return entry;
  }
  // static_prt_* transfer authored for a render model in this map (extractor ExportPrt).
  // halo3.dll 18028EB94 picks the entry point per mesh from its PRT type (180800E68: none 5
@@ -689,6 +723,22 @@ export class NativeObjectLighting {
   this.queries.setGameTick?.(Math.floor(clock)|0);
   this.status.hostOwned=true;this.status.frames=(this.status.frames||0)+1;this.status.pendingMaterials=this.pendingBindings.size;
   return true;
+ }
+ // Lighting of one subject on demand: the packed constants (40 floats) at its position, or null. With host-owned lighting the
+ // page's entries carry no probe, but the lit particles of an effect attached to a weapon still need the weapon's lighting here
+ // (native-firing-scene.js / native-attachment-effects.js parentLighting). Same probe cache as update(), kept apart per subject.
+ subjectLighting(subject,{clock,seekEpoch=null}={}){
+  if(this.status.state!=='ready'||this.enabled===false||!subject)return null;
+  const all=this.effectSubjects??=new Map();let held=all.get(subject.id);
+  if(!held){if(all.size>=64)all.delete(all.keys().next().value);all.set(subject.id,held={});}
+  if(held.clock===clock&&held.seekEpoch===seekEpoch)return held.lighting;
+  held.clock=clock;held.seekEpoch=seekEpoch;held.lighting=null;
+  try{
+   const cached=this.api.Halo3PlaybackProbes.updateReplayCache(held.cached,subject,{clock,importance:1000,seekEpoch},this.queries);
+   if(cached.probe!==held.cached?.probe||!held.packet)held.packet=this.api.Halo3ActorLighting.packet(cached.probe,{minimumLighting:-1,debugMode:0});
+   held.cached=cached;held.lighting=held.packet.lighting;
+  }catch(error){held.cached=null;held.packet=null;held.error=error.message;}
+  return held.lighting;
  }
  // The bound material's static lighting facts the host's per-material loop reads (slice/native-view-objects.js MATLIGHT):
  // null for a material without an entry. Animation targets are material-record words (native-view-objects.js
@@ -886,7 +936,8 @@ export class NativeObjectLighting {
     if(e.sourceDecal)counts.decalMaterials++;if(e.blendMode==='additive')counts.additiveMaterials++;
     if(e.uniforms.objectAuthoredBasis.value)counts.authoredBasisMaterials++;if(e.uniforms.objectBumpDetail.value)counts.detailNormalMaterials++;if(e.uniforms.objectEmission.value&&e.uniforms.objectSimpleEmission.value)counts.simpleEmissionMaterials++;
     e.uniforms.objectEnvironment.value=false;
-    if(e.perPixelEnvironment){if(e.perPixelCube){e.uniforms.objectCube.value=e.perPixelCube;e.uniforms.objectEnvironment.value=true;counts.reflectionMaterials++;}else this.coverage.add(subject,source,'reflection',e.binding.environmentCubeUnsupported??'Authored per-pixel environment cube unavailable; refresh prepared map','missing-input',e.binding);}
+    if(e.perPixelEnvironment&&e.terrain){e.uniforms.objectEnvironment.value=true;counts.reflectionMaterials++;}
+    else if(e.perPixelEnvironment){if(e.perPixelCube){e.uniforms.objectCube.value=e.perPixelCube;e.uniforms.objectEnvironment.value=true;counts.reflectionMaterials++;}else this.coverage.add(subject,source,'reflection',e.binding.environmentCubeUnsupported??'Authored per-pixel environment cube unavailable; refresh prepared map','missing-input',e.binding);}
      else if(e.dynamicEnvironment){const blend=cached.reflectionBlend??1,c0=cached.reflectionCube,c1=cached.reflectionCube1,need0=blend>0,need1=blend<1;if((!need0||c0)&&(!need1||c1)&&(c0||c1)){e.uniforms.objectCube.value=c0??c1;e.uniforms.objectCube1.value=c1??c0;e.uniforms.objectCubeBlend.value=blend;e.uniforms.objectEnvironment.value=true;counts.reflectionMaterials++;if(need1)counts.blendedReflectionMaterials=(counts.blendedReflectionMaterials||0)+1;}else {const loc=cached.reflectionLocation,env=cached.environmentSelection;this.coverage.add(subject,source,'reflection',env?'Native cube pair '+env.cube+'/'+env.previousCube+' (blend '+blend+') not exported; extractor exports single-probe clusters only':'No supported cube at BSP '+loc?.bsp+', cluster '+loc?.cluster+(loc?.outside?' (outside BSP)':''),'missing-input',e.binding);}}
     // material_model none is drawn by objectMaterialNone (calc_material_none_ps), not objectModel.
     if(e.materialModel&&e.materialModel!=='diffuse_only'&&e.materialModel!=='none'&&!e.uniforms.objectModel.value&&!e.sourceDecal)this.coverage.add(subject,source,'specular-model',e.specularReason??('Unsupported material model: '+e.materialModel),'unsupported',e.binding);
@@ -1597,6 +1648,12 @@ if(objectEmission){vec4 sampleTexel=texture(objectIllumMap,objectUv*objectIllumT
  // average .rg; r * self_illum_color + (1 - r) * g * self_illum_heat_color.
  if(objectIllumMode==10){vec2 t=objectUv*objectIllumTransform.xy+objectIllumTransform.zw,s=vec2(.000868,.0015625);vec2 average=(objectScopeTap(t+s)+objectScopeTap(t+vec2(-s.x,s.y))+objectScopeTap(t-s)+objectScopeTap(t+vec2(s.x,-s.y)))*.25;illum=average.r*objectIllumColor+(1.-average.r)*average.g*objectIllumHeatColor;}
  #endif
+ // multilayer_additive: layers_of_4 x 4 taps of self_illum_map stepped back along the tangent-space view direction
+ // (entry_points_fx mul(tangent_frame, view_dir)), each darkened by depth_darken; pow(mean, layer_contrast) x self_illum_color.
+ if(objectIllumMode==11){vec3 toEye=normalize(vViewPosition);vec2 viewTangent=vec2(dot(toEye,normalize(objectTangent)),dot(toEye,normalize(objectBinormal)));float count=max(objectIllumChannels[0].z,0.)*4.;
+  vec2 t=objectUv*objectIllumTransform.xy+objectIllumTransform.zw,offset=viewTangent*objectIllumTransform.xy*vec2(objectIllumChannels[0].w,1.)*objectIllumChannels[0].x/max(count,1.);vec3 accum=vec3(0.);float weight=1.;
+  for(int k=0;k<64;k++){if(float(k)>=count)break;accum+=weight*pow(max(texture(objectIllumMap,t).rgb,vec3(0.)),vec3(objectIllumGamma));t-=offset;weight*=objectIllumChannels[1].x;}
+  illum=pow(max(accum/max(count,1.),vec3(0.)),vec3(objectIllumChannels[0].y))*objectIllumColor;}
  emission=illum*(objectIllumMode==8?1.:objectIllumIntensity)*objectEmissionCompensation;}
 // from_albedo zeroes albedo after the material's specular terms (entry_points.fx 248-264).
 // diffuse_radiance *= prt.x in two_lobe_phong/cook_torrance/diffuse_only; single_lobe_phong omits it.

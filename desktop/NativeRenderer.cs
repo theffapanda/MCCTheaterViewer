@@ -96,7 +96,6 @@ internal sealed class NativeView : HwndHost
     [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool ScreenToClient(IntPtr hwnd, ref POINT point);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string? className, string? windowName);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsWindowVisible(IntPtr hwnd);
@@ -297,6 +296,102 @@ internal sealed class NativeRenderer : IDisposable
         watchdog.Start();
     }
     public string LightingState = "idle"; private string? lightingError; private readonly FunctionTables lightingTables = new(); private double lightingLoadMs, lightingTickMs;
+    // Effects move step 1 (12-11): particle layers the host steps itself (packet section 18, native-lighting/NlParticlePrograms.cs).
+    private ParticlePrograms? particlePrograms; private readonly object programsGate = new(); private float[] programScratch = Array.Empty<float>(); private readonly float[] programHeader = new float[80]; private readonly double[] programMatrix = new double[16];
+    private readonly List<int> programsMissing = new(); private readonly List<uint> birthsMissing = new(); private readonly double[] birthWords = new double[ParticlePrograms.BirthWords], effectGroup = new double[16], effectFrame = new double[14]; private long effectSystems, effectParticles, effectErrors; private readonly HashSet<int> programBroken = new(); private long programSystems, programEmitters, programRows, programErrors, programPackets; private double programMs, programMaxMs; private string? programLastError;
+    private long programCheckSystems, programCheckCountMismatch, programCheckRows, programCheckRowsDiffer; private double programCheckMaxDiff; private string? programCheckWorst; private readonly long[] programCheckFields = new long[36]; private readonly List<string> programCheckSamples = new();
+    // Check mode: the host's rows of a system against the browser's rows of the same system (section 13 index `check`).
+    private void CompareProgramRows(ObjectFrame frame, int check, float[] rows, int n)
+    {
+        programScratch = rows; programCheckSystems++;
+        if (check >= frame.ParticleCount) { programCheckCountMismatch++; return; }
+        var js = frame.Particles[check]; if (js.Count != n) { programCheckCountMismatch++; if (programCheckWorst == null || programCheckMaxDiff == 0) programCheckWorst = "count js " + js.Count + " host " + n; }
+        for (int r = 0, m = Math.Min(n, js.Count); r < m; r++)
+        {
+            bool differ = false; programCheckRows++;
+            for (int fld = 0; fld < 36; fld++)
+            {
+                if (fld == 2) continue; float a = js.Rows[r * 36 + fld], b = rows[r * 36 + fld]; if (BitConverter.ToInt32(BitConverter.GetBytes(a), 0) == BitConverter.ToInt32(BitConverter.GetBytes(b), 0)) continue;
+                differ = true; programCheckFields[fld]++; double d = Math.Abs((double)a - b); if (double.IsNaN(d)) d = double.PositiveInfinity;
+                if (programCheckSamples.Count < 12) programCheckSamples.Add("sys " + check + " row " + r + "/" + n + " f" + fld + " js " + a.ToString("R") + " host " + b.ToString("R") + " blend " + frame.Particles[check].Header[4] + " age? " + rows[r * 36 + 16]);
+                if (d > programCheckMaxDiff || programCheckWorst == null) { if (d > programCheckMaxDiff) programCheckMaxDiff = d; programCheckWorst = "field " + fld + " js " + a.ToString("R") + " host " + b.ToString("R") + " layer " + frame.Particles[check].Header[4]; }
+            }
+            if (differ) programCheckRowsDiffer++;
+        }
+    }
+    private uint[]? TakeBirthsMissing() { lock (programsGate) { if (birthsMissing.Count == 0) return null; var a = birthsMissing.ToArray(); birthsMissing.Clear(); return a; } }
+    private int[]? TakeProgramsMissing() { lock (programsGate) { if (programsMissing.Count == 0) return null; var a = programsMissing.ToArray(); programsMissing.Clear(); return a; } }
+    // Step 3 (12-11): host-built contrails (section 16 word 2 = 2 / 3).
+    private long contrailMeshes, contrailVertices, contrailErrors, contrailCheckMeshes, contrailCheckVertices, contrailCheckDiffer; private double contrailMs, contrailCheckMaxDiff; private string? contrailCheckWorst; private readonly long[] contrailCheckFields = new long[20]; private float[] contrailCheckScratch = Array.Empty<float>();
+    private object ContrailSnapshot() => new { meshes = contrailMeshes, vertices = contrailVertices, errors = contrailErrors, ms = contrailMs, check = new { meshes = contrailCheckMeshes, vertices = contrailCheckVertices, differ = contrailCheckDiffer, maxDiff = contrailCheckMaxDiff, worst = contrailCheckWorst, fields = contrailCheckFields } };
+    private object ParticleProgramSnapshot() => new { layers = particlePrograms?.LayerCount ?? 0, packets = programPackets, systems = programSystems, emitters = programEmitters, rows = programRows, errors = programErrors, lastError = programLastError, births = particlePrograms?.BirthCount ?? 0, effectSystems, effectParticles, effectErrors, ms = programMs, maxMs = programMaxMs, check = new { systems = programCheckSystems, countMismatch = programCheckCountMismatch, rows = programCheckRows, rowsDiffer = programCheckRowsDiffer, maxDiff = programCheckMaxDiff, worst = programCheckWorst, fields = programCheckFields, samples = programCheckSamples } };
+    private void ReadParticlePrograms(IntPtr buffer, int offset, int bytes, ObjectFrame frame)
+    {
+        // Layout (slice/native-view-objects.js write): u32 definitions, each {u32 id, u32 length, UTF-8 JSON padded to 4}; u32 systems, each
+        // {80-float header, u32 emitters, i32 check (the index of the same system's browser rows in this packet's section 13, or -1),
+        // emitters x {u32 layer, u32 seed, f64 age, f64 clock, f64 start tick, f64 end tick (world layers: births at or after it have no owner), f64[16] transform}}. A checked system is stepped and compared, never drawn.
+        var started = System.Diagnostics.Stopwatch.StartNew(); int at = offset, end = offset + bytes;
+        lock (programsGate)
+        {
+            var programs = particlePrograms ??= new ParticlePrograms(lightingTables); programPackets++; programs.BeginPacket(); programs.StatTicks = programs.StatBirths = programs.StatPrefix = programs.StatRows = programs.StatCompleted = programs.StatBirthClock = programs.StatPrefixClock = 0;
+            if (at + 4 > end) throw new IOException("Particle programs short"); int defs = Marshal.ReadInt32(buffer, at); at += 4;
+            for (int i = 0; i < defs; i++)
+            {
+                if (at + 8 > end) throw new IOException("Particle definition out of range"); int id = Marshal.ReadInt32(buffer, at), length = Marshal.ReadInt32(buffer, at + 4); at += 8;
+                if (length < 0 || at + length > end) throw new IOException("Particle definition out of range"); var raw = new byte[length]; Marshal.Copy(buffer + at, raw, 0, length); at += (length + 3) & ~3;
+                try { programs.Define(id, System.Text.Encoding.UTF8.GetString(raw)); } catch (Exception e) { programErrors++; programBroken.Add(id); programLastError = "define " + id + ": " + e.Message; }
+            }
+            if (at + 4 > end) throw new IOException("Particle programs short"); int systems = Marshal.ReadInt32(buffer, at); at += 4;
+            for (int i = 0; i < systems; i++)
+            {
+                if (at + 328 > end) throw new IOException("Particle program out of range");
+                Marshal.Copy(buffer + at, programHeader, 0, 80); int emitters = Marshal.ReadInt32(buffer, at + 320), check = Marshal.ReadInt32(buffer, at + 324); at += 328;
+                if (emitters < 0 || at + emitters * 176 > end) throw new IOException("Particle emitters out of range");
+                bool foreground = programHeader[27] > 0; ParticleSystemRecord? rec = check >= 0 ? null : frame.ParticleAt(frame.ParticleCount); var rows = rec?.Rows ?? programScratch; int n = 0;
+                for (int k = 0; k < emitters; k++)
+                {
+                    int layer = Marshal.ReadInt32(buffer, at); uint seed = unchecked((uint)Marshal.ReadInt32(buffer, at + 4)); double age = BitConverter.Int64BitsToDouble(Marshal.ReadInt64(buffer, at + 8)), clock = BitConverter.Int64BitsToDouble(Marshal.ReadInt64(buffer, at + 16));
+                    double startTick = BitConverter.Int64BitsToDouble(Marshal.ReadInt64(buffer, at + 24)), endTick = BitConverter.Int64BitsToDouble(Marshal.ReadInt64(buffer, at + 32));
+                    Marshal.Copy(buffer + at + 40, programMatrix, 0, 16); double share = BitConverter.Int64BitsToDouble(Marshal.ReadInt64(buffer, at + 168)); at += 176; programEmitters++;
+                    if (!programs.Has(layer)) { if (programBroken.Contains(layer)) programErrors++; else if (!programsMissing.Contains(layer)) programsMissing.Add(layer); continue; }
+                    long emitAt = HostStalls.On ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+                    try { n = programs.Emit(layer, age, seed, programMatrix, startTick, endTick, clock, foreground, share, ref rows, n); if (emitAt != 0) HostStalls.Count("emit layer " + layer, Ms(emitAt)); } catch (Exception e) { programErrors++; programLastError = "layer " + layer + ": " + e.Message; }
+                }
+                programSystems++; programRows += n;
+                if (rec != null) { rec.Rows = rows; if (n > 0) { Array.Copy(programHeader, rec.Header, 80); rec.Header[0] = n; rec.Count = n; frame.ParticleCount++; } }
+                else CompareProgramRows(frame, check, rows, n);
+            }
+            // Step 2 (effect layers, grenade-effects.js): u32 births, each {u32 uid, u32 0, f64[64] words}; u32 systems, each {80-float header,
+            // i32 check, u32 layer, u32 particles, u32 0, f64 clock, f64 emitter-age input, f64[16] group matrix, particles x {u32 uid, u32 0, f64 age}}.
+            if (at + 4 <= end)
+            {
+                int birthDefs = Marshal.ReadInt32(buffer, at); at += 4;
+                if (birthDefs < 0 || at + birthDefs * (8 + ParticlePrograms.BirthWords * 8) > end) throw new IOException("Effect births out of range");
+                for (int i = 0; i < birthDefs; i++) { uint uid = unchecked((uint)Marshal.ReadInt32(buffer, at)); Marshal.Copy(buffer + at + 8, birthWords, 0, ParticlePrograms.BirthWords); at += 8 + ParticlePrograms.BirthWords * 8; programs.DefineBirth(uid, birthWords); }
+                if (at + 4 > end) throw new IOException("Effect systems short"); int esystems = Marshal.ReadInt32(buffer, at); at += 4;
+                for (int i = 0; i < esystems; i++)
+                {
+                    if (at + 592 > end) throw new IOException("Effect system out of range");
+                    Marshal.Copy(buffer + at, programHeader, 0, 80); int check = Marshal.ReadInt32(buffer, at + 320), layer = Marshal.ReadInt32(buffer, at + 324), particles = Marshal.ReadInt32(buffer, at + 328);
+                    double clock = BitConverter.Int64BitsToDouble(Marshal.ReadInt64(buffer, at + 336)), inputs1 = BitConverter.Int64BitsToDouble(Marshal.ReadInt64(buffer, at + 344)); Marshal.Copy(buffer + at + 352, effectGroup, 0, 16); Marshal.Copy(buffer + at + 480, effectFrame, 0, 14); at += 592;
+                    if (particles < 0 || at + particles * 16 > end) throw new IOException("Effect particles out of range");
+                    bool foreground = programHeader[27] > 0; ParticleSystemRecord? rec = check >= 0 ? null : frame.ParticleAt(frame.ParticleCount); var rows = rec?.Rows ?? programScratch; int n = 0; effectSystems++;
+                    if (!programs.Has(layer)) { if (programBroken.Contains(layer)) programErrors++; else if (!programsMissing.Contains(layer)) programsMissing.Add(layer); at += particles * 16; continue; }
+                    for (int k = 0; k < particles; k++)
+                    {
+                        uint uid = unchecked((uint)Marshal.ReadInt32(buffer, at)); double age = BitConverter.Int64BitsToDouble(Marshal.ReadInt64(buffer, at + 8)); at += 16; effectParticles++;
+                        if (!programs.HasBirth(uid)) { if (!birthsMissing.Contains(uid)) birthsMissing.Add(uid); continue; }
+                        try { n = programs.EmitEffect(layer, uid, age, clock, inputs1, effectGroup, effectFrame, foreground, ref rows, n); } catch (Exception e) { effectErrors++; programLastError = "effect " + layer + ": " + e.Message; }
+                    }
+                    programRows += n;
+                    if (rec != null) { rec.Rows = rows; if (n > 0) { Array.Copy(programHeader, rec.Header, 80); rec.Header[0] = n; rec.Count = n; frame.ParticleCount++; } }
+                    else CompareProgramRows(frame, check, rows, n);
+                }
+            }
+        }
+        programMs = started.Elapsed.TotalMilliseconds; if (programMs > programMaxMs) programMaxMs = programMs;
+        if (HostStalls.On && particlePrograms is { } stat) HostStalls.Note("particles", programMs, "ticks " + stat.StatTicks + " births " + stat.StatBirths + " prefix " + stat.StatPrefix + " rows " + stat.StatRows + " completed " + stat.StatCompleted + " birthsMs " + Math.Round(stat.StatBirthClock * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 1) + " prefixMs " + Math.Round(stat.StatPrefixClock * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 1));
+    }
     [StructLayout(LayoutKind.Sequential)]
     private struct MaterialConstants
     {
@@ -342,7 +437,7 @@ internal sealed class NativeRenderer : IDisposable
         public Vector4 Hue0 = new(1, 0, 0, 0), Hue1 = new(0, 1, 0, 0), Hue2 = new(0, 0, 1, 0); public float Contrast = 1; public Vector4 ToneCurve = new(1e9f, 1, 0, 0), BloomTransform = new(1, 1, 0, 0); public float GradingBlend = 0; public bool Received;
     }
     private sealed class PostTarget : IDisposable { public Texture2D? Texture; public RenderTargetView? View; public ShaderResourceView? Resource; public int Width, Height; public void Dispose() { Resource?.Dispose(); View?.Dispose(); Texture?.Dispose(); } }
-    private sealed class Part { public int Start, Count, Material, LightAtlas = -1, ReflectionCube = -2 /* -2 none, -1 default dynamic cube */, SingleProbe = -1, SourceIndex = -1; public bool Sky, TwoSided; public Vector3 Centre; }
+    private sealed class Part { public int Start, Count, Material, LightAtlas = -1, ReflectionCube = -2 /* -2 none, -1 default dynamic cube */, SingleProbe = -1, SourceIndex = -1; public bool Sky, TwoSided; public Vector3 Centre; public float SortBias; }
     private sealed class Material
     {
         public string Name = ""; public ShaderResourceView? Base, Detail, Normal, NormalDetail; public bool BaseMissing, DetailMissing;
@@ -358,7 +453,7 @@ internal sealed class NativeRenderer : IDisposable
         public float BaseGamma = 1, DetailGamma = 2.2f, DiffuseCoefficient = 1; public Vector2 Tiling = Vector2.One; public Vector2 BaseOffset = Vector2.Zero;
         public ShaderResourceView? Detail2, Detail3; public float Detail2Gamma = 2.2f, Detail3Gamma = 2.2f; public int DetailMode; public Vector4 Detail2Transform = new(1, 1, 0, 0), Detail3Transform = new(1, 1, 0, 0);
         public Vector4 AlbedoTint = Vector4.One, DetailTransform = new(1, 1, 0, 0); public bool NativeAlbedo, ConstantAlbedo, Opaque = true;
-        // Alpha mode (browser material.alphaMode): 0 opaque, 1 clip (opacity map alpha < cutoff discards), 2 blend, 3 pre_multiplied, 4 additive;
+        // Alpha mode (browser material.alphaMode): 0 opaque, 1 clip (opacity map alpha < cutoff discards), 2 blend, 3 pre_multiplied, 4 additive, 5 multiply, 6 double_multiply;
         // the opacity map is the browser's slot 7 (opacityMap, else baseMap) with its tiling.
         public int DecoratorSet = -1; public int AlphaMode; public float AlphaCutoff = 0.5f; public ShaderResourceView? Opacity; public Vector2 OpacityTile = Vector2.One;
         // Specular (browser nativePhong / nativeSinglePhong): 0 none, 1 two-lobe phong, 2 single-lobe phong; the
@@ -467,13 +562,15 @@ internal sealed class NativeRenderer : IDisposable
         public Dictionary<int, float[]> EffectVertices = new();
         public readonly Dictionary<int, string> Strings = new(); public readonly Dictionary<int, byte[]> Curves = new(); public readonly Dictionary<int, MaterialLighting> MaterialLighting = new();
         public bool RootsSeen, EldoLike;
+        // Stage 3c retained rows (section 17).
+        public byte[] RetainedDraws = Array.Empty<byte>(); public int RetainedCount; public long RetainedPackets;
         public void Dispose() { foreach (var g in Geometries.Values) g.Dispose(); Geometries.Clear(); lock (Retired) { foreach (var g in Retired) g.Dispose(); Retired.Clear(); } foreach (var r in TextureResources) r.Dispose(); TextureResources.Clear(); Textures.Clear(); Materials.Clear(); EffectVertices = new(); foreach (var f in Pool) f.Begin(); }
     }
-    private const int ObjectDrawBytes = 124 * 4, ObjectMaterialBytes = 208 * 4;
+    private const int ObjectDrawBytes = 128 * 4, ObjectMaterialBytes = 208 * 4;
     private sealed class Scene : IDisposable
     {
-        public Buffer? Vertices, Indices, Lighting, Tangents; public int VertexCount, IndexCount; public readonly Dictionary<int, ShaderResourceView> ReflectionCubes = new(); public readonly Dictionary<int, float[]> Probes = new(); public Part[] Parts = Array.Empty<Part>(); public Material[] Materials = Array.Empty<Material>();
-        public readonly Dictionary<int, LightAtlas> Atlases = new(); public Vector4 LightRanges; public float IntensityRange; public ShaderResourceView?[]? CookLookups; public int OwnCubes, OwnCubesMissing, NativeSortParts; public int[]? BlendedParts;
+        public Buffer? Vertices, Indices, Lighting, Tangents; public int VertexCount, IndexCount; public readonly Dictionary<int, ShaderResourceView> ReflectionCubes = new(); public readonly Dictionary<int, Material> ObjectTerrains = new(); public readonly Dictionary<int, float[]> Probes = new(); public Part[] Parts = Array.Empty<Part>(); public Material[] Materials = Array.Empty<Material>();
+        public readonly Dictionary<int, LightAtlas> Atlases = new(); public Vector4 LightRanges; public float IntensityRange; public ShaderResourceView?[]? CookLookups; public int OwnCubes, OwnCubesMissing, NativeSortParts, ObjectTerrainsRefused, SkyProbeParts; public int[]? BlendedParts;
         public readonly List<IDisposable> Resources = new(); public string Directory = "", VerticesFile = "", TangentsFile = ""; public bool HasLighting; public int TexturesLoaded, TexturesFailed; public readonly List<string> TextureErrors = new(); public ShaderResourceView? ExposureWeight;
         public ShaderResourceView? DecoratorVertices, DecoratorInstances, DecoratorWind; public int DecoratorVertexBase; public float DecoratorFadeScale; public readonly Dictionary<int, DecoratorSet> DecoratorSets = new(); public bool DecoratorSun; public Vector3 DecoratorSunDirection, DecoratorSunColor; public string? DecoratorError;
         public ShaderResourceView?[][] LensFlareTextures = new ShaderResourceView?[0][]; public bool[][] LensFlareSrgb = new bool[0][]; public int LensFlareTexturesLoaded; public string? LensFlareError; public ShaderResourceView? PatchyFogNoise;
@@ -497,7 +594,7 @@ internal sealed class NativeRenderer : IDisposable
     private const int TerrainConstantFloats = 216; // transform[17] address[17] layers[4] lighting[4] specular[4] specTint[4] active misc dynamicMaterial transition
     private SamplerState? sampler, atlasSampler; private RasterizerState? cullBack, cullNone; private DepthStencilState? depthState; private BlendState? blendOpaque;
     // Map blend modes (browser draw: blend SRC_ALPHA / INV_SRC_ALPHA, pre_multiplied ONE / INV_SRC_ALPHA, additive ONE / ONE; alpha ONE / INV_SRC_ALPHA or ONE / ONE; depth test without write).
-    private BlendState? mapBlendAlpha, mapBlendPremultiplied, mapBlendAdditive; private DepthStencilState? depthReadOnly;
+    private BlendState? mapBlendAlpha, mapBlendPremultiplied, mapBlendAdditive, mapBlendMultiply, mapBlendDoubleMultiply; private DepthStencilState? depthReadOnly;
     private ShaderResourceView? white, blackArray;
     // Post chain objects: the scene's two sRGB targets, the pass and composite programs, per-size intermediate targets,
     // the grading volumes (identity until the browser sends its own).
@@ -546,7 +643,7 @@ internal sealed class NativeRenderer : IDisposable
     // a newer post without the list cannot drop it; re-applied whenever the scene object changes.
     private LightingHistory? lightingHistoryPending;
     private Dictionary<int, float[]>? scenarioProbesPending; private Dictionary<int, float[]> scenarioProbes = new(); private Scene? scenarioProbesScene;
-    public int ScenarioProbeParts; private const int ScenarioProbeBase = 1 << 20;
+    public int ScenarioProbeParts; private const int ScenarioProbeBase = 1 << 20, SkyProbeBase = ScenarioProbeBase - 256;
     private void ApplyScenarioProbes(Scene s)
     {
         scenarioProbesScene = s; int bound = 0;
@@ -694,7 +791,7 @@ internal sealed class NativeRenderer : IDisposable
     private readonly List<FlareBatch> flareBatches = new(); private readonly Stack<Query> flareQueryPool = new(); private object? lensFlareResult; private readonly Dictionary<int, int> tileFlareQueried = new(); private readonly Dictionary<int, object> tileFlareResults = new(); private long flareCountFrame = -1; private Scene? flareScene; public int LensFlareDraws, LensFlareTests, LensFlareResults;
     private struct FlareConstants { public Matrix View, Projection; public Vector4 CenterRotation, FlareScale, OriginBounds, Tint, Modulation, Options; }
     private VertexShader? shieldVertexShader; private PixelShader? shieldPixelShader; private InputLayout? shieldLayout; private BlendState? shieldBlend; public int ShieldDrawsPerFrame, ShieldDrawsDrawn;
-    private Buffer? objectDrawConstants, objectMaterialConstants, boneBuffer; private ShaderResourceView? boneView; private int boneCapacity;
+    private Buffer? objectDrawConstants, objectMaterialConstants, objectTerrainConstants, boneBuffer; private ShaderResourceView? boneView; private int boneCapacity;
     private RasterizerState? cullBackCW, cullFrontCCW, cullFrontCW; public int ObjectDrawsPerFrame;
     // Object pipeline states by three's material inputs (object-bindless-pass draws: blending for transparent draws, depth
     // write / function, polygon offset on the cull state), created on first use and kept with the device.
@@ -913,6 +1010,17 @@ internal sealed class NativeRenderer : IDisposable
     // every refresh ("renderer-pacing" {skipIdentical}).
     private int dirty = 1, forceDraws; private readonly AutoResetEvent wake = new(false); public volatile bool SkipIdentical = true; public long Drawn, Skipped, TexturePendingSkips; private bool wasSuspended;
     public void Invalidate() { Interlocked.Exchange(ref dirty, 1); wake.Set(); }
+    // A provisional frame message (the page's exposure seed, preview.js nativeViewFrame provisional) is drawn for its meter request
+    // only: its trial exposure never reaches the screen. Before 12-13 every one was presented: each new view (first person entry, a
+    // seek, a player switch) showed up to three trial-exposure frames between the carried frame and the seeded one, a whole-picture
+    // blink (and, in the grid, frames without tiles). After the draw the camera, views and post go back to the shown ones and the
+    // frame is drawn again for the screen. The page sends hide=false with HaloPrototype.hiddenProvisional=false.
+    // Held picture (12-13): the first frame of a new view while the film is stopped arrives with the old view's exposure (the page's
+    // carried frame) and the seeded frame follows 70-110 ms later, a brightness step of up to 25%. The page marks the carried frame
+    // with the time it may be held (hold, ms): the host takes its state and draws (the seed's meter needs its objects), but the
+    // screen keeps the last picture until a shown message without hold arrives or the time is over.
+    private bool provisionalPending, normalSinceIntake; private PostParameters? normalPost; private long holdUntil; public long HiddenDraws, HeldDraws;
+    public void SetProvisional(bool on, double holdMs = 0) { lock (gate) { provisionalPending = on; if (!on) { normalSinceIntake = true; holdUntil = holdMs > 0 ? System.Diagnostics.Stopwatch.GetTimestamp() + (long)(Math.Min(holdMs, 500) / 1000 * System.Diagnostics.Stopwatch.Frequency) : 0; } } }
     // A picture reaches the host as one present message (objects, HUD, cameras, views) plus side streams with their own cadence
     // (tile arm poses, tile and page HUD packets, the grid overlay: about ten messages a picture, 11-30 run 2). A side stream's
     // change is drawn with the next picture; alone it draws only once it has waited SoftDrawMs (a stopped transport, where no
@@ -940,6 +1048,7 @@ internal sealed class NativeRenderer : IDisposable
             paceShownSequence = frame.Sequence; paceShownAt = now;
         }
     }
+    private long paceCulledBase, paceCullTestedBase, paceObjectTicksBase, paceObjectCallsBase;
     public object Pacing(bool reset)
     {
         lock (paceGate)
@@ -947,10 +1056,10 @@ internal sealed class NativeRenderer : IDisposable
             int n = Math.Min(paceCount, 4096); var iv = new float[n]; Array.Copy(paceIntervals, iv, n); var la = paceLatency.Take(n).Where(v => !float.IsNaN(v)).ToArray(); Array.Sort(iv); Array.Sort(la);
             static double Q(float[] a, double p) => a.Length == 0 ? 0 : Math.Round(a[Math.Min(a.Length - 1, (int)(a.Length * p))], 2);
             double mean = n > 0 ? iv.Average() : 0, sd = n > 0 ? Math.Sqrt(iv.Select(v => (v - mean) * (v - mean)).Average()) : 0; long now = System.Diagnostics.Stopwatch.GetTimestamp();
-            var result = new { skipIdentical = SkipIdentical, seconds = Math.Round((now - paceSince) / (double)System.Diagnostics.Stopwatch.Frequency, 2), drawn = Drawn - paceDrawnBase, skipped = Skipped - paceSkippedBase, pictures = n, presentHolds = PresentHolds,
+            var result = new { skipIdentical = SkipIdentical, seconds = Math.Round((now - paceSince) / (double)System.Diagnostics.Stopwatch.Frequency, 2), drawn = Drawn - paceDrawnBase, skipped = Skipped - paceSkippedBase, pictures = n, presentHolds = PresentHolds, cull = new { on = CullObjects, tested = CullTestedRows - paceCullTestedBase, culled = CulledRows - paceCulledBase }, objectPass = new { calls = ObjectPassCalls - paceObjectCallsBase, ms = Math.Round((ObjectCpuTicks - paceObjectTicksBase) * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 2) },
                 interval = new { mean = Math.Round(mean, 2), sd = Math.Round(sd, 2), p50 = Q(iv, .5), p95 = Q(iv, .95), p99 = Q(iv, .99), max = Q(iv, 1), over25 = iv.Count(v => v > 25), over33 = iv.Count(v => v > 33.4) },
                 latency = new { mean = la.Length > 0 ? Math.Round(la.Average(), 2) : 0, p50 = Q(la, .5), p95 = Q(la, .95), max = Q(la, 1) } };
-            if (reset) { paceCount = 0; paceDrawnBase = Drawn; paceSkippedBase = Skipped; paceSince = now; }
+            if (reset) { paceCount = 0; paceDrawnBase = Drawn; paceSkippedBase = Skipped; paceSince = now; paceCulledBase = CulledRows; paceCullTestedBase = CullTestedRows; paceObjectTicksBase = ObjectCpuTicks; paceObjectCallsBase = ObjectPassCalls; }
             return result;
         }
     }
@@ -1064,7 +1173,7 @@ internal sealed class NativeRenderer : IDisposable
             // The user's MCC AntiAliasing (composite.fxaa): the FXAA pass presents the composite (halo3-postprocess.js compose).
             p.Fxaa = c.TryGetProperty("fxaa", out var fx) && fx.ValueKind == JsonValueKind.True;
         }
-        lock (gate) postPending = p;
+        lock (gate) { postPending = p; if (!provisionalPending) normalPost = p; }
     }
     // A grading volume (16x16x16 RGBA8, the browser's halo3-final-composite gradingVolume output) for slot 0 or 1.
     public void SetGrading(int slot, byte[] rgba)
@@ -1094,7 +1203,7 @@ internal sealed class NativeRenderer : IDisposable
         {
             UiPhase = full ? "snapshot.full" : "snapshot";
             if (!full) return new { status = Status, frameError = FrameError, frameErrors = FrameErrors, frames = Frames, drawn = Drawn, skipped = Skipped, lastFrameMs = LastFrameMs, draws = DrawsPerFrame, views = ViewsDrawn, overlayDeferred = OverlayDeferred, cameraSet, clock = pendingClock, exposure = pendingExposure, meter = meterResults.ToArray(), hostMs = Bridge.TryGetValue("message", out var bm) ? Math.Round(bm.Last, 2) : -1, overlayItems = OverlayItemsDrawn, fpStores = fpStores.Count, fpFrames = fpFrames.Count, fpPictures = fpPictures.Count, fpCompose = new { tracks = fpComposedTracks, rows = fpComposedRows, missing = fpComposeMissing, ms = Math.Round(fpComposeMs, 3) }, hudFrames = hudFrames.Count, tileHud = TileHudLayersDrawn, tileFlashes = TileFlashesDrawn, tileShield = TileShieldLayersDrawn, pageTileHud = PageTileHudLayersDrawn, pageFrames = pageFrames.Count, fpDraws = FpDrawsPerFrame, rangeSkips = RangeSkips, fpGaps = fpGapCount, fpGapLast, fpHidden = fpHiddenCount, fpHiddenLast, hud =new { layers = hud.Current.LayerCount, runs = hud.Current.RunCount, textures = hud.Textures.Count, drawn = HudLayersDrawn, packets = hud.Packets, missing = hud.MissingCount }, pageHud = new { layers = pageHud.Current.LayerCount, runs = pageHud.Current.RunCount, textures = pageHud.Textures.Count, drawn = PageHudLayersDrawn, packets = pageHud.Packets, missing = pageHud.MissingCount }, record = RecordState, recordSaved = RecordSaved, particles = ParticleSystemsDrawn, particleRows = ParticleRowsDrawn, distortionRows = DistortionRowsDrawn, spriteDistortionRows = SpriteDistortionRows, distortionApplied = DistortionApplied, effects = EffectMeshesDrawn, effectVertices = EffectVerticesDrawn, shields = ShieldDrawsDrawn, scopePasses = ScopePassesDrawn, mapHidden = new { set = mapHidden.Count, skipped = MapPartsHidden }, scenarioProbeParts = ScenarioProbeParts, machineRanges = MachineRangesBound, machinesPosed = MachineRangesPosed, machineUploads = MachineUploads, machineError = MachineError,patchyFog = PatchyFogDraws, motionBlur = MotionBlurApplied, lensFlares = lensFlareResult, tileLensFlares = TileFlareResults(), flares = new { draws = LensFlareDraws, tests = LensFlareTests, results = LensFlareResults, textures = scene?.LensFlareTexturesLoaded ?? 0, error = scene?.LensFlareError }, decorators = new { sets = scene?.DecoratorSets.Count ?? 0, streams = scene?.DecoratorVertices != null, error = scene?.DecoratorError, binds = decoratorDraws }, simpleLights = SimpleLightsPerFrame, shadowJobs = ShadowJobsDrawn, shadowCasters = ShadowCasterDraws, transparents = new { entries = TransparentEntriesLast, runs = TransparentRunsLast, nativeSortParts = scene?.NativeSortParts ?? 0, objectNative = TransparentObjectNativeLast }, hudLdr = HudLdrLayersDrawn };
-            return new { status = Status, frameError = FrameError, frameErrors = FrameErrors, frames = Frames, lastFrameMs = LastFrameMs, draws = DrawsPerFrame, blinks = BlinkCount, blinkLog = BlinkSnapshot(), blinkError = BlinkError, fpGaps = fpGapCount, fpGapLog = FpGapSnapshot(), fpHidden = fpHiddenCount, fpHiddenLog = FpHiddenSnapshot(), fpVisLog = FpVisSnapshot(), fpComposeLog = FpComposeSnapshot(), width, height, record = RecordState, recordSaved = RecordSaved, scene = scene?.Directory, postReceived = post.Received, grading = new[] { gradingViews[0] != null, gradingViews[1] != null }, parts = scene?.Parts.Length ?? 0, materials = scene?.Materials.Length ?? 0, lighting = scene?.HasLighting ?? false, atlases = scene?.Atlases.Count ?? 0, texturesLoaded = scene?.TexturesLoaded ?? 0, texturesFailed = scene?.TexturesFailed ?? 0, textureErrors = scene?.TextureErrors.Take(8).ToArray(), cameraSet, clock = pendingClock, exposure = pendingExposure, ablate = AblateMask, profileExposure = post.Exposure, reflectionCubes = scene?.ReflectionCubes.Count ?? 0, terrainMaterials = scene?.Materials.Count(m => m.HasTerrain) ?? 0, probes = scene?.Probes.Count ?? 0, probeParts = scene?.Parts.Count(p => p.SingleProbe >= 0) ?? 0, transparents = new { entries = TransparentEntriesLast, runs = TransparentRunsLast, nativeSortParts = scene?.NativeSortParts ?? 0, objectNative = TransparentObjectNativeLast }, tangents = scene?.Tangents != null, normalMaps = scene?.Materials.Count(m => m.Normal != null) ?? 0, environmentMaterials = scene?.Materials.Count(m => m.HasEnvironment) ?? 0, meter = meterResults.ToArray(), hud = new { layers = hud.Current.LayerCount, runs = hud.Current.RunCount, textures = hud.Textures.Count, drawn = HudLayersDrawn, packets = hud.Packets, missing = hud.MissingCount }, pageHud = new { layers = pageHud.Current.LayerCount, runs = pageHud.Current.RunCount, textures = pageHud.Textures.Count, drawn = PageHudLayersDrawn, packets = pageHud.Packets, missing = pageHud.MissingCount }, exposureWeight = scene?.ExposureWeight != null, bridge = BridgeSnapshot(), objects = ObjectsSnapshot(), particles = ParticleSystemsDrawn, particleRows = ParticleRowsDrawn, distortionRows = DistortionRowsDrawn, spriteDistortionRows = SpriteDistortionRows, distortionApplied = DistortionApplied, simpleLights = SimpleLightsPerFrame, shadowJobs = ShadowJobsDrawn, shadowCasters = ShadowCasterDraws, shadows = shadowStatus };
+            return new { status = Status, frameError = FrameError, frameErrors = FrameErrors, frames = Frames, lastFrameMs = LastFrameMs, draws = DrawsPerFrame, hiddenDraws = HiddenDraws, heldDraws = HeldDraws, blinks = BlinkCount, blinkLog = BlinkSnapshot(), blinkError = BlinkError, fpGaps = fpGapCount, fpGapLog = FpGapSnapshot(), fpHidden = fpHiddenCount, fpHiddenLog = FpHiddenSnapshot(), fpVisLog = FpVisSnapshot(), fpComposeLog = FpComposeSnapshot(), width, height, record = RecordState, recordSaved = RecordSaved, scene = scene?.Directory, postReceived = post.Received, grading = new[] { gradingViews[0] != null, gradingViews[1] != null }, parts = scene?.Parts.Length ?? 0, materials = scene?.Materials.Length ?? 0, lighting = scene?.HasLighting ?? false, atlases = scene?.Atlases.Count ?? 0, texturesLoaded = scene?.TexturesLoaded ?? 0, texturesFailed = scene?.TexturesFailed ?? 0, objectTerrains = scene?.ObjectTerrains.Count ?? 0, objectTerrainsRefused = scene?.ObjectTerrainsRefused ?? 0, textureErrors = scene?.TextureErrors.Take(8).ToArray(), cameraSet, clock = pendingClock, exposure = pendingExposure, ablate = AblateMask, profileExposure = post.Exposure, reflectionCubes = scene?.ReflectionCubes.Count ?? 0, terrainMaterials = scene?.Materials.Count(m => m.HasTerrain) ?? 0, probes = scene?.Probes.Count ?? 0, probeParts = scene?.Parts.Count(p => p.SingleProbe >= 0) ?? 0, transparents = new { entries = TransparentEntriesLast, runs = TransparentRunsLast, nativeSortParts = scene?.NativeSortParts ?? 0, objectNative = TransparentObjectNativeLast }, tangents = scene?.Tangents != null, normalMaps = scene?.Materials.Count(m => m.Normal != null) ?? 0, environmentMaterials = scene?.Materials.Count(m => m.HasEnvironment) ?? 0, meter = meterResults.ToArray(), hud = new { layers = hud.Current.LayerCount, runs = hud.Current.RunCount, textures = hud.Textures.Count, drawn = HudLayersDrawn, packets = hud.Packets, missing = hud.MissingCount }, pageHud = new { layers = pageHud.Current.LayerCount, runs = pageHud.Current.RunCount, textures = pageHud.Textures.Count, drawn = PageHudLayersDrawn, packets = pageHud.Packets, missing = pageHud.MissingCount }, exposureWeight = scene?.ExposureWeight != null, bridge = BridgeSnapshot(), objects = ObjectsSnapshot(), particles = ParticleSystemsDrawn, particleRows = ParticleRowsDrawn, distortionRows = DistortionRowsDrawn, spriteDistortionRows = SpriteDistortionRows, distortionApplied = DistortionApplied, simpleLights = SimpleLightsPerFrame, shadowJobs = ShadowJobsDrawn, shadowCasters = ShadowCasterDraws, shadows = shadowStatus };
         }
     }
     // Diagnostics (renderer-memory, 11-28 VRAM/RAM session): where the host's private bytes are. The managed heap
@@ -1254,7 +1363,7 @@ internal sealed class NativeRenderer : IDisposable
             lighting = null; lightingResources = null; lightingLoad = null; lightingDirectory = null; LightingState = "idle"; lightingError = null;
             return loading = Task.Run(() =>
             {
-                try { var loaded = ReadScene(directory); lock (gate) { if (scene != null) retiredScenes.Add(scene); scene = loaded; Status = "ready"; } }
+                try { var loaded = ReadScene(directory); textureFileBuffer = null; lock (gate) { if (scene != null) retiredScenes.Add(scene); scene = loaded; Status = "ready"; } EnsureLightingLoaded(false); }
                 catch (Exception e) { lock (gate) Status = "scene error: " + e.Message; }
                 Invalidate();
             });
@@ -1422,23 +1531,13 @@ internal sealed class NativeRenderer : IDisposable
                         if (direction == null || intensity == null || !probe.TryGetProperty("shHalf", out var shHalf) || shHalf.ValueKind != JsonValueKind.Array) continue;
                         var sh = new List<float[]>(); foreach (var channel in shHalf.EnumerateArray()) { var words = Floats(channel); if (words.Length != 9) break; var c = new float[9]; for (int k = 0; k < 9; k++) c[k] = Half((int)words[k]); sh.Add(c); }
                         if (sh.Count != 3) continue;
-                        var packet = new float[48]; float sqrt3 = (float)Math.Sqrt(3);
-                        packet[0] = sh[0][0]; packet[1] = sh[1][0]; packet[2] = sh[2][0]; packet[3] = 0;
-                        for (int color = 0; color < 3; color++)
-                        {
-                            var c = sh[color]; float quadratic = sqrt3 * c[6];
-                            packet[4 + color * 4] = c[3]; packet[5 + color * 4] = c[1]; packet[6 + color * 4] = -c[2]; packet[7 + color * 4] = 0;
-                            packet[16 + color * 4] = -c[4]; packet[17 + color * 4] = c[5]; packet[18 + color * 4] = c[7]; packet[19 + color * 4] = 0;
-                            packet[28 + color * 4] = -c[8]; packet[29 + color * 4] = c[8]; packet[30 + color * 4] = -quadratic; packet[31 + color * 4] = quadratic;
-                        }
-                        for (int k = 0; k < 3; k++) { packet[40 + k] = direction[k]; packet[44 + k] = intensity[k]; }
-                        packet[43] = 1; packet[47] = 1;
-                        if (packet.All(v => !float.IsNaN(v) && !float.IsInfinity(v))) result.Probes[current] = packet;
+                        var packet = ProbePacket(sh, direction, intensity); if (packet != null) result.Probes[current] = packet;
                     }
                 }
             }
         }
         catch (Exception e) { if (result.TextureErrors.Count < 32) result.TextureErrors.Add("single probes: " + e.Message); }
+        byte[]? lightStream = null; // kept for the sky parts' routes below
         // Baked lighting (mcc-baked-diffuse/v1): 18 floats a vertex = light uv + route, sh0..sh3, intensity; ranges decode
         // the atlas texels; each atlas = 8 coefficient layers + 2 intensity layers (RGBA8 PNG).
         if (root.TryGetProperty("lighting", out var lighting) && lighting.ValueKind == JsonValueKind.Object && lighting.GetProperty("schema").GetString() == "mcc-baked-diffuse/v1")
@@ -1450,7 +1549,7 @@ internal sealed class NativeRenderer : IDisposable
                 var bytes = File.ReadAllBytes(file);
                 if (bytes.Length == result.VertexCount * 72)
                 {
-                    result.Lighting = Buffer.Create(dev, BindFlags.VertexBuffer, bytes); result.Resources.Add(result.Lighting); result.HasLighting = true;
+                    result.Lighting = Buffer.Create(dev, BindFlags.VertexBuffer, bytes); result.Resources.Add(result.Lighting); result.HasLighting = true; lightStream = bytes;
                     result.LightRanges = new Vector4(ranges[0], ranges[1], ranges[2], ranges[3]); result.IntensityRange = ranges[4];
                     if (lighting.TryGetProperty("atlases", out var atlases) && atlases.ValueKind == JsonValueKind.Array)
                         foreach (var atlas in atlases.EnumerateArray())
@@ -1546,11 +1645,58 @@ internal sealed class NativeRenderer : IDisposable
             if (!cubeBindings.TryGetValue(tag!, out var meta)) { result.OwnCubesMissing++; if (result.TextureErrors.Count < 32) result.TextureErrors.Add("environment cube " + tag + ": not exported"); return null; }
             return OwnCubeFrom(meta, tag!);
         }
+        // Terrain constants (browser bindTerrain): morph / dynamic_morph blending, the active layers (material_i not off), the map slots by
+        // name, each map's transform and addressing, the per-layer lighting (diffuse coefficient for the specular variants, specular
+        // coefficient, power, fresnel steepness), specular contributions (analytical, area, environment, variant flag) and specular tint
+        // (+ albedo blend). Shared by map terrain (scene.json materials[].terrain, resource.url) and object terrain shaders
+        // (query-object-bindings.json rmtr materials, resource.file). Sets material.HasTerrain / TerrainMaps / TerrainConstants.
+        bool TerrainConstantsFrom(Material material, Dictionary<string, string> options, Dictionary<string, float[]> args, string blending, IEnumerable<JsonElement> terrainMaps, string urlProperty)
+        {
+            float Scalar(string name, float fallback) => args.TryGetValue(name, out var v) && v.Length >= 1 ? v[0] : fallback;
+            var constants = new float[TerrainConstantFloats]; var active = new float[4]; int activeCount = 0;
+            for (int i = 0; i < 4; i++) { active[i] = options.TryGetValue("material_" + i, out var v) && v != "off" ? 1 : 0; activeCount += (int)active[i]; }
+            var slotOf = new Dictionary<string, int>(StringComparer.Ordinal) { ["blend_map"] = 0 };
+            for (int i = 0; i < 4; i++) { slotOf["base_map_m_" + i] = 1 + i * 4; slotOf["detail_map_m_" + i] = 2 + i * 4; slotOf["bump_map_m_" + i] = 3 + i * 4; slotOf["detail_bump_m_" + i] = 4 + i * 4; }
+            var present = new bool[17]; bool valid = activeCount > 0;
+            foreach (var map in terrainMaps)
+            {
+                var name = map.TryGetProperty("name", out var mn) ? mn.GetString() ?? "" : ""; if (!slotOf.TryGetValue(name, out var slot)) continue;
+                if (!map.TryGetProperty("resource", out var resource) || resource.ValueKind != JsonValueKind.Object) continue;
+                var url = resource.TryGetProperty(urlProperty, out var ru) ? ru.GetString() ?? "" : ""; var gamma = GammaOr(resource, 1);
+                material.TerrainMaps[slot] = TextureFor(url, out _, gamma != 1); present[slot] = material.TerrainMaps[slot] != null;
+                var transform = map.TryGetProperty("transform", out var tr) ? Floats(tr) : new float[] { 1, 1, 0, 0 }; if (transform.Length < 4) transform = new float[] { 1, 1, 0, 0 };
+                Array.Copy(transform, 0, constants, slot * 4, 4);
+                float addressU = map.TryGetProperty("addressU", out var au) ? Num(au, 0) : 0, addressV = map.TryGetProperty("addressV", out var av) ? Num(av, 0) : 0, filter = map.TryGetProperty("filter", out var fi) ? Num(fi, 0) : 0;
+                if (addressU > 5 || addressV > 5 || filter > 6) valid = false;
+                constants[68 + slot * 4] = addressU; constants[68 + slot * 4 + 1] = addressV; constants[68 + slot * 4 + 2] = filter; constants[68 + slot * 4 + 3] = gamma != 1 ? 1 : 0;
+            }
+            if (!present[0] && activeCount != 1) valid = false;
+            for (int i = 0; i < 4 && valid; i++)
+            {
+                var variant = options.TryGetValue("material_" + i, out var v) ? v : "off"; bool spec = variant.StartsWith("diffuse_plus_specular", StringComparison.Ordinal);
+                for (int c = 0; c < 4; c++) constants[136 + i * 4 + c] = present[1 + i * 4 + c] ? 1 + i * 4 + c : -1;
+                if (active[i] > 0 && (!present[1 + i * 4] || !present[3 + i * 4] || (!present[2 + i * 4] && variant != "diffuse_plus_specular_plus_self_illum"))) valid = false;
+                constants[152 + i * 4] = spec ? Scalar("diffuse_coefficient_m_" + i, 1) : 1; constants[152 + i * 4 + 1] = Scalar("specular_coefficient_m_" + i, 0); constants[152 + i * 4 + 2] = Scalar("specular_power_m_" + i, 1); constants[152 + i * 4 + 3] = Scalar("fresnel_curve_steepness_m_" + i, 5);
+                constants[168 + i * 4] = Scalar("analytical_specular_contribution_m_" + i, 0); constants[168 + i * 4 + 1] = Scalar("area_specular_contribution_m_" + i, 0); constants[168 + i * 4 + 2] = Scalar("environment_specular_contribution_m_" + i, 0); constants[168 + i * 4 + 3] = spec ? 1 : 0;
+                var specTint = args.TryGetValue("specular_tint_m_" + i, out var st) && st.Length >= 3 ? st : new float[] { 1, 1, 1 };
+                constants[184 + i * 4] = specTint[0]; constants[184 + i * 4 + 1] = specTint[1]; constants[184 + i * 4 + 2] = specTint[2]; constants[184 + i * 4 + 3] = Scalar("albedo_specular_tint_blend_m_" + i, 0);
+            }
+            if (valid)
+            {
+                Array.Copy(active, 0, constants, 200, 4);
+                constants[204] = Scalar("global_albedo_tint", 1); constants[205] = activeCount < 4 ? 1 : 0; constants[206] = present[0] ? 0 : -1; constants[207] = blending == "dynamic_morph" ? 1 : 0;
+                var dynamicMaterial = args.TryGetValue("dynamic_material", out var dm) && dm.Length >= 4 ? dm : new float[] { 0, 0, 0, 0 }; Array.Copy(dynamicMaterial, 0, constants, 208, 4);
+                constants[212] = Scalar("transition_sharpness", 1); constants[213] = Scalar("transition_threshold", 0);
+                material.HasTerrain = true; material.TerrainConstants = constants; material.PhongMode = 0;
+                return true;
+            }
+            return false;
+        }
         var list = new List<Material>();
         foreach (var m in root.GetProperty("materials").EnumerateArray())
         {
             var material = new Material { Name = m.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "", Opaque = !m.TryGetProperty("alphaMode", out var a) || a.GetString() is "opaque" or "clip" };
-            material.AlphaMode = m.TryGetProperty("alphaMode", out var alphaModeValue) ? (alphaModeValue.GetString() switch { "clip" => 1, "blend" => 2, "pre_multiplied" => 3, "additive" => 4, _ => 0 }) : 0;
+            material.AlphaMode = m.TryGetProperty("alphaMode", out var alphaModeValue) ? (alphaModeValue.GetString() switch { "clip" => 1, "blend" => 2, "pre_multiplied" => 3, "additive" => 4, "multiply" => 5, "double_multiply" => 6, _ => 0 }) : 0;
             if (m.TryGetProperty("alphaCutoff", out var alphaCutoffValue) && alphaCutoffValue.ValueKind == JsonValueKind.Number) material.AlphaCutoff = (float)alphaCutoffValue.GetDouble();
             if (m.TryGetProperty("decoratorSet", out var decoratorSetValue) && decoratorSetValue.ValueKind == JsonValueKind.Number) material.DecoratorSet = decoratorSetValue.GetInt32();
             string? albedoOption = null, materialModel = null, specularMask = null, bumpMapping = null, environmentMapping = null, selfIllumination = null, sourceTag = null; bool hasParameters = false;
@@ -1720,41 +1866,8 @@ internal sealed class NativeRenderer : IDisposable
             if (m.TryGetProperty("terrain", out var terrain) && terrain.ValueKind == JsonValueKind.Object && terrain.TryGetProperty("maps", out var terrainMaps) && terrainMaps.ValueKind == JsonValueKind.Array
                 && options.TryGetValue("blending", out var blending) && (blending == "morph" || blending == "dynamic_morph"))
             {
-                var constants = new float[TerrainConstantFloats]; var active = new float[4]; int activeCount = 0;
-                for (int i = 0; i < 4; i++) { active[i] = options.TryGetValue("material_" + i, out var v) && v != "off" ? 1 : 0; activeCount += (int)active[i]; }
-                var slotOf = new Dictionary<string, int>(StringComparer.Ordinal) { ["blend_map"] = 0 };
-                for (int i = 0; i < 4; i++) { slotOf["base_map_m_" + i] = 1 + i * 4; slotOf["detail_map_m_" + i] = 2 + i * 4; slotOf["bump_map_m_" + i] = 3 + i * 4; slotOf["detail_bump_m_" + i] = 4 + i * 4; }
-                var present = new bool[17]; bool valid = activeCount > 0;
-                foreach (var map in terrainMaps.EnumerateArray())
+                if (TerrainConstantsFrom(material, options, args, blending, terrainMaps.EnumerateArray(), "url"))
                 {
-                    var name = map.TryGetProperty("name", out var mn) ? mn.GetString() ?? "" : ""; if (!slotOf.TryGetValue(name, out var slot)) continue;
-                    if (!map.TryGetProperty("resource", out var resource) || resource.ValueKind != JsonValueKind.Object) continue;
-                    var url = resource.TryGetProperty("url", out var ru) ? ru.GetString() ?? "" : ""; var gamma = GammaOr(resource, 1);
-                    material.TerrainMaps[slot] = TextureFor(url, out _, gamma != 1); present[slot] = material.TerrainMaps[slot] != null;
-                    var transform = map.TryGetProperty("transform", out var tr) ? Floats(tr) : new float[] { 1, 1, 0, 0 }; if (transform.Length < 4) transform = new float[] { 1, 1, 0, 0 };
-                    Array.Copy(transform, 0, constants, slot * 4, 4);
-                    float addressU = map.TryGetProperty("addressU", out var au) ? Num(au, 0) : 0, addressV = map.TryGetProperty("addressV", out var av) ? Num(av, 0) : 0, filter = map.TryGetProperty("filter", out var fi) ? Num(fi, 0) : 0;
-                    if (addressU > 5 || addressV > 5 || filter > 6) valid = false;
-                    constants[68 + slot * 4] = addressU; constants[68 + slot * 4 + 1] = addressV; constants[68 + slot * 4 + 2] = filter; constants[68 + slot * 4 + 3] = gamma != 1 ? 1 : 0;
-                }
-                if (!present[0] && activeCount != 1) valid = false;
-                for (int i = 0; i < 4 && valid; i++)
-                {
-                    var variant = options.TryGetValue("material_" + i, out var v) ? v : "off"; bool spec = variant.StartsWith("diffuse_plus_specular", StringComparison.Ordinal);
-                    for (int c = 0; c < 4; c++) constants[136 + i * 4 + c] = present[1 + i * 4 + c] ? 1 + i * 4 + c : -1;
-                    if (active[i] > 0 && (!present[1 + i * 4] || !present[3 + i * 4] || (!present[2 + i * 4] && variant != "diffuse_plus_specular_plus_self_illum"))) valid = false;
-                    constants[152 + i * 4] = spec ? Scalar("diffuse_coefficient_m_" + i, 1) : 1; constants[152 + i * 4 + 1] = Scalar("specular_coefficient_m_" + i, 0); constants[152 + i * 4 + 2] = Scalar("specular_power_m_" + i, 1); constants[152 + i * 4 + 3] = Scalar("fresnel_curve_steepness_m_" + i, 5);
-                    constants[168 + i * 4] = Scalar("analytical_specular_contribution_m_" + i, 0); constants[168 + i * 4 + 1] = Scalar("area_specular_contribution_m_" + i, 0); constants[168 + i * 4 + 2] = Scalar("environment_specular_contribution_m_" + i, 0); constants[168 + i * 4 + 3] = spec ? 1 : 0;
-                    var specTint = args.TryGetValue("specular_tint_m_" + i, out var st) && st.Length >= 3 ? st : new float[] { 1, 1, 1 };
-                    constants[184 + i * 4] = specTint[0]; constants[184 + i * 4 + 1] = specTint[1]; constants[184 + i * 4 + 2] = specTint[2]; constants[184 + i * 4 + 3] = Scalar("albedo_specular_tint_blend_m_" + i, 0);
-                }
-                if (valid)
-                {
-                    Array.Copy(active, 0, constants, 200, 4);
-                    constants[204] = Scalar("global_albedo_tint", 1); constants[205] = activeCount < 4 ? 1 : 0; constants[206] = present[0] ? 0 : -1; constants[207] = blending == "dynamic_morph" ? 1 : 0;
-                    var dynamicMaterial = args.TryGetValue("dynamic_material", out var dm) && dm.Length >= 4 ? dm : new float[] { 0, 0, 0, 0 }; Array.Copy(dynamicMaterial, 0, constants, 208, 4);
-                    constants[212] = Scalar("transition_sharpness", 1); constants[213] = Scalar("transition_threshold", 0);
-                    material.HasTerrain = true; material.TerrainConstants = constants; material.PhongMode = 0;
                     if (options.TryGetValue("environment_map", out var terrainEnv) && terrainEnv == "dynamic" && args.ContainsKey("env_tint_color") && args.ContainsKey("env_roughness_scale"))
                     { material.HasEnvironment = true; material.EnvironmentTint = Vec3("env_tint_color"); material.EnvironmentScale = new Vector2(0, Scalar("env_roughness_scale", 1)); }
                     // Terrain environment_map per_pixel (browser terrainCubes: the cube travels with the terrain record).
@@ -1767,6 +1880,78 @@ internal sealed class NativeRenderer : IDisposable
         }
         cubeDocument?.Dispose();
         result.Materials = list.ToArray();
+        // Object terrain shaders (rmtr on render models, e.g. Sandbox forge blocks stone_box_objects): query-object-bindings.json
+        // materials of group rmtr, keyed by their shader tag id (the page sends it in record word 4 with MATERIAL_FLAG terrain 8192).
+        // The same terrain constants as the map's; the object pass shades them by terrain_fx static_sh with the object's probe.
+        try
+        {
+            var objectBindingsPath = Path.Combine(directory, "query-object-bindings.json");
+            if (File.Exists(objectBindingsPath))
+            {
+                using var objectBindings = JsonDocument.Parse(File.ReadAllText(objectBindingsPath));
+                if (objectBindings.RootElement.TryGetProperty("materials", out var boundMaterials) && boundMaterials.ValueKind == JsonValueKind.Array)
+                    foreach (var bound in boundMaterials.EnumerateArray())
+                    {
+                        if (!bound.TryGetProperty("tagId", out var tagIdValue) || tagIdValue.ValueKind != JsonValueKind.Number || !bound.TryGetProperty("binding", out var binding) || binding.ValueKind != JsonValueKind.Object) continue;
+                        if (!binding.TryGetProperty("sourceGroup", out var group) || group.ValueKind != JsonValueKind.String || (group.GetString() ?? "").Trim() != "rmtr") continue;
+                        if (!bound.TryGetProperty("textures", out var boundTextures) || boundTextures.ValueKind != JsonValueKind.Array) continue;
+                        var terrainOptions = new Dictionary<string, string>(StringComparer.Ordinal); var terrainArgs = new Dictionary<string, float[]>(StringComparer.Ordinal);
+                        if (binding.TryGetProperty("categories", out var cats) && cats.ValueKind == JsonValueKind.Array) foreach (var c in cats.EnumerateArray()) if (c.TryGetProperty("name", out var cn) && c.TryGetProperty("value", out var cv)) terrainOptions[cn.GetString() ?? ""] = cv.GetString() ?? "";
+                        if (binding.TryGetProperty("arguments", out var targs) && targs.ValueKind == JsonValueKind.Array) foreach (var arg in targs.EnumerateArray()) if (arg.TryGetProperty("name", out var an) && arg.TryGetProperty("value", out var av)) terrainArgs[an.GetString() ?? ""] = Floats(av);
+                        if (!terrainOptions.TryGetValue("blending", out var objectBlending) || (objectBlending != "morph" && objectBlending != "dynamic_morph")) { result.ObjectTerrainsRefused++; continue; }
+                        var terrainMaterial = new Material { Name = bound.TryGetProperty("tag", out var tn) ? tn.GetString() ?? "" : "" };
+                        if (!TerrainConstantsFrom(terrainMaterial, terrainOptions, terrainArgs, objectBlending, boundTextures.EnumerateArray(), "file")) { result.ObjectTerrainsRefused++; continue; }
+                        // environment_map per_pixel: the material's own cube (calc_environment_map_per_pixel_ps), bound for the draw in place of t15.
+                        if (terrainOptions.TryGetValue("environment_map", out var objectEnv) && objectEnv == "per_pixel")
+                            foreach (var tex in boundTextures.EnumerateArray()) if (tex.TryGetProperty("name", out var texName) && texName.GetString() == "environment_map" && tex.TryGetProperty("resource", out var cubeResource)) { terrainMaterial.OwnCube = OwnCubeFrom(cubeResource, terrainMaterial.Name); break; }
+                        result.ObjectTerrains[tagIdValue.GetInt32()] = terrainMaterial;
+                    }
+            }
+        }
+        catch (Exception e) { if (result.TextureErrors.Count < 32) result.TextureErrors.Add("object terrain: " + e.Message); }
+        // The light of a sky section that carries no vertex radiance stream (light route 0). The sky is an object in the game: its
+        // light record is its own render model's SH (halo3.dll 28C363..28C497: scenery, object flag +0x15C bit 2 -> render model +0xF4 /
+        // +0x134 / +0x174, dominant light from 22B560), and a section without the stream draws through the single-probe entry point
+        // with its whole material model. scene.json lightingSpatial.skyFallback.skies carries that SH per scenario sky; the part's
+        // "model" names the render model. Sections with the stream keep static_per_vertex_color (the stream x albedo).
+        var skyProbes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (root.TryGetProperty("lightingSpatial", out var skySpatial) && skySpatial.ValueKind == JsonValueKind.Object && skySpatial.TryGetProperty("skyFallback", out var skyFallback) && skyFallback.ValueKind == JsonValueKind.Object
+                && skyFallback.TryGetProperty("skies", out var skies) && skies.ValueKind == JsonValueKind.Array)
+                foreach (var entry in skies.EnumerateArray())
+                {
+                    if (entry.ValueKind != JsonValueKind.Object || !entry.TryGetProperty("renderModel", out var skyModel) || skyModel.ValueKind != JsonValueKind.String || skyProbes.ContainsKey(skyModel.GetString()!) || !entry.TryGetProperty("sh", out var shValue) || shValue.ValueKind != JsonValueKind.Array) continue;
+                    var sh = shValue.EnumerateArray().Select(Floats).ToArray(); if (sh.Length != 3 || sh.Any(c => c.Length != 9)) continue;
+                    var light = Probes.ExpandFullSh(sh); var packet = ProbePacket(light.Sh, light.Direction, light.Intensity); if (packet == null) continue;
+                    int index = SkyProbeBase + skyProbes.Count; result.Probes[index] = packet; skyProbes[skyModel.GetString()!] = index;
+                }
+        }
+        catch (Exception e) { if (result.TextureErrors.Count < 32) result.TextureErrors.Add("sky light: " + e.Message); }
+        // The sky's blended layers sort as the parts of one object (halo3_tag_test 0x140937407 -> 0x140931AC0, the rule of
+        // slice/render-model-sorting.js): point = the part's sorting position, or the model's zero point for a mesh flagged
+        // UseRegionIndexForSorting, and key = -(view depth + 0.1 x region index). Every sky mesh of the multiplayer maps carries the
+        // flag, so the layers have one fixed order, the highest region first, whatever the camera looks at. Tables: scene.json
+        // renderModelSorting. With the layers' bounds centres (until 12-13) Blackout's water was drawn over its ice from half of the
+        // directions.
+        var skyOrders = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        if (root.TryGetProperty("renderModelSorting", out var sortTable) && sortTable.ValueKind == JsonValueKind.Object && sortTable.TryGetProperty("models", out var sortModels) && sortModels.ValueKind == JsonValueKind.Array)
+            foreach (var m in sortModels.EnumerateArray()) if (m.TryGetProperty("tag", out var sortTag) && sortTag.ValueKind == JsonValueKind.String) skyOrders[sortTag.GetString()!] = m;
+        bool SkyOrder(JsonElement p, Part part)
+        {
+            if (!p.TryGetProperty("model", out var modelName) || modelName.ValueKind != JsonValueKind.String || !skyOrders.TryGetValue(modelName.GetString()!, out var model) || !p.TryGetProperty("scenarioMesh", out var meshValue) || meshValue.ValueKind != JsonValueKind.Number) return false;
+            if (!model.TryGetProperty("regions", out var regions) || regions.ValueKind != JsonValueKind.Array || !model.TryGetProperty("meshes", out var meshes) || meshes.ValueKind != JsonValueKind.Array) return false;
+            int mesh = meshValue.GetInt32(), region = -1, r = 0; var meshRows = meshes.EnumerateArray().ToArray(); if (mesh < 0 || mesh >= meshRows.Length) return false;
+            foreach (var entry in regions.EnumerateArray())
+            {
+                if (entry.TryGetProperty("permutations", out var permutations) && permutations.ValueKind == JsonValueKind.Array)
+                    foreach (var q in permutations.EnumerateArray()) { int first = q.GetProperty("mesh").GetInt32(), count = Math.Max(1, q.GetProperty("count").GetInt32()); if (first >= 0 && mesh >= first && mesh < first + count) { region = r; break; } }
+                if (region >= 0) break; r++;
+            }
+            // A mesh that sorts by its part position keeps the caller's point: none of the maps' skies has one.
+            if (region < 0 || !meshRows[mesh].TryGetProperty("regionSort", out var regionSort) || regionSort.ValueKind != JsonValueKind.True) return false;
+            part.Centre = Vector3.Zero; part.SortBias = 0.1f * region; return true;
+        }
         var parts = new List<Part>();
         int sourcePartIndex = -1;
         foreach (var p in root.GetProperty("parts").EnumerateArray())
@@ -1779,6 +1964,17 @@ internal sealed class NativeRenderer : IDisposable
             if (part.Count > 0 && part.Start >= 0 && part.Start + part.Count <= result.IndexCount)
             {
                 part.SourceIndex = sourcePartIndex; parts.Add(part);
+                if (part.Sky && lightStream != null && p.TryGetProperty("model", out var partModel) && partModel.ValueKind == JsonValueKind.String && skyProbes.TryGetValue(partModel.GetString()!, out var skyProbe))
+                {
+                    int first = BitConverter.ToInt32(indices, part.Start * 4);
+                    if (first >= 0 && first < result.VertexCount && BitConverter.ToSingle(lightStream, first * 72 + 8) < 0.5f) 
+                    {
+                        // Its dynamic environment map is the default cube: the sky branch of 28C2C4 fills the light and jumps over the cube
+                        // pick (2B6BC8), so the record keeps 2779B0's index -1, for which 288304 binds default_dynamic_cube_map.
+                        part.SingleProbe = skyProbe; part.ReflectionCube = -1; result.SkyProbeParts++;
+                    }
+                }
+                if (part.Sky && SkyOrder(p, part)) continue;
                 // Its sort position for the transparent list (DrawTransparents): the engine's point when the scene carries it
                 // (extractor SortPositions, "cluster transparents" 0x1408E1F20: the part's part-sorting-position entry, else the
                 // origin for a cluster part / the instance origin for an instance part, bias 0); older scenes: the centre of its
@@ -1844,6 +2040,22 @@ internal sealed class NativeRenderer : IDisposable
         var srv = new ShaderResourceView(dev, texture); resources.Add(srv); return srv;
     }
     // Textures of the cache: DDS with a DX10 header (BC1/BC2/BC3/BGRA8 with mips) and PNG (decoded by the framework, mips generated).
+    // A light probe (SH9 per colour, dominant direction and intensity) as the actor lighting upload (halo3-actor-lighting.js pack).
+    private static float[]? ProbePacket(IReadOnlyList<float[]> sh, float[] direction, float[] intensity)
+    {
+        var packet = new float[48]; float sqrt3 = (float)Math.Sqrt(3);
+        packet[0] = sh[0][0]; packet[1] = sh[1][0]; packet[2] = sh[2][0]; packet[3] = 0;
+        for (int color = 0; color < 3; color++)
+        {
+            var c = sh[color]; float quadratic = sqrt3 * c[6];
+            packet[4 + color * 4] = c[3]; packet[5 + color * 4] = c[1]; packet[6 + color * 4] = -c[2]; packet[7 + color * 4] = 0;
+            packet[16 + color * 4] = -c[4]; packet[17 + color * 4] = c[5]; packet[18 + color * 4] = c[7]; packet[19 + color * 4] = 0;
+            packet[28 + color * 4] = -c[8]; packet[29 + color * 4] = c[8]; packet[30 + color * 4] = -quadratic; packet[31 + color * 4] = quadratic;
+        }
+        for (int k = 0; k < 3; k++) { packet[40 + k] = direction[k]; packet[44 + k] = intensity[k]; }
+        packet[43] = 1; packet[47] = 1;
+        return packet.All(v => !float.IsNaN(v) && !float.IsInfinity(v)) ? packet : null;
+    }
     private static float Half(int bits)
     {
         int sign = (bits & 32768) != 0 ? -1 : 1, exponent = (bits >> 10) & 31, mantissa = bits & 1023;
@@ -2038,8 +2250,22 @@ internal sealed class NativeRenderer : IDisposable
     private ShaderResourceView? LoadTexture(Device dev, string path, List<IDisposable> resources, bool srgb = false)
     {
         if (!File.Exists(path)) return null;
-        if (path.EndsWith(".dds", StringComparison.OrdinalIgnoreCase)) return LoadDds(dev, File.ReadAllBytes(path), resources, srgb);
-        using var bitmap = new System.Drawing.Bitmap(path);
+        // LocalBitmaps.Ensure touches a cached PNG's write time (a write handle) when the page asks for it,
+        // often while this loads the same file. Bitmap(path) and File.ReadAllBytes share reads only, so
+        // that overlap failed with a sharing violation and the material stayed white for the session.
+        // The bytes go into one reused buffer: a scene reads ~800 MB of textures, and a new large array for each one made
+        // the collector stop the window and frame threads again and again.
+        byte[]? fileBytes = null; int fileLength;
+        try
+        {
+        using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            fileLength = checked((int)input.Length); fileBytes = Interlocked.Exchange(ref textureFileBuffer, null); if (fileBytes == null || fileBytes.Length < fileLength) fileBytes = new byte[Math.Max(fileLength, 1 << 20)]; int read = 0;
+            while (read < fileLength) { int n = input.Read(fileBytes, read, fileLength - read); if (n <= 0) throw new IOException("texture file ended early"); read += n; }
+        }
+        if (path.EndsWith(".dds", StringComparison.OrdinalIgnoreCase)) return LoadDds(dev, fileBytes, fileLength, resources, srgb);
+        using var fileStream = new MemoryStream(fileBytes, 0, fileLength, false);
+        using var bitmap = new System.Drawing.Bitmap(fileStream);
         int w = bitmap.Width, h = bitmap.Height;
         var data = bitmap.LockBits(new System.Drawing.Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         try
@@ -2049,10 +2275,13 @@ internal sealed class NativeRenderer : IDisposable
             lock (gpuGate) lock (gate) { context!.UpdateSubresource(new DataBox(data.Scan0, data.Stride, 0), texture, 0); var srv = new ShaderResourceView(dev, texture); resources.Add(srv); context.GenerateMips(srv); return srv; }
         }
         finally { bitmap.UnlockBits(data); }
+        }
+        finally { if (fileBytes != null) textureFileBuffer = fileBytes; }
     }
-    private static ShaderResourceView? LoadDds(Device dev, byte[] bytes, List<IDisposable> resources, bool srgb = false)
+    private static byte[]? textureFileBuffer;
+    private static ShaderResourceView? LoadDds(Device dev, byte[] bytes, int length, List<IDisposable> resources, bool srgb = false)
     {
-        if (bytes.Length < 128 || BitConverter.ToUInt32(bytes, 0) != 0x20534444) throw new IOException("not a DDS file");
+        if (length < 128 || BitConverter.ToUInt32(bytes, 0) != 0x20534444) throw new IOException("not a DDS file");
         int height = BitConverter.ToInt32(bytes, 12), width = BitConverter.ToInt32(bytes, 16), mips = Math.Max(1, BitConverter.ToInt32(bytes, 28));
         var fourCC = BitConverter.ToUInt32(bytes, 84); int offset = 128; Format format;
         if (fourCC == 0x30315844) { format = (Format)BitConverter.ToInt32(bytes, 128); offset = 148; }
@@ -2069,7 +2298,7 @@ internal sealed class NativeRenderer : IDisposable
             {
                 int pitch, rows;
                 if (blockBytes > 0) { pitch = Math.Max(1, (w + 3) / 4) * blockBytes; rows = Math.Max(1, (h + 3) / 4); } else { pitch = w * 4; rows = h; }
-                if (at + pitch * rows > bytes.Length) { mips = i; break; }
+                if (at + pitch * rows > length) { mips = i; break; }
                 boxes[i] = new DataBox(handle.AddrOfPinnedObject() + at, pitch, 0); at += pitch * rows; w = Math.Max(1, w / 2); h = Math.Max(1, h / 2);
             }
             if (mips == 0) throw new IOException("DDS data shorter than its header");
@@ -2298,10 +2527,13 @@ float3 sourceDiffuse(float3 n, float3 P, float3 LM, float3 C0, float3 C1, float3
   float3 direction = float3(-dot(c3, luma), -dot(c1, luma), dot(c2, luma)); direction = length(direction) > 1e-8 ? normalize(direction) : float3(0, 0, 0);
   // Single probe (browser singleProbeEnabled): the packet's SH terms, dominant direction and intensity replace the lightmap's.
   if (probe) { c0 = probeLighting[0].rgb; c1 = float3(probeLighting[1].y, probeLighting[2].y, probeLighting[3].y); c2 = -float3(probeLighting[1].z, probeLighting[2].z, probeLighting[3].z); c3 = float3(probeLighting[1].x, probeLighting[2].x, probeLighting[3].x); direction = probeDirection.xyz; intensity = probeIntensity.xyz; }
-  // GPU simple lights (browser local-scene.js: not for terrain, glass or no_dynamic_lights materials): the model's specular power.
+  // GPU simple lights (not for glass or no_dynamic_lights materials): the model's specular power. Terrain (H3EK terrain_fx
+  // static_lighting_shared_ps) runs calc_simple_lights_analytical at the blended specular.power: its diffuse joins the SH diffuse
+  // before albedo x diffuse_coefficient, its specular joins the analytic lobe x specular.analytical.
   float3 simpleDiffuse = float3(0, 0, 0), simpleSpecular = float3(0, 0, 0);
-  if (simpleLightCount.x > 0 && !noDynamicLights && phongMode != 3 && phongMode != 4) { float3 sv = normalize(eyeExposure.xyz - P); float power = 1.0;
-    if (phongMode == 1) power = lerp(phongPower.x, phongPower.y, pow(saturate(1.0 - dot(n, sv)), phongPower.z));
+  if (simpleLightCount.x > 0 && !noDynamicLights && phongMode != 4) { float3 sv = normalize(eyeExposure.xyz - P); float power = 1.0;
+    if (phongMode == 3) power = terrainSpec.w;
+    else if (phongMode == 1) power = lerp(phongPower.x, phongPower.y, pow(saturate(1.0 - dot(n, sv)), phongPower.z));
     else if (phongMode == 2) power = normalTint.w == 0.0 ? 0.0 : 0.27291 * pow(normalTint.w, -2.1973);
     else if (phongMode == 5) power = cookParameters.w == 0.0 ? 0.0 : 0.27291 * pow(cookParameters.w, -2.1973);
     simpleLightTerms(P, n, reflect(-sv, n), power, simpleDiffuse, simpleSpecular); }
@@ -2313,7 +2545,7 @@ float3 sourceDiffuse(float3 n, float3 P, float3 LM, float3 C0, float3 C1, float3
     float3 area = float3(c0.r * 0.4231425, c0.r * 0.4231425, c0.r * 0.4231425) - 0.3805236 * (c3 * r.x + c1 * r.y - c2 * r.z);
     if (probe) area -= 0.4018891 * probeQuadraticA(r) + 0.2009446 * probeQuadraticB(r);
     if (((int)ablate.x & 128) != 0) analytic = float3(0, 0, 0); if (((int)ablate.x & 256) != 0) area = float3(0, 0, 0);
-    specular = mask * tint * (max(analytic, 0.0) * terrainSpec.x + max(area, 0.0) * terrainSpec.y);
+    specular = mask * tint * ((max(analytic, 0.0) + simpleSpecular) * terrainSpec.x + max(area, 0.0) * terrainSpec.y);
     if (hasEnvironment) { float3 d = float3(r.x, -r.y, r.z); float lod = max(1.0, sqrt(max(length(ddx(d)), length(ddy(d)))) * 6.0 - 0.6); specular += environmentSample(d, lod) * environmentTint.rgb * max(c0, 0.001) * mask * tint * terrainSpec.z; }
   } else if (phongMode == 1) {
     float3 v = normalize(eyeExposure.xyz - P), r = reflect(-v, n); float f = pow(saturate(1.0 - dot(n, v)), phongPower.z), power = lerp(phongPower.x, phongPower.y, f);
@@ -2386,10 +2618,14 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
   // DECORATOR_SHADED_LIGHT (decorators.hlsl default_ps): the per-vertex route's light x the sun-facing contrast.
   if (decContrast.w > 0.5 && i.LM.z > 2.5 && i.LM.z < 3.5) i.C0 *= saturate(i.DF.y) * decContrast.y + decContrast.x;
   int flags = (int)params.w; bool nativeAlbedo = (flags & 1) != 0, sky = (flags & 2) != 0;
+  // A sky section with baked vertex radiance draws through entry_points_fx static_per_vertex_color_ps: no warp or parallax (an opaque
+  // one keeps the parallax of its G-buffer albedo_ps), no overlays or edge fade, a zero view direction for the self illumination.
+  // A section without the stream draws through static_sh_ps like any object and takes all of them.
+  bool skyVertexColor = sky && i.LM.z > 2.5 && i.LM.z < 3.5;
   // Halogram warp_fx calc_warp_from_texture_ps (browser parallaxMode 3): every map read of the pixel takes the warped coordinate.
-  if (!sky && warpAmount.z > 0.5) uv = i.uv + warpMap.Sample(baseSampler, i.uv * warpTransform.xy + warpTransform.zw).xy * warpAmount.xy;
+  if (!skyVertexColor && warpAmount.z > 0.5) uv = i.uv + warpMap.Sample(baseSampler, i.uv * warpTransform.xy + warpTransform.zw).xy * warpAmount.xy;
   // H3EK parallax_fx calc_parallax_simple_ps / calc_parallax_interpolated_ps (browser nativeParallax): every map read of the pixel takes the shifted coordinate.
-  if (parallaxParams.y > 0.5 && (!sky || parallaxParams.z > 0.5)) {
+  if (parallaxParams.y > 0.5 && (!skyVertexColor || parallaxParams.z > 0.5)) {
     float3 pv = normalize(eyeExposure.xyz - i.P), view = float3(dot(i.T, pv), dot(i.B, pv), dot(i.N, pv));
     float2 t = i.uv * heightTransform.xy + heightTransform.zw; float h1 = (heightMap.Sample(baseSampler, t).g - 0.5) * parallaxParams.x; float2 shift = h1 * view.xy, result = t + shift;
     if (parallaxParams.y > 1.5) { float current = h1 * view.z, h2 = (heightMap.Sample(baseSampler, result).g - 0.5) * parallaxParams.x, difference = h2 - current; if (sign(difference) != sign(h1 - current)) result = t + h1 / (current - h2 + h1) * shift; else result += difference * view.xy; }
@@ -2451,8 +2687,9 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
   bool baked = lighting.y > 0.5;
   if (terrain) { terrainSurface(n, i.N, i.T, i.B, i.P, uv, albedo, specularMask, terrainDiffuse, terrainAlbedo, terrainSpec); phongMode = 3; radiance = albedo * (hemi + float3(1.15, 1.04, 0.9) * max(dot(n, lightDir), 0.0)); }
   // Sky parts (browser nativeSky): the sky model's per-vertex radiance (route 3, mcc-native-sky/v1 float32-rgb) x albedo with
-  // diffuse coefficient 1, no specular / environment / dynamic lights; a sky vertex without that stream keeps the bare albedo.
-  if (sky) radiance = (i.LM.z > 2.5 && i.LM.z < 3.5) ? albedo * i.C0 : albedo;
+  // diffuse coefficient 1, no specular / environment / dynamic lights. A section without that stream is a single-probe surface lit
+  // by the sky model's own SH (ReadScene skyProbes) and takes the ordinary branch; without that light it keeps the bare albedo.
+  if (sky && !probe) radiance = skyVertexColor ? albedo * i.C0 : albedo;
   else if ((baked || (i.LM.z > 2.5 && i.LM.z < 3.5)) && ((i.LM.z > 0.5 && i.LM.z < 3.5) || probe)) { float3 specular; float diffuseScale = 1.0, diffuseCoefficient = params.z; float3 diffuse = sourceDiffuse(n, i.P, i.LM, i.C0, i.C1, i.C2, i.C3, i.DI, albedo, specularMask, phongMode, hasEnvironment, terrainAlbedo, terrainSpec, probe, (flags & 16384) != 0, uv, length(i.N) > 0.01 ? normalize(i.N) : n, specular, materialOpacity, diffuseScale, diffuseCoefficient); radiance = ((ablateMask & 512) != 0 ? float3(0, 0, 0) : albedo * diffuse * diffuseCoefficient * terrainDiffuse * diffuseScale) + ((ablateMask & 2) != 0 ? float3(0, 0, 0) : specular); }
   // rmfl static_common_ps: out = vertex lighting x albedo (then fog and exposure).
   if ((flags & 32768) != 0 && baked && ((i.LM.z > 1.5 && i.LM.z < 2.5) || probe)) radiance = i.FL * albedo;
@@ -2460,7 +2697,8 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
   // (halogram, material_model none) drops the lit sum; simple / simple_with_alpha_mask / illum_detail / self_illum_times_diffuse /
   // 3_channel_self_illum (self_illumination_fx.hlsl_include) add map x colour x intensity x the alternate exposure (lighting.w);
   // plasma; multilayer_additive replaces the sum; overlays_fx; calc_edge_fade_simple_ps. Sky parts take the unlit rule, from_diffuse
-  // and the self illumination modes as the browser's sky does; halogram overlays and the edge fade stay off for them (surfaceHalogram).
+  // and the self illumination modes; overlays and edge fade by skyVertexColor above (until 12-13 no sky part took them, and
+  // Blackout's aurora lost its teal overlay map).
   {
     int illumMode = (int)emissionParams.x; float illumScale = emissionParams.y * lighting.w;
     float2 euv = uv * emissionTransform.xy + emissionTransform.zw;
@@ -2482,13 +2720,13 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
     if (illumMode == 6) {
       // calc_self_illumination_multilayer_ps: layers of the map stepped along the view's tangent-space direction, each darkened by depth_darken.
       float3 viewDir = normalize(eyeExposure.xyz - i.P);
-      float2 viewTangent = float2(dot(viewDir, i.T / max(length(i.T), 0.00001)), dot(viewDir, i.B / max(length(i.B), 0.00001)));
+      float2 viewTangent = float2(dot(viewDir, i.T / max(length(i.T), 0.00001)), dot(viewDir, i.B / max(length(i.B), 0.00001))); if (skyVertexColor) viewTangent = float2(0, 0);
       float count = max(4.0, halogramLayers.z * 4.0); float2 luv = euv, offset = viewTangent * emissionTransform.xy * float2(halogramLayers.w, 1.0) * halogramLayers.x / count;
       float2 gx = ddx(euv), gy = ddy(euv); float3 accum = float3(0, 0, 0); float weight = 1.0;
       [loop] for (int layer = 0; layer < 64; layer++) { if ((float)layer >= count) break; accum += pow(max(emissiveMap.SampleGrad(baseSampler, luv, gx, gy).rgb, 0.0), emissionParams.z) * weight; luv -= offset; weight *= halogramMisc.x; }
       radiance = pow(max(accum / count, 0.0), halogramLayers.y) * emissionTint.rgb * illumScale;
     }
-    int overlayMode = sky ? 0 : (int)overlayParams.x;
+    int overlayMode = skyVertexColor ? 0 : (int)overlayParams.x;
     if (overlayMode > 0) {
       float3 ov = pow(max(overlayMap.Sample(baseSampler, uv * overlayTransform.xy + overlayTransform.zw).rgb, 0.0), overlayParams.y);
       if (overlayMode == 1) radiance += overlayTint.rgb * ov;
@@ -2498,7 +2736,7 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
         radiance += ov * pow(max(overlayDetailMap.Sample(baseSampler, uv * overlayDetailTransform.xy + overlayDetailTransform.zw).rgb, 0.0), overlayParams.z) * 4.59479 * overlayTint.rgb;
       }
     }
-    if (!sky && halogramMisc.z > 0.5) { float angle = abs(dot(normalize(i.N), normalize(eyeExposure.xyz - i.P))); float fade = pow(max(angle, 0.000001), halogramMisc.w); radiance *= lerp(edgeEdge.rgb, edgeCenter.rgb, fade); }
+    if (!skyVertexColor && halogramMisc.z > 0.5) { float angle = abs(dot(normalize(i.N), normalize(eyeExposure.xyz - i.P))); float fade = pow(max(angle, 0.000001), halogramMisc.w); radiance *= lerp(edgeEdge.rgb, edgeCenter.rgb, fade); }
   }
   // Browser: radiance = radiance * extinction + (additive ? 0 : inscatter), after emission and overlays, before the outputs.
   radiance = radiance * i.EXT + ((flags & 4096) != 0 ? float3(0, 0, 0) : i.INS);
@@ -2510,6 +2748,9 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
   // nativeSceneOutput: LDR = radiance x exposure, HDR = LDR / hdrScale (both sRGB8 targets, as the browser's).
   // Blend modes (browser nativeSceneOutput): pre_multiplied scales the colour by the opacity; blend and pre_multiplied write the opacity as
   // alpha, additive writes 0, opaque 1 (both ranges).
+  // multiply / double_multiply (flags 1048576; entry_points_fx BLEND_MULTIPLICATIVE, decal_fx multiply): the albedo is the blend factor,
+  // unlit, unfogged and unexposed in both ranges; alpha 0 keeps the target's alpha. A world shader's self illumination is not added here.
+  if ((flags & 1048576) != 0) { PSOut factor; factor.nrm = float4(n * 0.5 + 0.5, 1.0); factor.ldr = float4(max(albedo, 0.0), 0.0); factor.hdr = factor.ldr; return factor; }
   bool premultiplied = (flags & 1024) != 0, alphaBlend = (flags & 2048) != 0, additive = (flags & 4096) != 0;
   float outAlpha = (alphaBlend || premultiplied) ? materialOpacity : (additive ? 0.0 : 1.0);
   PSOut o; o.nrm = float4(n * 0.5 + 0.5, 1.0); o.ldr = float4(max(radiance * eyeExposure.w * (premultiplied ? materialOpacity : 1.0), 0.0), outAlpha); o.hdr = float4(o.ldr.rgb / lighting.z, outAlpha); return o;
@@ -2652,15 +2893,16 @@ float4 Fxaa(VSOut i) : SV_Target {
         {
             UiPhase = "objects.parse"; Dictionary<int, float[]>? materials = null;
             store.PosesAuthoritative = compose || root.TryGetProperty("posesAuthoritative", out var pa) && pa.ValueKind == JsonValueKind.True;
-            if (capacity < 32 + 16 * 16) throw new IOException("Shared buffer too small");
+            if (capacity < 32 + 20 * 16) throw new IOException("Shared buffer too small");
             int magic = Marshal.ReadInt32(buffer, 0), version = Marshal.ReadInt32(buffer, 4), sectionCount = Marshal.ReadInt32(buffer, 8), totalBytes = Marshal.ReadInt32(buffer, 12);
-            if (magic != 0x314F564E || version != 6) throw new IOException("Not an object packet (version " + version + ")");
+            if (magic != 0x314F564E || version != 8) throw new IOException("Not an object packet (version " + version + ")");
             if (totalBytes < 0 || totalBytes > capacity) throw new IOException("Object packet exceeds the shared buffer");
-            frame.View = null; frame.Roots.Clear(); store.ParseEpoch++;
-            for (int k = 0; k < Math.Min(sectionCount, 16); k++)
+            frame.View = null; frame.Roots.Clear(); store.ParseEpoch++; long sectionAt = 0; string sectionNote = "";
+            for (int k = 0; k < Math.Min(sectionCount, 20); k++)
             {
                 int type = Marshal.ReadInt32(buffer, 32 + k * 16), offset = Marshal.ReadInt32(buffer, 36 + k * 16), bytes = Marshal.ReadInt32(buffer, 40 + k * 16), count = Marshal.ReadInt32(buffer, 44 + k * 16);
                 if (offset < 0 || bytes < 0 || count < 0 || offset + bytes > totalBytes) throw new IOException("Object packet section out of range");
+                if (k > 0) HostStalls.Note("section", Ms(sectionAt), sectionNote); sectionAt = System.Diagnostics.Stopwatch.GetTimestamp(); sectionNote = type + " x" + count + " " + bytes;
                 switch (type)
                 {
                     case 1: ReadGeometries(dev, buffer, offset, bytes, count, store); break;
@@ -2673,6 +2915,13 @@ float4 Fxaa(VSOut i) : SV_Target {
                         int needed = count * ObjectDrawBytes; if (needed > bytes) throw new IOException("Draw section short");
                         if (frame.Draws.Length < needed) frame.Draws = new byte[Math.Max(needed, frame.Draws.Length * 2)];
                         Marshal.Copy(buffer + offset, frame.Draws, 0, needed); frame.DrawCount = count; frame.DrawsSet = true; break;
+                    }
+                    case 17:
+                    {
+                        // Retained rows (Stage 3c): the store keeps them until the next retained section (count 0 clears).
+                        int needed = count * ObjectDrawBytes; if (needed > bytes) throw new IOException("Retained section short");
+                        if (store.RetainedDraws.Length < needed) store.RetainedDraws = new byte[needed];
+                        if (needed > 0) Marshal.Copy(buffer + offset, store.RetainedDraws, 0, needed); store.RetainedCount = count; store.RetainedPackets++; break;
                     }
                     case 4:
                     {
@@ -2767,7 +3016,32 @@ float4 Fxaa(VSOut i) : SV_Target {
                             if (at + 128 > end) throw new IOException("Effect header out of range");
                             var rec = new EffectMeshRecord(); Marshal.Copy(buffer + at, rec.Header, 0, 32); at += 128;
                             int id = (int)rec.Header[0], n = (int)rec.Header[1]; if (n < 0) throw new IOException("Effect mesh " + id + " malformed");
-                            if (rec.Header[2] != 0) { if (at + n * 80 > end) throw new IOException("Effect vertices out of range"); var v = new float[n * 20]; Marshal.Copy(buffer + at, v, 0, n * 20); at += n * 80; rec.Vertices = v; }
+                            // Word 2: 1 vertices, 2 a contrail record the host expands (NlContrails, word 29 its f64 count), 3 both (check: the
+                            // browser's vertices are kept and compared with the expansion).
+                            int mode = (int)rec.Header[2];
+                            if (mode == 1 || mode == 3) { if (at + n * 80 > end) throw new IOException("Effect vertices out of range"); var v = new float[n * 20]; Marshal.Copy(buffer + at, v, 0, n * 20); at += n * 80; rec.Vertices = v; }
+                            if (mode == 2 || mode == 3)
+                            {
+                                int words = (int)rec.Header[29]; if (words < 0 || at + words * 8 > end) throw new IOException("Contrail record out of range");
+                                var cp = new double[words]; Marshal.Copy(buffer + at, cp, 0, words); at += words * 8;
+                                long c0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                                if (NlContrails.VertexCount(cp, words) != n) { contrailErrors++; if (mode == 2) { frame.EffectsMissing.Add(id); continue; } }
+                                else if (mode == 2) { var v = new float[n * 20]; NlContrails.Expand(cp, n, v); rec.Vertices = v; contrailMeshes++; contrailVertices += n; }
+                                else
+                                {
+                                    if (contrailCheckScratch.Length < n * 20) contrailCheckScratch = new float[n * 20];
+                                    NlContrails.Expand(cp, n, contrailCheckScratch); contrailCheckMeshes++; contrailCheckVertices += n; bool differ = false;
+                                    for (int kk = 0; kk < n * 20; kk++)
+                                    {
+                                        float js = rec.Vertices[kk], host = contrailCheckScratch[kk]; if (BitConverter.ToInt32(BitConverter.GetBytes(js), 0) == BitConverter.ToInt32(BitConverter.GetBytes(host), 0)) continue;
+                                        differ = true; contrailCheckFields[kk % 20]++; double d = Math.Abs((double)js - host); if (double.IsNaN(d)) d = double.PositiveInfinity;
+                                        if (d > contrailCheckMaxDiff) { contrailCheckMaxDiff = d; contrailCheckWorst = "field " + (kk % 20) + " js " + js.ToString("R") + " host " + host.ToString("R") + " shape " + cp[22]; }
+                                    }
+                                    if (differ) contrailCheckDiffer++;
+                                }
+                                contrailMs += (System.Diagnostics.Stopwatch.GetTimestamp() - c0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                            }
+                            else if (mode == 1) { } // the vertices that came with the packet (never the held ones: the mesh was resent because it changed)
                             else if (store.EffectVertices.TryGetValue(id, out var known) && known.Length >= n * 20) rec.Vertices = known;
                             else { frame.EffectsMissing.Add(id); continue; }
                             held[id] = rec.Vertices; rec.Count = n; frame.Effects.Add(rec);
@@ -2808,6 +3082,7 @@ float4 Fxaa(VSOut i) : SV_Target {
                         }
                         break;
                     }
+                    case 18: ReadParticlePrograms(buffer, offset, bytes, frame); break;
                     case 13:
                     {
                         // Particle rows: per system an 80-float header (count first) then count x 36 floats (slice/native-view-objects.js PARTICLE_*).
@@ -2835,7 +3110,17 @@ float4 Fxaa(VSOut i) : SV_Target {
                     }
                 }
             }
+            HostStalls.Note("section", Ms(sectionAt), sectionNote);
             if (materials != null) store.Materials = materials; frame.Materials = store.Materials;
+            // Stage 3c: the store's retained rows go first, then the packet's own (the page builds only the latter each tick).
+            if (frame.DrawsSet && store.RetainedCount > 0)
+            {
+                int kept = store.RetainedCount * ObjectDrawBytes, own = frame.DrawCount * ObjectDrawBytes, total = kept + own;
+                // In place (the pooled frame's array grows once; BlockCopy within one array is overlap-safe): no per-packet garbage.
+                if (frame.Draws.Length < total) { var grown = new byte[Math.Max(total, frame.Draws.Length * 2)]; if (own > 0) System.Buffer.BlockCopy(frame.Draws, 0, grown, 0, own); frame.Draws = grown; }
+                if (own > 0) System.Buffer.BlockCopy(frame.Draws, 0, frame.Draws, kept, own);
+                System.Buffer.BlockCopy(store.RetainedDraws, 0, frame.Draws, 0, kept); frame.DrawCount += store.RetainedCount;
+            }
             if (picture)
             {
                 // Pinned by track for the pose packets; lit when composed (its own roots only size the root id offsets).
@@ -2866,7 +3151,7 @@ float4 Fxaa(VSOut i) : SV_Target {
             applyMs = applyStarted.Elapsed.TotalMilliseconds; if (applyMs > applyMaxMs) applyMaxMs = applyMs; NoteBridge("objects", applyMs); UiPhase = "objects.done";
             if (compose) return new { composed = composeList.Count, rows = frame.DrawCount, bones = frame.BoneCount, cameras = frame.CameraCount, missingPictures = composeMissing, composeMs = Math.Round(fpComposeMs, 3), lighting = new { state = LightingState, error = lightingError, litDraws = frame.LitDraws, roots = frame.Roots.Count }, packets = store.Packets, missingGeometries = store.MissingGeometries, missingMaterials = store.MissingMaterials, texturesFailed = store.TexturesFailed };
             // The per-present reply is slim (the full snapshot with the geometry list and the lighting diagnostics travels with renderer-status).
-            return new { lighting = new { state = LightingState, error = lightingError, applyMs, applyMaxMs, tickMs = lightingTickMs, litDraws = frame.LitDraws, overriddenDraws = frame.OverriddenDraws, roots = frame.Roots.Count, frames = lighting?.Frames ?? 0 }, draws = frame.DrawCount, drawn = ObjectDrawsPerFrame, shadows = shadowStatus, shadowInputRoots = frame.ShadowInput?.Roots.Count ?? -1, particles = frame.ParticleCount, particlesDrawn = ParticleSystemsDrawn, particleRows = ParticleRowsDrawn, distortionRows = DistortionRowsDrawn, spriteDistortionRows = SpriteDistortionRows, distortionApplied = DistortionApplied, effects = frame.Effects.Count, effectsDrawn = EffectMeshesDrawn, shieldsDrawn = ShieldDrawsDrawn, effectVertices = EffectVerticesDrawn, effectsHeld = store.EffectVertices.Count, effectsMissing = frame.EffectsMissing.Count > 0 ? frame.EffectsMissing.ToArray() : null, packets = store.Packets, missingGeometries = store.MissingGeometries, missingMaterials = store.MissingMaterials, texturesFailed = store.TexturesFailed };
+            return new { lighting = new { state = LightingState, error = lightingError, applyMs, applyMaxMs, tickMs = lightingTickMs, litDraws = frame.LitDraws, overriddenDraws = frame.OverriddenDraws, roots = frame.Roots.Count, frames = lighting?.Frames ?? 0 }, draws = frame.DrawCount, drawn = ObjectDrawsPerFrame, shadows = shadowStatus, shadowInputRoots = frame.ShadowInput?.Roots.Count ?? -1, particles = frame.ParticleCount, particlesDrawn = ParticleSystemsDrawn, particleRows = ParticleRowsDrawn, distortionRows = DistortionRowsDrawn, spriteDistortionRows = SpriteDistortionRows, distortionApplied = DistortionApplied, effects = frame.Effects.Count, effectsDrawn = EffectMeshesDrawn, shieldsDrawn = ShieldDrawsDrawn, effectVertices = EffectVerticesDrawn, effectsHeld = store.EffectVertices.Count, particlePrograms = ParticleProgramSnapshot(), contrails = ContrailSnapshot(), programsMissing = TakeProgramsMissing(), birthsMissing = TakeBirthsMissing(), effectsMissing = frame.EffectsMissing.Count > 0 ? frame.EffectsMissing.ToArray() : null, packets = store.Packets, missingGeometries = store.MissingGeometries, missingMaterials = store.MissingMaterials, texturesFailed = store.TexturesFailed };
         }
     }
     // A pose record past the end of the frame's bone array grows it KEEPING the bones already written: a pooled frame last used for
@@ -3087,7 +3372,10 @@ float4 Fxaa(VSOut i) : SV_Target {
     }
     private void EnsureLightingLoaded(bool eldoLike)
     {
-        var s = scene; if (s == null || lightingLoad != null) return;
+        // Started with the scene, so that the load (1-2 s of reading) is over before playback begins.
+        lock (gate)
+        {
+        var s = scene; if (s == null || lightingLoad != null || loadingDirectory != s.Directory) return;
         string directory = s.Directory; lightingDirectory = directory; LightingState = "loading"; lightingError = null;
         lightingLoad = Task.Run(() =>
         {
@@ -3100,6 +3388,7 @@ float4 Fxaa(VSOut i) : SV_Target {
             catch (Exception e) { lock (gate) { LightingState = "error"; lightingError = e.Message; } }
             Invalidate();
         });
+        }
     }
     // The per-tick pass: the roots in registry order, then every draw with a root takes its probe (DRAW_FLAG 32, the packet SH, the
     // dominant light) and its (material, root) record override. Without a ready host the draws stay as the browser wrote them.
@@ -3109,6 +3398,7 @@ float4 Fxaa(VSOut i) : SV_Target {
         Array.Clear(frame.DrawMaterial, 0, frame.DrawMaterial.Length); frame.LitDraws = 0; frame.OverriddenDraws = 0;
         if (frame.View == null) return;
         if (lighting == null) { EnsureLightingLoaded(store.EldoLike); return; }
+        if (lightingResources != null) lightingResources.Query.EldoLike = store.EldoLike;
         var started = System.Diagnostics.Stopwatch.StartNew(); var L = lighting;
         try
         {
@@ -3396,7 +3686,7 @@ float4 Fxaa(VSOut i) : SV_Target {
                     if (material?.HasTerrain == true && material.TerrainConstants != null) { for (int t = 0; t < 17; t++) ctx.PixelShader.SetShaderResource(8 + t, material.TerrainMaps[t]); ctx.UpdateSubresource(material.TerrainConstants, terrainConstants); }
                     var flags = (material?.NativeAlbedo == true ? 1 : 0) + (part.Sky ? 2 : 0) + (material?.PhongMode == 1 ? 4 : material?.PhongMode == 2 ? 8 : material?.PhongMode == 4 ? 12 : 0) + (material?.PhongMode == 5 ? 131072 : 0) + (material?.OwnCube != null && material.HasEnvironment ? 262144 : 0) + (material?.SpecularMap != null && !material.NoSpecularMask ? 524288 : 0)
                         + (material?.Normal != null ? 16 : 0) + (material?.HasNormalDetail == true ? 32 : 0) + (material?.HasTerrain == true ? 128 : 0) + (material?.NoSpecularMask == true ? 256 : 0) + (cubeFlag & (64 | 512))
-                        + (material?.AlphaMode == 3 ? 1024 : material?.AlphaMode == 2 ? 2048 : material?.AlphaMode == 4 ? 4096 : 0) + (material?.AlphaMode == 1 ? 8192 : 0) + (material?.NoDynamicLights == true ? 16384 : 0) + (material?.Foliage == true ? 32768 : 0) + (material?.ConstantAlbedo == true ? 65536 : 0);
+                        + (material?.AlphaMode == 3 ? 1024 : material?.AlphaMode == 2 ? 2048 : material?.AlphaMode == 4 ? 4096 : material?.AlphaMode >= 5 ? 1048576 : 0) + (material?.AlphaMode == 1 ? 8192 : 0) + (material?.NoDynamicLights == true ? 16384 : 0) + (material?.Foliage == true ? 32768 : 0) + (material?.ConstantAlbedo == true ? 65536 : 0);
                     lastCubeFlag = flags & (64 | 512);
                     var constants = new MaterialConstants
                     {
@@ -3435,7 +3725,7 @@ float4 Fxaa(VSOut i) : SV_Target {
                 if (part.ReflectionCube != lastCube) { lastCube = part.ReflectionCube; ctx.PixelShader.SetShaderResource(6, s.ReflectionCubes.TryGetValue(part.ReflectionCube, out var cube) ? cube : null); }
                 if (part.TwoSided != twoSided) { twoSided = part.TwoSided; ctx.Rasterizer.State = twoSided ? cullNone : cullBack; }
                 // Alpha mode: opaque and clip parts write depth without blending; blend / pre_multiplied / additive blend without depth writes (the browser's modeParts order).
-                { var pm = part.Material >= 0 && part.Material < s.Materials.Length ? s.Materials[part.Material].AlphaMode : 0; int mode = pm >= 2 ? pm : 0; if (mode != lastMode) { lastMode = mode; ctx.OutputMerger.SetBlendState(mode == 2 ? mapBlendAlpha : mode == 3 ? mapBlendPremultiplied : mode == 4 ? mapBlendAdditive : blendOpaque); ctx.OutputMerger.SetDepthStencilState(mode == 0 ? depthState : depthReadOnly); } }
+                { var pm = part.Material >= 0 && part.Material < s.Materials.Length ? s.Materials[part.Material].AlphaMode : 0; int mode = pm >= 2 ? pm : 0; if (mode != lastMode) { lastMode = mode; ctx.OutputMerger.SetBlendState(mode == 2 ? mapBlendAlpha : mode == 3 ? mapBlendPremultiplied : mode == 4 ? mapBlendAdditive : mode == 5 ? mapBlendMultiply : mode == 6 ? mapBlendDoubleMultiply : blendOpaque); ctx.OutputMerger.SetDepthStencilState(mode == 0 ? depthState : depthReadOnly); } }
                 ctx.DrawIndexed(part.Count, part.Start, 0); draws++;
             }
             if (!blended && only == null) MapPartsHidden = hiddenParts;
@@ -3485,7 +3775,7 @@ float4 Fxaa(VSOut i) : SV_Target {
                 for (int i = 0; i < s.Parts.Length; i++) { var part = s.Parts[i]; var am = part.Material >= 0 && part.Material < s.Materials.Length ? s.Materials[part.Material].AlphaMode : 0; if (am >= 2) found.Add(i); }
                 s.BlendedParts = blended = found.ToArray();
             }
-            foreach (int i in blended) { var part = s.Parts[i]; list.Add(new TransparentEntry { Layer = part.Sky ? float.MinValue : 0, Depth = DepthOf(part.Centre), Kind = 0, Index = i }); }
+            foreach (int i in blended) { var part = s.Parts[i]; list.Add(new TransparentEntry { Layer = part.Sky ? float.MinValue : 0, Depth = DepthOf(part.Centre) + part.SortBias, Kind = 0, Index = i }); }
         }
         if ((SkipMask & 2) == 0)
         {
@@ -3536,7 +3826,42 @@ float4 Fxaa(VSOut i) : SV_Target {
         run.Clear();
     }
     // rowMask: the phases drawn (bit 1 world opaque, 2 first-person opaque, 4 world transparent, 8 first-person transparent; 15 all).
+    // Per-view object culling (12-11 Stage 3b): a world-camera row carries its world bounding sphere (draw words 124-127, three's own
+    // frustum input; radius 0 = never culled); each view drops the rows outside its own frustum. The page culls only the main view's
+    // list, and with multi-view tiles open it sends the whole scene unculled (every tile drew every object of the map). CullObjects
+    // false (renderer-pacing {cullObjects:false}) draws every row as before. ObjectCpuTicks: the object pass's CPU time (pacing).
+    public bool CullObjects = true; public long CulledRows, CullTestedRows, ObjectCpuTicks, ObjectPassCalls;
     private int DrawObjects(DeviceContext ctx, ObjectStore store, ObjectFrame frame, Scene? s, bool noScene, ViewParams vp, int rowMask = 15, IReadOnlyList<int>? only = null)
+    {
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { return DrawObjectsCore(ctx, store, frame, s, noScene, vp, rowMask, only); }
+        finally { ObjectCpuTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0; ObjectPassCalls++; }
+    }
+    // Six normalised planes (a, b, c, d: inside when a x + b y + c z + d >= 0) of clip = projection x view, from the GL column-major
+    // matrices (SharpDX Matrix built from three's arrays: ToArray gives the column-major elements back).
+    private static float[] FrustumPlanes(Matrix viewMatrix, Matrix projectionMatrix)
+    {
+        var v = viewMatrix.ToArray(); var p = projectionMatrix.ToArray(); var c = new double[16];
+        for (int r = 0; r < 4; r++) for (int col = 0; col < 4; col++) { double sum = 0; for (int k = 0; k < 4; k++) sum += (double)p[k * 4 + r] * v[col * 4 + k]; c[r * 4 + col] = sum; }
+        var planes = new float[24];
+        for (int i = 0; i < 6; i++)
+        {
+            int row = i / 2; double sign = (i % 2 == 0) ? 1 : -1;
+            double a = c[12] + sign * c[row * 4], b = c[13] + sign * c[row * 4 + 1], cc = c[14] + sign * c[row * 4 + 2], d = c[15] + sign * c[row * 4 + 3];
+            double len = Math.Sqrt(a * a + b * b + cc * cc); if (!(len > 0)) len = 1;
+            planes[i * 4] = (float)(a / len); planes[i * 4 + 1] = (float)(b / len); planes[i * 4 + 2] = (float)(cc / len); planes[i * 4 + 3] = (float)(d / len);
+        }
+        return planes;
+    }
+    private static bool OutsideFrustum(byte[] d, int at, float[] planes)
+    {
+        float r = BitConverter.ToSingle(d, at + 127 * 4); if (!(r > 0) || float.IsInfinity(r)) return false;
+        float x = BitConverter.ToSingle(d, at + 124 * 4), y = BitConverter.ToSingle(d, at + 125 * 4), z = BitConverter.ToSingle(d, at + 126 * 4);
+        if (float.IsNaN(x) || float.IsNaN(y) || float.IsNaN(z)) return false;
+        for (int i = 0; i < 6; i++) if (planes[i * 4] * x + planes[i * 4 + 1] * y + planes[i * 4 + 2] * z + planes[i * 4 + 3] < -r) return true;
+        return false;
+    }
+    private int DrawObjectsCore(DeviceContext ctx, ObjectStore store, ObjectFrame frame, Scene? s, bool noScene, ViewParams vp, int rowMask = 15, IReadOnlyList<int>? only = null)
     {
         if (frame.DrawCount == 0 || objectVertexShader == null || objectLayout == null || device == null || (SkipMask & 2) != 0) return 0;
         var skipMaterials = SkipMaterials; int skipMask = SkipMask;
@@ -3557,12 +3882,13 @@ float4 Fxaa(VSOut i) : SV_Target {
         ctx.VertexShader.Set(objectVertexShader); ctx.PixelShader.Set(objectPixelShader);
         ctx.VertexShader.SetConstantBuffer(0, frameConstants); ctx.VertexShader.SetConstantBuffer(1, objectDrawConstants); ctx.VertexShader.SetConstantBuffer(2, objectMaterialConstants);
         float[]? objectAtmosphere = null; if (atmosphereConstants != null) ctx.VertexShader.SetConstantBuffer(6, atmosphereConstants); BindFogEye(ctx, vp);
-        ctx.PixelShader.SetConstantBuffer(0, frameConstants); ctx.PixelShader.SetConstantBuffer(1, objectDrawConstants); ctx.PixelShader.SetConstantBuffer(2, objectMaterialConstants); ctx.PixelShader.SetConstantBuffer(4, simpleLightConstants);
+        ctx.PixelShader.SetConstantBuffer(0, frameConstants); ctx.PixelShader.SetConstantBuffer(1, objectDrawConstants); ctx.PixelShader.SetConstantBuffer(2, objectMaterialConstants); ctx.PixelShader.SetConstantBuffer(4, simpleLightConstants); ctx.PixelShader.SetConstantBuffer(5, objectTerrainConstants); Material? objectTerrain = null;
         ctx.VertexShader.SetShaderResource(0, boneView); ctx.PixelShader.SetSampler(0, sampler); ctx.PixelShader.SetSampler(1, linearClamp);
         var lookups = s?.CookLookups; for (int k = 0; k < 3; k++) ctx.PixelShader.SetShaderResource(12 + k, lookups != null && k < lookups.Length ? lookups[k] : white);
         ctx.OutputMerger.SetDepthStencilState(depthState); ctx.OutputMerger.SetBlendState(blendOpaque);
         int drawn = 0; RasterizerState? lastState = null; var d = frame.Draws; float[]? current = null; bool cameraChanged = false; var overrides = frame.DrawMaterial;
         if (vp.FirstPerson) fpDrawDiag = default;
+        float[]? cullPlanes = CullObjects && !vp.FirstPerson ? FrustumPlanes(view, projection) : null;
         // Pass 0: every row but the camouflaged ones (collected); pass 1: the scene LDR copied, the camouflaged rows drawn as they are
         // (the browser draws the rig after its snapshot); pass 2: the same rows as shells (the frame's ablate.y, the copy, blend / depth
         // states of the shell material). Camouflage is a per-view effect: the copy and the passes run inside this view.
@@ -3585,6 +3911,7 @@ float4 Fxaa(VSOut i) : SV_Target {
             else if (vp.Main) { if ((flags & DrawFlagHiddenMain) != 0) continue; }
             else { if (cameraIndex != 0 || (flags & DrawFlagFirstPersonOnly) != 0) continue; if (vp.HideActors != null && vp.HideActors.Contains(BitConverter.ToInt32(d, at + 117 * 4))) continue; }
             if (rowMask != 15 && (rowMask & (1 << ((cameraIndex > 0 ? 1 : 0) + ((flags & 16) != 0 ? 2 : 0)))) == 0) continue;
+            if (pass == 0 && cullPlanes != null && cameraIndex == 0) { CullTestedRows++; if (OutsideFrustum(d, at, cullPlanes)) { CulledRows++; continue; } }
             if (pass == 0 && (flags & DrawFlagShield) != 0) { (shieldRows ??= new()).Add(i); if (vp.FirstPerson) fpDrawDiag.Shield++; continue; }
             if (pass == 0 && (flags & DrawFlagCamouflaged) != 0) { (camoRows ??= new()).Add(i); if (vp.FirstPerson) fpDrawDiag.Camo++; continue; }
             // Full camouflage (alpha byte 255) draws through the camo pass only: halo3.dll 1802B4180 sends alpha > 0 to the camo
@@ -3621,6 +3948,13 @@ float4 Fxaa(VSOut i) : SV_Target {
                 ctx.PixelShader.SetShaderResource(10, cube0 ?? cube1); ctx.PixelShader.SetShaderResource(11, cube1 ?? cube0);
                 ctx.PixelShader.SetShaderResource(18, store.Textures.TryGetValue((int)record[195], out var t18) ? t18 : white); ctx.PixelShader.SetShaderResource(19, store.Textures.TryGetValue((int)record[199], out var t19) ? t19 : white);
                 ctx.PixelShader.SetShaderResource(20, store.Textures.TryGetValue((int)record[206], out var t20) ? t20 : white); ctx.PixelShader.SetShaderResource(21, store.Textures.TryGetValue((int)record[187], out var t21) ? t21 : white);
+                // Terrain shader on an object (MATERIAL_FLAG2 65536, word 200 = shader tag id): the scene's object terrain (query-object-bindings.json
+                // rmtr) supplies the 17 maps (t22-t38) and the terrain constants (b5). The page sets the flag only for a bound rmtr material.
+                if (((int)record[163] & 65536) != 0 && s != null && s.ObjectTerrains.TryGetValue((int)record[200], out var terrainMaterial) && terrainMaterial.TerrainConstants != null)
+                {
+                    if (!ReferenceEquals(terrainMaterial, objectTerrain)) { objectTerrain = terrainMaterial; ctx.UpdateSubresource(terrainMaterial.TerrainConstants, objectTerrainConstants!); for (int t = 0; t < 17; t++) ctx.PixelShader.SetShaderResource(22 + t, terrainMaterial.TerrainMaps[t] ?? white); }
+                    if (perPixel && terrainMaterial.OwnCube != null) ctx.PixelShader.SetShaderResource(15, terrainMaterial.OwnCube);
+                }
                 // Pipeline states: three blends only transparent materials (WebGLRenderer: NoBlending unless material.transparent).
                 ctx.OutputMerger.SetBlendState((flags & 16) != 0 ? ObjectBlendState(dev, record) : blendOpaque);
                 ctx.OutputMerger.SetDepthStencilState(ObjectDepthState(dev, record));
@@ -3745,7 +4079,7 @@ float4 Fxaa(VSOut i) : SV_Target {
         ctx.VertexShader.SetConstantBuffer(0, frameConstants); ctx.PixelShader.SetConstantBuffer(0, frameConstants); ctx.VertexShader.SetConstantBuffer(1, particleConstants); ctx.PixelShader.SetConstantBuffer(1, particleConstants);
         ctx.PixelShader.SetSampler(0, linearClamp); ctx.PixelShader.SetShaderResource(3, depthResource);
         ctx.Rasterizer.State = cullNone; ctx.OutputMerger.SetDepthStencilState(depthReadOnly);
-        var constants = new float[72]; int boundCamera = 0; bool modelBound = false;
+        var constants = new float[72]; int boundCamera = 0; bool modelBound = false, particleDepthWrites = false;
         foreach (var o in order)
         {
             var rec = frame.Particles[o.index]; var h = rec.Header; if (rec.Count == 0) continue;
@@ -3777,6 +4111,14 @@ float4 Fxaa(VSOut i) : SV_Target {
             var box = ctx.MapSubresource(particleConstants, 0, MapMode.WriteDiscard, MapFlags.None); try { Marshal.Copy(constants, 0, box.DataPointer, 72); } finally { ctx.UnmapSubresource(particleConstants, 0); }
             ctx.PixelShader.SetShaderResource(0, t0); ctx.PixelShader.SetShaderResource(1, store.Textures.TryGetValue((int)h[2], out var t1) ? t1 : t0); ctx.PixelShader.SetShaderResource(2, store.Textures.TryGetValue((int)h[3], out var t2) ? t2 : t0);
             ctx.OutputMerger.SetBlendState(ParticleBlendState(dev, (int)h[4], ((int)h[6] & 16) != 0));
+            // Opaque particles (blend 0: shell casings) write depth, so the depth buffer cannot be read by the shader meanwhile.
+            bool opaque = (int)h[4] == 0;
+            if (opaque != particleDepthWrites)
+            {
+                particleDepthWrites = opaque; ctx.PixelShader.SetShaderResource(3, null);
+                ctx.OutputMerger.SetRenderTargets(opaque ? depthView : depthReadView, sceneLdrView, sceneHdrView); ctx.OutputMerger.SetDepthStencilState(opaque ? depthState : depthReadOnly);
+                if (!opaque) ctx.PixelShader.SetShaderResource(3, depthResource);
+            }
             if (model)
             {
                 ctx.InputAssembler.InputLayout = particleModelLayout; ctx.VertexShader.Set(particleModelVertexShader);
@@ -3897,7 +4239,7 @@ float4 Fxaa(VSOut i) : SV_Target {
                 var sc = fc; if (cam > 0) { var c = frame.Cameras[cam]; var vf = new float[16]; var pf = new float[16]; Array.Copy(c, 0, vf, 0, 16); Array.Copy(c, 16, pf, 0, 16); sc.View = new Matrix(vf); sc.Projection = new Matrix(pf); }
                 ctx.UpdateSubresource(ref sc, frameConstants);
                 Array.Copy(h, 12, constants, 0, 8); constants[11] = h[8]; constants[12] = h[5]; constants[13] = h[6]; constants[14] = h[7]; constants[15] = h[4]; constants[16] = h[25]; constants[17] = h[26];
-                constants[60] = constants[61] = constants[62] = constants[63] = 0; constants[64] = h[73]; constants[65] = h[74]; constants[66] = h[75]; constants[67] = h[76];
+                Array.Copy(h, 69, constants, 60, 4); constants[18] = 0; constants[64] = h[73]; constants[65] = h[74]; constants[66] = h[75]; constants[67] = h[76];
                 constants[68] = 1f / vp.W; constants[69] = 1f / vp.H; constants[70] = vp.H; constants[71] = (h[77] > 0 ? 1 : 0) + ((int)h[78] == 1 ? 2 : 0) + (cam > 0 ? 4 : 0);
                 var sbox = ctx.MapSubresource(particleConstants, 0, MapMode.WriteDiscard, MapFlags.None); try { Marshal.Copy(constants, 0, sbox.DataPointer, 72); } finally { ctx.UnmapSubresource(particleConstants, 0); }
                 ctx.PixelShader.SetShaderResource(0, t0);
@@ -4089,8 +4431,8 @@ float4 Fxaa(VSOut i) : SV_Target {
     {
         int key = blend * 2 + (motionAlpha ? 1 : 0); if (particleBlendStates.TryGetValue(key, out var known)) return known;
         var desc = new BlendStateDescription(); ref var t = ref desc.RenderTarget[0]; t.IsBlendEnabled = true; t.RenderTargetWriteMask = ColorWriteMaskFlags.All; t.BlendOperation = BlendOperation.Add; t.AlphaBlendOperation = BlendOperation.Add;
-        t.SourceBlend = blend == 2 ? BlendOption.DestinationColor : blend == 1 || blend == 5 ? BlendOption.One : BlendOption.SourceAlpha;
-        t.DestinationBlend = blend == 1 || blend == 9 ? BlendOption.One : blend == 2 ? BlendOption.Zero : BlendOption.InverseSourceAlpha;
+        t.SourceBlend = blend == 2 ? BlendOption.DestinationColor : blend == 8 ? BlendOption.DestinationAlpha : blend == 1 || blend == 5 ? BlendOption.One : BlendOption.SourceAlpha;
+        t.DestinationBlend = blend == 1 || blend == 8 || blend == 9 ? BlendOption.One : blend == 2 ? BlendOption.Zero : BlendOption.InverseSourceAlpha;
         // three's defaults (alpha factors = colour factors; DST_COLOR reads as DST_ALPHA in the alpha channel) unless a table entry replaces them.
         t.SourceAlphaBlend = blend == 2 ? BlendOption.DestinationAlpha : t.SourceBlend; t.DestinationAlphaBlend = t.DestinationBlend;
         if (!motionAlpha) { t.SourceAlphaBlend = BlendOption.Zero; t.DestinationAlphaBlend = BlendOption.One; }
@@ -4103,6 +4445,7 @@ float4 Fxaa(VSOut i) : SV_Target {
         else if (blend == 8) { t.SourceAlphaBlend = BlendOption.DestinationAlpha; t.DestinationAlphaBlend = BlendOption.One; }
         else if (blend == 9) { t.SourceAlphaBlend = BlendOption.SourceAlpha; t.DestinationAlphaBlend = BlendOption.One; }
         else if (blend == 10) { t.SourceAlphaBlend = BlendOption.InverseSourceAlpha; t.DestinationAlphaBlend = BlendOption.SourceAlpha; }
+        if (blend == 0) t.IsBlendEnabled = false; // opaque
         var state = new BlendState(dev, desc); particleBlendStates[key] = state; return state;
     }
     // Effect meshes (packet section 16, slice/native-effect-meshes.js): shot contrails, beams, decals as world-space triangle lists with the
@@ -4377,10 +4720,20 @@ SamplerState linearClamp : register(s0);
 // frame 16-19, next frame 20-23, uv scales 24-25, mirror 26-27, scroll 28-29, palette v 30, black point 31, frame blend 32, world point 33-35.
 struct VSIn { float3 position : POSITION; float2 uv : TEXCOORD0; float4 r0 : TEXCOORD1; float4 r1 : TEXCOORD2; float4 r2 : TEXCOORD3; float4 r3 : TEXCOORD4; float4 r4 : TEXCOORD5; float4 r5 : TEXCOORD6; float4 r6 : TEXCOORD7; float4 r7 : TEXCOORD8; float4 r8 : TEXCOORD9; };
 struct VSOut { float4 position : SV_Position; float2 uv : TEXCOORD0; float viewDepth : TEXCOORD1; nointerpolation float4 color : TEXCOORD2; nointerpolation float4 frame : TEXCOORD3; nointerpolation float4 next : TEXCOORD4; nointerpolation float4 scalesMirror : TEXCOORD5; nointerpolation float4 scrollProps : TEXCOORD6; nointerpolation float frameBlend : TEXCOORD7; float fade : TEXCOORD8; };
+// The plane of a sprite row (H3EK particle_render_hlsl billboard_basis) for billboard type modelFade.x: 2 x = the axis (velocity), y =
+// normalize(cross(x, position - camera)); 3 the plane across the axis; 4 x = world up, y as 2; else the screen's axes. n = cross(x, y).
+float3 eyePoint() { return -mul(float3(view[0][3], view[1][3], view[2][3]), (float3x3)view); }
+void spritePlane(float3 col0, float3 world, out float3 x, out float3 y) {
+  int type = (int)modelFade.x; float l = length(col0);
+  if (type == 0 || !(l > 0.0)) { x = view[0].xyz; y = view[1].xyz; return; }
+  float3 a = col0 / l;
+  if (type == 3) { float3 p = abs(a.z) < 0.99 ? float3(0, 0, 1) : float3(1, 0, 0); x = normalize(cross(a, p)); y = cross(a, x); }
+  else { x = a; float3 c = cross(a, world - eyePoint()); float cl = length(c); y = cl > 1e-9 ? c / cl : view[1].xyz; }
+}
 // three sprite_vert with the row fields (particle-batches.js materialFor): the world point through the view, the quad corner scaled by the
 // object columns' lengths about the centre, rotated, in view space; size attenuation on (no perspective scaling of the offset).
 VSOut VS(VSIn i) {
-  VSOut o; float3 col0 = float3(i.r0.w, i.r1.x, i.r1.y); float rotation = i.r1.z; float3 col1 = float3(i.r1.w, i.r2.x, i.r2.y); float2 center = i.r2.zw; float3 world = i.r8.yzw;
+  float edge = 1.0; VSOut o; float3 col0 = float3(i.r0.w, i.r1.x, i.r1.y); float rotation = i.r1.z; float3 col1 = float3(i.r1.w, i.r2.x, i.r2.y); float2 center = i.r2.zw; float3 world = i.r8.yzw;
   float4 mv;
   // Oriented rows (flag 256, mesh particles: grenade-effects.js Vertical / ParallelToDirection quads): the columns are the quad's world
   // axes, the vertex = world + col0 (uv.x - centre.x) + col1 (uv.y - centre.y), as three draws the oriented PlaneGeometry.
@@ -4388,13 +4741,18 @@ VSOut VS(VSIn i) {
   else {
   mv = mul(view, float4(world, 1.0)); float2 scale = float2(length(col0), length(col1));
   float2 aligned = (i.position.xy - (center - 0.5)) * scale; float c = cos(rotation), s = sin(rotation);
-  mv.xy += float2(c * aligned.x - s * aligned.y, s * aligned.x + c * aligned.y); }
+  float2 planar = float2(c * aligned.x - s * aligned.y, s * aligned.x + c * aligned.y);
+  bool edged = ((int)options.y & 1024) != 0;
+  if ((int)modelFade.x == 0 && !edged) mv.xy += planar;
+  else {
+    float3 x, y; spritePlane(col0, world, x, y); float3 wp = world + x * planar.x + y * planar.y; mv = mul(view, float4(wp, 1.0));
+    if (edged) { float angle = asin(saturate(abs(dot(normalize(wp - eyePoint()), cross(x, y))))); edge = saturate(modelFade.z * (angle - modelFade.w)); } } }
   o.position = mul(projection, mv); o.position.z = (o.position.z + o.position.w) * 0.5; o.viewDepth = -mv.z; o.uv = i.uv;
   o.color = i.r3; o.frame = i.r4; o.next = i.r5; o.scalesMirror = i.r6; o.scrollProps = i.r7; o.frameBlend = i.r8.x;
   // particle_render_hlsl: alpha *= saturate(near_range * (depth - near_cutoff)) for every particle that is not first person; row fields
   // 0-1 = {1 / near range, near cutoff} (0 = none: first-person systems, rows with no fade data).
   // cameraRange.z = 1: this view is in first person on the actor the system sits on (header word 79 >= 1e6).
-  o.fade = i.r0.x > 0.0 && cameraRange.z == 0.0 ? saturate(i.r0.x * (o.viewDepth - i.r0.y)) : 1.0; return o;
+  o.fade = edge * (i.r0.x > 0.0 && cameraRange.z == 0.0 ? saturate(i.r0.x * (o.viewDepth - i.r0.y)) : 1.0); return o;
 }
 // Model rows (flag 512: equipment mesh particles, equipment-scene.js nativeEquipmentParticle with a model): the particle model's own
 // geometry, placed by the row's three object columns (fields 3-5, 7-9 and 0-2: the particle mesh's matrixWorld, rotation and size
@@ -4440,8 +4798,8 @@ DistortOut DistortSpriteVS(VSIn i) {
   VSOut m = VS(i); DistortOut o; float3 col0 = float3(i.r0.w, i.r1.x, i.r1.y), col1 = float3(i.r1.w, i.r2.x, i.r2.y); float rotation = i.r1.z;
   float2 a0, a1;
   if (((int)options.y & 256) != 0) { a0 = mul(view, float4(col0, 0.0)).xy; a1 = mul(view, float4(col1, 0.0)).xy; }
-  else { float c = cos(rotation), s = sin(rotation); a0 = float2(c, s) * length(col0); a1 = float2(-s, c) * length(col1); }
-  o.position = m.position; o.uv = m.uv; o.axis0 = float4(a0, 0.0, m.viewDepth); o.axis1 = a1; o.alpha = i.r3.w;
+  else { float c = cos(rotation), s = sin(rotation); float3 x, y; spritePlane(col0, i.r8.yzw, x, y); a0 = mul((float3x3)view, c * x + s * y).xy * length(col0); a1 = mul((float3x3)view, c * y - s * x).xy * length(col1); }
+  o.position = m.position; o.uv = m.uv; o.axis0 = float4(a0, 0.0, m.viewDepth); o.axis1 = a1; o.alpha = i.r3.w * m.fade;
   o.frame = m.frame; o.scalesMirror = m.scalesMirror; o.scrollProps = m.scrollProps; return o;
 }
 // The view's opaque depth at a pixel as view distance, inverted through the projection this pass draws with (the VS stores
@@ -4478,11 +4836,14 @@ PSOut PS(VSOut i) {
   float4 diffuse = i.color * texel; diffuse.a *= i.fade;
   // Lighting: per-pixel ravi (screen-facing normal = camera backward, lerp by alpha) or per-vertex ravi order 0.
   if ((flags & 4) != 0) { if (lightingMode == 1) { float3 nN = normalize(float3(view[2][0], view[2][1], view[2][2])); diffuse.rgb *= lerp(ravi0(), ravi3(nN), diffuse.a); } else if (lightingMode == 2) diffuse.rgb *= ravi0(); }
-  if (blend == 2) diffuse.rgb = lerp(float3(1.0, 1.0, 1.0), diffuse.rgb, diffuse.a); else diffuse.rgb += colorAddFade.xyz;
+  // particle_render_hlsl BLEND_MODE_SELF_ILLUM: only additive and add_src_times_srcalpha particles take the self-illumination exposure
+  // (lighting.w, relative to the frame's); other blends (smoke, dust) take the frame exposure alone. The constant colour always takes it.
+  float illum = blend == 1 || blend == 9 ? lighting.w : 1.0;
+  if (blend == 2) diffuse.rgb = lerp(float3(1.0, 1.0, 1.0), diffuse.rgb, diffuse.a); else diffuse.rgb = diffuse.rgb * illum + colorAddFade.xyz * lighting.w;
   if (blend == 5) diffuse.rgb *= diffuse.a;
   PSOut o;
   if (blend == 2) { o.ldr = diffuse; o.hdr = diffuse; }
-  else { float3 c = max(diffuse.rgb * lighting.w * eyeExposure.w, 0.0); o.ldr = float4(c, diffuse.a); o.hdr = float4(c / lighting.z, diffuse.a); }
+  else { float3 c = max(diffuse.rgb * eyeExposure.w, 0.0); o.ldr = float4(c, diffuse.a); o.hdr = float4(c / lighting.z, diffuse.a); }
   return o;
 }
 ";
@@ -4738,6 +5099,10 @@ Texture2D noiseAMap : register(t12); Texture2D noiseBMap : register(t13); Textur
 TextureCube perPixelCube : register(t15); Texture2D plasmaNoiseMap : register(t16); Texture2D camoScene : register(t17);
 // Halogram overlay, overlay detail, overlay multiply and warp maps (record words 195, 199, 206, 187).
 Texture2D overlayMap : register(t18); Texture2D overlayDetailMap : register(t19); Texture2D overlayMultiplyMap : register(t20); Texture2D warpMap : register(t21);
+// Terrain shaders on objects (rmtr, MATERIAL_FLAG2 65536; record word 200 = the shader tag id): the map pass's terrain constants
+// (TerrainConstantsFrom) for the draw's material and its 17 maps (blend map, then base / detail / bump / detail bump per layer).
+cbuffer ObjectTerrain : register(b5) { float4 otTransform[17]; float4 otAddress[17]; float4 otLayers[4]; float4 otLighting[4]; float4 otSpecular[4]; float4 otSpecTint[4]; float4 otActive; float4 otMisc; float4 otDynamicMaterial; float4 otTransition; }
+Texture2D objectTerrainMap0 : register(t22); Texture2D objectTerrainMap1 : register(t23); Texture2D objectTerrainMap2 : register(t24); Texture2D objectTerrainMap3 : register(t25); Texture2D objectTerrainMap4 : register(t26); Texture2D objectTerrainMap5 : register(t27); Texture2D objectTerrainMap6 : register(t28); Texture2D objectTerrainMap7 : register(t29); Texture2D objectTerrainMap8 : register(t30); Texture2D objectTerrainMap9 : register(t31); Texture2D objectTerrainMap10 : register(t32); Texture2D objectTerrainMap11 : register(t33); Texture2D objectTerrainMap12 : register(t34); Texture2D objectTerrainMap13 : register(t35); Texture2D objectTerrainMap14 : register(t36); Texture2D objectTerrainMap15 : register(t37); Texture2D objectTerrainMap16 : register(t38);
 SamplerState baseSampler : register(s0); SamplerState lookupSampler : register(s1);
 struct VSIn { float3 position : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; uint4 skinIndex : TEXCOORD1; float4 skinWeight : TEXCOORD2; float3 tangent : TEXCOORD3; float3 binormal : TEXCOORD4; float4 prtA : TEXCOORD5; float4 prtB : TEXCOORD6; float4 prtC : TEXCOORD7; };
 cbuffer Atmosphere : register(b6) { float4 atmosphere[7]; }
@@ -4889,6 +5254,46 @@ float3 objectPlasmaBands(float noiseA, float noiseB, float alpha) {
   float difference = max(1.0 - abs(noiseA - noiseB), 1e-6); float3 bands = exp2(meterOn.xyz * log2(difference));
   return (illumChannel0.rgb * illumChannel0.a * (bands.x - bands.y) + illumChannel1.rgb * illumChannel1.a * bands.y + illumChannel2.rgb * illumChannel2.a * (bands.z - bands.x)) * alpha;
 }
+// H3EK terrain_fx on objects. Sampling as the map pass's terrainRead (authored addressing on the coordinates, sRGB maps by format).
+float4 objectTerrainSlot(int slot, float2 q, float2 dx, float2 dy) {
+  switch (slot) { case 0: return objectTerrainMap0.SampleGrad(baseSampler, q, dx, dy); case 1: return objectTerrainMap1.SampleGrad(baseSampler, q, dx, dy); case 2: return objectTerrainMap2.SampleGrad(baseSampler, q, dx, dy); case 3: return objectTerrainMap3.SampleGrad(baseSampler, q, dx, dy); case 4: return objectTerrainMap4.SampleGrad(baseSampler, q, dx, dy); case 5: return objectTerrainMap5.SampleGrad(baseSampler, q, dx, dy); case 6: return objectTerrainMap6.SampleGrad(baseSampler, q, dx, dy); case 7: return objectTerrainMap7.SampleGrad(baseSampler, q, dx, dy); case 8: return objectTerrainMap8.SampleGrad(baseSampler, q, dx, dy); case 9: return objectTerrainMap9.SampleGrad(baseSampler, q, dx, dy); case 10: return objectTerrainMap10.SampleGrad(baseSampler, q, dx, dy); case 11: return objectTerrainMap11.SampleGrad(baseSampler, q, dx, dy); case 12: return objectTerrainMap12.SampleGrad(baseSampler, q, dx, dy); case 13: return objectTerrainMap13.SampleGrad(baseSampler, q, dx, dy); case 14: return objectTerrainMap14.SampleGrad(baseSampler, q, dx, dy); case 15: return objectTerrainMap15.SampleGrad(baseSampler, q, dx, dy); case 16: return objectTerrainMap16.SampleGrad(baseSampler, q, dx, dy); }
+  return float4(0, 0, 0, 0);
+}
+float objectTerrainAddress(float q, float mode) { return mode == 1.0 ? saturate(q) : mode == 2.0 ? 1.0 - abs(frac(q * 0.5) * 2.0 - 1.0) : mode >= 4.0 ? saturate(abs(q)) : q; }
+float4 objectTerrainRead(int slot, float2 uv, float2 uvDx, float2 uvDy) {
+  if (slot < 0) return float4(0, 0, 0, 0);
+  float4 transform = otTransform[slot]; float2 q = uv * transform.xy + transform.zw, dx = uvDx * transform.xy, dy = uvDy * transform.xy; float4 address = otAddress[slot];
+  if ((address.x == 3.0 && (q.x < 0.0 || q.x >= 1.0)) || (address.y == 3.0 && (q.y < 0.0 || q.y >= 1.0))) return float4(0, 0, 0, 0);
+  return objectTerrainSlot(slot, float2(objectTerrainAddress(q.x, address.x), objectTerrainAddress(q.y, address.y)), dx, dy);
+}
+float3 objectTerrainBump(float4 value) { float2 xy = value.rg * 2.0 - 1.0; return float3(xy, sqrt(1.0 - min(dot(xy, xy), 1.0))); }
+// sample_blend_normalized + the albedo pass (8-bit target: saturated) + calc_bumpmap per layer (detail bump below four layers) +
+// blend_surface_parameters: diffuse coefficient and the weighted specular parameters (initial weight 0.001, power 0.001, steepness 0.005).
+void objectTerrainSurface(inout float3 n, float3 N, float3 T, float3 B, float3 P, float2 uv, out float4 albedo, out float diffuseCoefficient, out float4 normalAlbedo, out float4 specular, out float steepness) {
+  float2 uvDx = ddx(uv), uvDy = ddy(uv); bool detailBump = otMisc.y > 0.5;
+  float4 weights = objectTerrainRead((int)otMisc.z, uv, uvDx, uvDy);
+  if (otMisc.w > 0.5) { float transition = saturate((weights.a - otTransition.y) * otTransition.x); weights.a = 0.0; weights = lerp(weights, otDynamicMaterial, transition); }
+  weights = max(weights, 0.0) * otActive; float total = dot(weights, float4(1, 1, 1, 1));
+  if (total > 0.0) weights /= total; else { weights = float4(0, 0, 0, 0); for (int k = 0; k < 4; k++) if (otActive[k] > 0.0) { weights[k] = 1.0; break; } }
+  albedo = float4(0, 0, 0, 0); float3 bump = float3(0, 0, 0); diffuseCoefficient = 0.0; normalAlbedo = float4(0, 0, 0, 0); specular = float4(0, 0, 0, 0);
+  float power = 0.001, weight = 0.001; steepness = 0.005;
+  [unroll] for (int i = 0; i < 4; i++) {
+    if (otActive[i] == 0.0) continue;
+    float4 ids = otLayers[i]; float4 base = objectTerrainRead((int)ids.x, uv, uvDx, uvDy), detail = ids.y >= 0.0 ? objectTerrainRead((int)ids.y, uv, uvDx, uvDy) : float4(1, 1, 1, 1);
+    albedo.rgb += weights[i] * base.rgb * detail.rgb * otMisc.x * 4.59479; albedo.a += weights[i] * base.a * detail.a;
+    float3 normal = objectTerrainBump(objectTerrainRead((int)ids.z, uv, uvDx, uvDy)); if (detailBump && ids.w >= 0.0) normal = normalize(normal + objectTerrainBump(objectTerrainRead((int)ids.w, uv, uvDx, uvDy)));
+    bump += normal * weights[i]; diffuseCoefficient += weights[i] * otLighting[i].x;
+    if (otSpecular[i].w > 0.0) {
+      normalAlbedo += weights[i] * float4(otSpecTint[i].rgb * (1.0 - otSpecTint[i].a), otSpecTint[i].a);
+      specular.xyz += weights[i] * otLighting[i].y * otSpecular[i].xyz; power += weights[i] * otLighting[i].z; steepness += weights[i] * otLighting[i].w; weight += weights[i];
+    }
+  }
+  float scale = 1.0 / max(weight, 0.001); specular.w = power * scale; steepness *= scale; albedo = saturate(albedo);
+  bump = length(bump) > 1e-8 ? normalize(bump) : float3(0, 0, 1);
+  float3 posDx = ddx(P), posDy = ddy(P); float det = uvDx.x * uvDy.y - uvDx.y * uvDy.x; float3 t = posDx * uvDy.y - posDy * uvDx.y, b = posDy * uvDx.x - posDx * uvDy.x;
+  if (dot(T, T) > 1e-12 && dot(B, B) > 1e-12) n = normalize(normalize(T) * bump.x + normalize(B) * bump.y + N * bump.z);
+  else if (abs(det) > 1e-20 && dot(t, t) > 1e-30 && dot(b, b) > 1e-30) n = normalize(normalize(t) * sign(det) * bump.x + normalize(b) * sign(det) * bump.y + N * bump.z);
+}
 struct PSOut { float4 ldr : SV_Target0; float4 hdr : SV_Target1; float4 nrm : SV_Target2; };
 PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
   int flags = (int)m1.y, drawFlags = head1.z, f2 = (int)flags2.w, model = (int)opacityModel.y;
@@ -4914,7 +5319,26 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
     else if (det * det > 1e-12 * max(dot(u0, u0) * dot(u1, u1), 1e-30) && dot(t, t) > 1e-30 && dot(b, b) > 1e-30) n = normalize(mul(bump, float3x3(normalize(t) * sign(det), normalize(b) * sign(det), vertexNormal)));
   }
   float3 radiance;
-  if (probe) {
+  // Terrain shader (terrain_fx static_lighting_shared_ps with the object's probe): ravi_order_3 diffuse x the blended diffuse
+  // coefficient; the dominant SH light (lightDirection / lightIntensity, the host's get_analytical_light_dir_and_tint) through
+  // calc_phong_outgoing_light at the blended power; area = max(0, ravi_order_3(r)); specular tint = lerp(lerp(normal albedo,
+  // albedo, blend), 1, pow(1 - n.v, steepness)); the environment term at roughness max(0.01, 1.01 - power / 200) x area.
+  if (probe && (f2 & 65536) != 0) {
+    float diffuseCoefficient, steepness; float4 normalAlbedo, specular;
+    objectTerrainSurface(n, vertexNormal, (f2 & 4) != 0 ? i.T : float3(0, 0, 0), (f2 & 4) != 0 ? i.B : float3(0, 0, 0), i.P, uv, a, diffuseCoefficient, normalAlbedo, specular, steepness);
+    float3 v = normalize(eyeExposure.xyz - i.P), r = reflect(-v, n);
+    float3 diffuse = (0.886227 * sh[0].rgb - 1.023328 * shLinear(n) - 0.858086 * shQA(n) - 0.429043 * shQB(n)) / 3.1415926535;
+    float3 simpleDiffuse = float3(0, 0, 0), simpleSpecular = float3(0, 0, 0);
+    if (simpleLightCount.x > 0 && (f2 & 32768) == 0) simpleLightTerms(i.P, n, r, specular.w, simpleDiffuse, simpleSpecular);
+    float nv = dot(n, v), nl = dot(n, lightDirection.xyz), lr = dot(lightDirection.xyz, r);
+    float3 analytic = nl > 0.0 && nv > 0.0 ? lightIntensity.xyz * pow(max(lr, 0.0), specular.w) * ((specular.w + 1.0) / 6.2832) : float3(0, 0, 0);
+    float3 area = max(0.0, (0.886227 * sh[0].rgb - 1.023328 * shLinear(r) - 0.858086 * shQA(r) - 0.429043 * shQB(r)) / 3.1415926535);
+    float3 tint = lerp(lerp(normalAlbedo.rgb, a.rgb, normalAlbedo.w), float3(1, 1, 1), pow(1.0 - saturate(nv), steepness));
+    float3 env = (f2 & 64) != 0 && ((int)ablate.x & 1) == 0 ? objectReflection(r, max(0.01, 1.01 - specular.w / 200.0)) * area : float3(0, 0, 0);
+    radiance = ((int)ablate.x & 512) != 0 ? float3(0, 0, 0) : a.rgb * (diffuse + simpleDiffuse) * diffuseCoefficient;
+    if (((int)ablate.x & 2) == 0) radiance += a.a * tint * (env * specular.z + area * specular.y + (simpleSpecular + analytic) * specular.x);
+    radiance = radiance * i.EXT + i.INS * (((int)overlayGammas.w & 2) != 0 ? 1.0 : 0.0);
+  } else if (probe) {
     float3 v = normalize(eyeExposure.xyz - i.P), r = reflect(-v, n), cc0 = sh[0].rgb;
     float3 cc1 = float3(sh[1].y, sh[2].y, sh[3].y), cc2 = -float3(sh[1].z, sh[2].z, sh[3].z), cc3 = float3(sh[1].x, sh[2].x, sh[3].x);
     float4 prt = (f2 & 16384) != 0 && i.prtType > 0.5 ? i.prt : float4(1, 0, 1, dot(vertexNormal, lightDirection.xyz));
@@ -4955,7 +5379,7 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
     }
     // Self illumination (browser emission block, modes 1-7 and scope_blur 10; meter 8 and plasma 9; the halogram overlays follow the lit sum).
     float3 emission = float3(0, 0, 0); int illumMode = (int)singleIllum.y;
-    if ((f2 & 256) != 0 && illumMode >= 1 && illumMode <= 10) {
+    if ((f2 & 256) != 0 && illumMode >= 1 && illumMode <= 11) {
       float4 sampleTexel = illumMap.Sample(baseSampler, uv * illumT.xy + illumT.zw); float3 sampleIllum = pow3(sampleTexel.rgb, illumIds.y); float blend = max(sampleIllum.g * 10.0 - 9.0, 0.0); float3 albedoPart = blend + (1.0 - blend) * a.rgb;
       float3 illum = float3(0, 0, 0);
       if (illumMode == 1) illum = illumColorIntensity.xyz * sampleIllum;
@@ -4974,6 +5398,15 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
       else if (illumMode == 8) illum = sampleIllum.r >= 0.5 ? (meterOn.w >= sampleTexel.a ? meterOn.xyz : meterOff.xyz) : float3(0, 0, 0);
       // plasma (9): the plasma mask rides the illum map (its alpha), noise A the illum detail map, noise B its own map (gamma meterOff.y).
       else if (illumMode == 9) { float noiseA = pow(max(illumDetailMap.Sample(baseSampler, uv * illumDetailT.xy + illumDetailT.zw).r, 1e-6), illumIds.w), noiseB = pow(max(plasmaNoiseMap.Sample(baseSampler, uv * mapT.xy + mapT.zw).r, 1e-6), meterOff.y); illum = objectPlasmaBands(noiseA, noiseB, sampleTexel.a); }
+      // multilayer_additive (11, halograms; calc_self_illumination_multilayer_ps): layers_of_4 x 4 taps of the illum map stepped back along
+      // the tangent-space view direction (entry_points_fx mul(tangent_frame, view_dir)), each darkened by depth_darken; pow(mean,
+      // layer_contrast) x colour. The page sends layer_depth, layer_contrast, layers_of_4, texcoord_aspect_ratio in channel 0, depth_darken in channel 1.x.
+      else if (illumMode == 11) {
+        float2 viewTangent = float2(dot(v, i.T / max(length(i.T), 0.00001)), dot(v, i.B / max(length(i.B), 0.00001))); float count = max(illumChannel0.z, 0.0) * 4.0;
+        float2 tc = uv * illumT.xy + illumT.zw, offset = viewTangent * illumT.xy * float2(illumChannel0.w, 1.0) * illumChannel0.x / max(count, 1.0), gx = ddx(tc), gy = ddy(tc); float3 accum = float3(0, 0, 0); float weight = 1.0;
+        [loop] for (int layer = 0; layer < 64; layer++) { if ((float)layer >= count) break; accum += weight * pow3(illumMap.SampleGrad(baseSampler, tc, gx, gy).rgb, illumIds.y); tc -= offset; weight *= illumChannel1.x; }
+        illum = pow(max(accum / max(count, 1.0), 0.0), illumChannel0.y) * illumColorIntensity.xyz;
+      }
       // The browser's lit object draws scale emission by the frame's alternate (self-illumination) exposure (object-bindless-pass.js
       // objectEmissionCompensation = profile.alternateExposure) before the frame exposure; lighting.w carries it here. Without it every
       // emissive part was brighter by 1 / alternateExposure (11-23 audit B4: the sniper scope screen saturating to white).
@@ -4984,9 +5417,14 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
     radiance = ((int)ablate.x & 512) != 0 ? float3(0, 0, 0) : diffuseRadiance;
     radiance += ((int)ablate.x & 2) != 0 ? float3(0, 0, 0) : spec;
     radiance += emission;
+    // Multiply blend modes (MATERIAL_FLAG.multiplicative on an object shader; entry_points_fx BLEND_MULTIPLICATIVE): albedo + self
+    // illumination, unlit and unfogged, alpha 1 (the blend state supplies the double_multiply factor).
+    // A decal shader (flags 2) with blend_mode multiply / double_multiply is the same case (decal_fx default_ps: the base map is the factor).
+    bool multiplicative = (flags & 1024) != 0;
+    if (multiplicative) { radiance = a.rgb + emission; a.a = 1.0; }
     if (overlayEdge.x > 0.5 || overlayEdge.y > 0.5) radiance = applyOverlays(radiance, uv, dot(n, normalize(eyeExposure.xyz - i.P)));
     // outgoingLight * objectExtinction + objectInscatter * objectFogInscatterScale (word 191 bit 2: 1, additive blend: 0).
-    radiance = radiance * i.EXT + i.INS * (((int)overlayGammas.w & 2) != 0 ? 1.0 : 0.0);
+    if (!multiplicative) radiance = radiance * i.EXT + i.INS * (((int)overlayGammas.w & 2) != 0 ? 1.0 : 0.0);
   } else if ((flags & 128) != 0) {
     radiance = a.rgb; // three's MeshBasicMaterial: no lighting
   } else {
@@ -5024,11 +5462,22 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
   o.ldr = float4(rgb, alpha); o.hdr = float4(rgb / lighting.z, alpha); return o;
 }
 ";
+    // Every program CreateShaders asks for, compiled ahead on background threads from the app's start (Shaders.Prepare).
+    internal static readonly (string Source, string Entry, string Profile)[] ShaderPrograms =
+    {
+        (ShaderSource, "VS", "vs_5_0"), (ShaderSource, "PS", "ps_5_0"), (PostSource, "VS", "vs_5_0"), (PostSource, "PS", "ps_5_0"), (PostSource, "Composite", "ps_5_0"), (PostSource, "Fxaa", "ps_5_0"),
+        (ObjectSource, "VS", "vs_5_0"), (ObjectSource, "PS", "ps_5_0"), (HudSource, "VS", "vs_5_0"), (HudSource, "PS", "ps_5_0"), (HudSource, "FlashVS", "vs_5_0"), (HudSource, "FlashPS", "ps_5_0"),
+        (HudSource, "PremultiplyPS", "ps_5_0"), (HudSource, "BlobPS", "ps_5_0"), (HudSource, "BlobApplyPS", "ps_5_0"), (ParticleSource, "VS", "vs_5_0"), (ParticleSource, "PS", "ps_5_0"), (ParticleSource, "ModelVS", "vs_5_0"),
+        (EffectSource, "VS", "vs_5_0"), (EffectSource, "PS", "ps_5_0"), (ShieldSource, "VS", "vs_5_0"), (ShieldSource, "PS", "ps_5_0"), (MotionBlurSource, "VS", "vs_5_0"), (MotionBlurSource, "StaticAlpha", "ps_5_0"),
+        (MotionBlurSource, "Blur", "ps_5_0"), (ParticleSource, "DistortVS", "vs_5_0"), (ParticleSource, "DistortPS", "ps_5_0"), (MotionBlurSource, "Displace", "ps_5_0"), (ParticleSource, "DistortSpriteVS", "vs_5_0"), (PatchyFogSource, "VS", "vs_5_0"),
+        (PatchyFogSource, "PS", "ps_5_0"), (ScopeSource, "PS", "ps_5_0"), (LensFlareSource, "VS", "vs_5_0"), (LensFlareSource, "PS", "ps_5_0"), (LensFlareSource, "BoxVS", "vs_5_0"), (ShadowSource, "CasterVS", "vs_5_0"),
+        (ShadowSource, "CasterPS", "ps_5_0"), (ShadowSource, "VolumeVS", "vs_5_0"), (ShadowSource, "ReceiverPS", "ps_5_0")
+    };
     private void CreateShaders()
     {
         var dev = device!;
-        using var vs = ShaderBytecode.Compile(ShaderSource, "VS", "vs_5_0", ShaderFlags.OptimizationLevel3);
-        using var ps = ShaderBytecode.Compile(ShaderSource, "PS", "ps_5_0", ShaderFlags.OptimizationLevel3);
+        using var vs = Shaders.Compile(ShaderSource, "VS", "vs_5_0");
+        using var ps = Shaders.Compile(ShaderSource, "PS", "ps_5_0");
         vertexShader = new VertexShader(dev, vs); pixelShader = new PixelShader(dev, ps);
         layout = new InputLayout(dev, ShaderSignature.GetInputSignature(vs), new[]
         {
@@ -5052,28 +5501,28 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
             white = new ShaderResourceView(dev, whiteTexture); whiteTexture.Dispose();
         }
         finally { pixel.Free(); }
-        using var pvs = ShaderBytecode.Compile(PostSource, "VS", "vs_5_0", ShaderFlags.OptimizationLevel3);
-        using var pps = ShaderBytecode.Compile(PostSource, "PS", "ps_5_0", ShaderFlags.OptimizationLevel3);
-        using var cps = ShaderBytecode.Compile(PostSource, "Composite", "ps_5_0", ShaderFlags.OptimizationLevel3);
-        using var fps = ShaderBytecode.Compile(PostSource, "Fxaa", "ps_5_0", ShaderFlags.OptimizationLevel3);
+        using var pvs = Shaders.Compile(PostSource, "VS", "vs_5_0");
+        using var pps = Shaders.Compile(PostSource, "PS", "ps_5_0");
+        using var cps = Shaders.Compile(PostSource, "Composite", "ps_5_0");
+        using var fps = Shaders.Compile(PostSource, "Fxaa", "ps_5_0");
         postVertex = new VertexShader(dev, pvs); passShader = new PixelShader(dev, pps); compositeShader = new PixelShader(dev, cps); fxaaShader = new PixelShader(dev, fps);
         passConstants = new Buffer(dev, Utilities.SizeOf<PassConstants>(), ResourceUsage.Default, BindFlags.ConstantBuffer, CpuAccessFlags.None, ResourceOptionFlags.None, 0);
         compositeConstants = new Buffer(dev, Utilities.SizeOf<CompositeConstants>(), ResourceUsage.Default, BindFlags.ConstantBuffer, CpuAccessFlags.None, ResourceOptionFlags.None, 0);
-        using var ovs = ShaderBytecode.Compile(ObjectSource, "VS", "vs_5_0", ShaderFlags.OptimizationLevel3);
-        using var ops = ShaderBytecode.Compile(ObjectSource, "PS", "ps_5_0", ShaderFlags.OptimizationLevel3);
+        using var ovs = Shaders.Compile(ObjectSource, "VS", "vs_5_0");
+        using var ops = Shaders.Compile(ObjectSource, "PS", "ps_5_0");
         objectVertexShader = new VertexShader(dev, ovs); objectPixelShader = new PixelShader(dev, ops);
-        using var hvs = ShaderBytecode.Compile(HudSource, "VS", "vs_5_0", ShaderFlags.OptimizationLevel3);
-        using var hps = ShaderBytecode.Compile(HudSource, "PS", "ps_5_0", ShaderFlags.OptimizationLevel3);
-        using var hfvs = ShaderBytecode.Compile(HudSource, "FlashVS", "vs_5_0", ShaderFlags.OptimizationLevel3);
-        using var hfps = ShaderBytecode.Compile(HudSource, "FlashPS", "ps_5_0", ShaderFlags.OptimizationLevel3);
-        using var hpm = ShaderBytecode.Compile(HudSource, "PremultiplyPS", "ps_5_0", ShaderFlags.OptimizationLevel3);
+        using var hvs = Shaders.Compile(HudSource, "VS", "vs_5_0");
+        using var hps = Shaders.Compile(HudSource, "PS", "ps_5_0");
+        using var hfvs = Shaders.Compile(HudSource, "FlashVS", "vs_5_0");
+        using var hfps = Shaders.Compile(HudSource, "FlashPS", "ps_5_0");
+        using var hpm = Shaders.Compile(HudSource, "PremultiplyPS", "ps_5_0");
         hudVertexShader = new VertexShader(dev, hvs); hudPixelShader = new PixelShader(dev, hps); hudFlashVertexShader = new VertexShader(dev, hfvs); hudFlashShader = new PixelShader(dev, hfps); hudPremultiplyShader = new PixelShader(dev, hpm);
         hudLayout = new InputLayout(dev, ShaderSignature.GetInputSignature(hvs), new[] { new InputElement("POSITION", 0, Format.R32G32_Float, 0, 0), new InputElement("TEXCOORD", 0, Format.R32G32_Float, 8, 0), new InputElement("TEXCOORD", 1, Format.R32G32_Float, 16, 0), new InputElement("TEXCOORD", 2, Format.R32G32_Float, 24, 0) });
         hudConstants = new Buffer(dev, Utilities.SizeOf<HudConstants>(), ResourceUsage.Default, BindFlags.ConstantBuffer, CpuAccessFlags.None, ResourceOptionFlags.None, 0);
         var hudBlendDescription = new BlendStateDescription(); ref var hb = ref hudBlendDescription.RenderTarget[0]; hb.IsBlendEnabled = true; hb.RenderTargetWriteMask = ColorWriteMaskFlags.All; hb.BlendOperation = hb.AlphaBlendOperation = BlendOperation.Add; hb.SourceBlend = hb.SourceAlphaBlend = BlendOption.One; hb.DestinationBlend = hb.DestinationAlphaBlend = BlendOption.InverseSourceAlpha;
         hudBlend = new BlendState(dev, hudBlendDescription);
-        using (var bps = ShaderBytecode.Compile(HudSource, "BlobPS", "ps_5_0", ShaderFlags.OptimizationLevel3)) blobPixelShader = new PixelShader(dev, bps);
-        using (var aps = ShaderBytecode.Compile(HudSource, "BlobApplyPS", "ps_5_0", ShaderFlags.OptimizationLevel3)) blobApplyShader = new PixelShader(dev, aps);
+        using (var bps = Shaders.Compile(HudSource, "BlobPS", "ps_5_0")) blobPixelShader = new PixelShader(dev, bps);
+        using (var aps = Shaders.Compile(HudSource, "BlobApplyPS", "ps_5_0")) blobApplyShader = new PixelShader(dev, aps);
         blobConstants = new Buffer(dev, Utilities.SizeOf<BlobConstants>(), ResourceUsage.Default, BindFlags.ConstantBuffer, CpuAccessFlags.None, ResourceOptionFlags.None, 0);
         linearWrap = new SamplerState(dev, new SamplerStateDescription { Filter = Filter.MinMagMipLinear, AddressU = TextureAddressMode.Wrap, AddressV = TextureAddressMode.Wrap, AddressW = TextureAddressMode.Wrap, MinimumLod = 0, MaximumLod = float.MaxValue, ComparisonFunction = Comparison.Never });
         // The blob / apply rect: 9A8350 cells over (-0.8W, 0.8W, -0.8H, 0.8H) about the anchor (0.5W, 0.5H), 12 x 8 cells of 20 virtual
@@ -5099,15 +5548,16 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
         });
         objectDrawConstants = new Buffer(dev, ObjectDrawBytes, ResourceUsage.Dynamic, BindFlags.ConstantBuffer, CpuAccessFlags.Write, ResourceOptionFlags.None, 0);
         objectMaterialConstants = new Buffer(dev, ObjectMaterialBytes, ResourceUsage.Dynamic, BindFlags.ConstantBuffer, CpuAccessFlags.Write, ResourceOptionFlags.None, 0);
+        objectTerrainConstants = new Buffer(dev, TerrainConstantFloats * 4, ResourceUsage.Default, BindFlags.ConstantBuffer, CpuAccessFlags.None, ResourceOptionFlags.None, 0);
         // Particle rows: the quad (position, uv) in slot 0, the 36-float row per instance in slot 1.
-        using var pavs = ShaderBytecode.Compile(ParticleSource, "VS", "vs_5_0", ShaderFlags.OptimizationLevel3);
-        using var paps = ShaderBytecode.Compile(ParticleSource, "PS", "ps_5_0", ShaderFlags.OptimizationLevel3);
+        using var pavs = Shaders.Compile(ParticleSource, "VS", "vs_5_0");
+        using var paps = Shaders.Compile(ParticleSource, "PS", "ps_5_0");
         particleVertexShader = new VertexShader(dev, pavs); particlePixelShader = new PixelShader(dev, paps);
         var particleElements = new List<InputElement> { new InputElement("POSITION", 0, Format.R32G32B32_Float, 0, 0), new InputElement("TEXCOORD", 0, Format.R32G32_Float, 12, 0) };
         for (int r = 0; r < 9; r++) particleElements.Add(new InputElement("TEXCOORD", 1 + r, Format.R32G32B32A32_Float, r * 16, 1, InputClassification.PerInstanceData, 1));
         particleLayout = new InputLayout(dev, ShaderSignature.GetInputSignature(pavs), particleElements.ToArray());
         // Model rows: the object geometry's position / normal / uv streams in slots 0-2, the rows per instance in slot 3.
-        using var pmvs = ShaderBytecode.Compile(ParticleSource, "ModelVS", "vs_5_0", ShaderFlags.OptimizationLevel3);
+        using var pmvs = Shaders.Compile(ParticleSource, "ModelVS", "vs_5_0");
         particleModelVertexShader = new VertexShader(dev, pmvs);
         var modelElements = new List<InputElement> { new InputElement("POSITION", 0, Format.R32G32B32_Float, 0, 0), new InputElement("NORMAL", 0, Format.R32G32B32_Float, 0, 1), new InputElement("TEXCOORD", 0, Format.R32G32_Float, 0, 2) };
         for (int r = 0; r < 9; r++) modelElements.Add(new InputElement("TEXCOORD", 1 + r, Format.R32G32B32A32_Float, r * 16, 3, InputClassification.PerInstanceData, 1));
@@ -5117,8 +5567,8 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
         particleConstants = new Buffer(dev, 18 * 16, ResourceUsage.Dynamic, BindFlags.ConstantBuffer, CpuAccessFlags.Write, ResourceOptionFlags.None, 0);
         // Effect meshes: one 80-byte vertex stream, the 128-byte mesh header cbuffer, the raster variants (cull none / back / front, each with
         // the decals' polygon offset: GL factor -1 units -4 = D3D slope -1 bias -4 on the D24 depth), the repeat sampler.
-        using var efvs = ShaderBytecode.Compile(EffectSource, "VS", "vs_5_0", ShaderFlags.OptimizationLevel3);
-        using var efps = ShaderBytecode.Compile(EffectSource, "PS", "ps_5_0", ShaderFlags.OptimizationLevel3);
+        using var efvs = Shaders.Compile(EffectSource, "VS", "vs_5_0");
+        using var efps = Shaders.Compile(EffectSource, "PS", "ps_5_0");
         effectVertexShader = new VertexShader(dev, efvs); effectPixelShader = new PixelShader(dev, efps);
         effectLayout = new InputLayout(dev, ShaderSignature.GetInputSignature(efvs), new[] { new InputElement("POSITION", 0, Format.R32G32B32_Float, 0, 0), new InputElement("COLOR", 0, Format.R32G32B32A32_Float, 12, 0), new InputElement("TEXCOORD", 0, Format.R32G32_Float, 28, 0), new InputElement("TEXCOORD", 1, Format.R32G32B32_Float, 36, 0), new InputElement("TEXCOORD", 2, Format.R32G32B32_Float, 48, 0), new InputElement("TEXCOORD", 3, Format.R32G32B32_Float, 60, 0), new InputElement("TEXCOORD", 4, Format.R32G32_Float, 72, 0) });
         effectConstants = new Buffer(dev, 8 * 16, ResourceUsage.Dynamic, BindFlags.ConstantBuffer, CpuAccessFlags.Write, ResourceOptionFlags.None, 0);
@@ -5127,38 +5577,38 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
         effectOffsetNone = EffectRaster(CullMode.None, true); effectOffsetBack = EffectRaster(CullMode.Back, true); effectOffsetFront = EffectRaster(CullMode.Front, true);
         effectWrap = new SamplerState(dev, new SamplerStateDescription { Filter = Filter.MinMagMipLinear, AddressU = TextureAddressMode.Wrap, AddressV = TextureAddressMode.Wrap, AddressW = TextureAddressMode.Wrap, MinimumLod = 0, MaximumLod = float.MaxValue, ComparisonFunction = Comparison.Never });
         // Energy shield shells: the body streams (position, normal, uv, skin index, skin weight), additive with the receiver normal masked.
-        using var shvs = ShaderBytecode.Compile(ShieldSource, "VS", "vs_5_0", ShaderFlags.OptimizationLevel3);
-        using var shps = ShaderBytecode.Compile(ShieldSource, "PS", "ps_5_0", ShaderFlags.OptimizationLevel3);
+        using var shvs = Shaders.Compile(ShieldSource, "VS", "vs_5_0");
+        using var shps = Shaders.Compile(ShieldSource, "PS", "ps_5_0");
         shieldVertexShader = new VertexShader(dev, shvs); shieldPixelShader = new PixelShader(dev, shps);
         shieldLayout = new InputLayout(dev, ShaderSignature.GetInputSignature(shvs), new[] { new InputElement("POSITION", 0, Format.R32G32B32_Float, 0, 0), new InputElement("NORMAL", 0, Format.R32G32B32_Float, 0, 1), new InputElement("TEXCOORD", 0, Format.R32G32_Float, 0, 2), new InputElement("TEXCOORD", 1, Format.R16G16B16A16_UInt, 0, 3), new InputElement("TEXCOORD", 2, Format.R32G32B32A32_Float, 0, 4) });
         { var desc = new BlendStateDescription(); ref var t = ref desc.RenderTarget[0]; t.IsBlendEnabled = true; t.RenderTargetWriteMask = ColorWriteMaskFlags.All; t.BlendOperation = BlendOperation.Add; t.AlphaBlendOperation = BlendOperation.Add; t.SourceBlend = BlendOption.SourceAlpha; t.DestinationBlend = BlendOption.One; t.SourceAlphaBlend = BlendOption.SourceAlpha; t.DestinationAlphaBlend = BlendOption.One; MaskNormalTarget(ref desc); shieldBlend = new BlendState(dev, desc); }
         // Motion blur: the full-view triangle VS, the static alpha clear (alpha-only writes) and the blur PS, 14 float4 of constants.
-        using var mbvs = ShaderBytecode.Compile(MotionBlurSource, "VS", "vs_5_0", ShaderFlags.OptimizationLevel3);
-        using var mbsa = ShaderBytecode.Compile(MotionBlurSource, "StaticAlpha", "ps_5_0", ShaderFlags.OptimizationLevel3);
-        using var mbps = ShaderBytecode.Compile(MotionBlurSource, "Blur", "ps_5_0", ShaderFlags.OptimizationLevel3);
+        using var mbvs = Shaders.Compile(MotionBlurSource, "VS", "vs_5_0");
+        using var mbsa = Shaders.Compile(MotionBlurSource, "StaticAlpha", "ps_5_0");
+        using var mbps = Shaders.Compile(MotionBlurSource, "Blur", "ps_5_0");
         blurVertexShader = new VertexShader(dev, mbvs); staticAlphaShader = new PixelShader(dev, mbsa); blurPixelShader = new PixelShader(dev, mbps);
         blurConstants = new Buffer(dev, 56 * 4, ResourceUsage.Dynamic, BindFlags.ConstantBuffer, CpuAccessFlags.Write, ResourceOptionFlags.None, 0);
         { var desc = new BlendStateDescription(); desc.RenderTarget[0].IsBlendEnabled = false; desc.RenderTarget[0].RenderTargetWriteMask = ColorWriteMaskFlags.Alpha; alphaOnlyBlend = new BlendState(dev, desc); }
         // Distortion: the rows' VS / PS (model layout), the Displace apply PS, ONE / ONE into the offset target's RG.
-        using var dsvs = ShaderBytecode.Compile(ParticleSource, "DistortVS", "vs_5_0", ShaderFlags.OptimizationLevel3);
-        using var dsps = ShaderBytecode.Compile(ParticleSource, "DistortPS", "ps_5_0", ShaderFlags.OptimizationLevel3);
-        using var dpps = ShaderBytecode.Compile(MotionBlurSource, "Displace", "ps_5_0", ShaderFlags.OptimizationLevel3);
+        using var dsvs = Shaders.Compile(ParticleSource, "DistortVS", "vs_5_0");
+        using var dsps = Shaders.Compile(ParticleSource, "DistortPS", "ps_5_0");
+        using var dpps = Shaders.Compile(MotionBlurSource, "Displace", "ps_5_0");
         distortVertexShader = new VertexShader(dev, dsvs); distortPixelShader = new PixelShader(dev, dsps); displacePixelShader = new PixelShader(dev, dpps);
-        using (var dssvs = ShaderBytecode.Compile(ParticleSource, "DistortSpriteVS", "vs_5_0", ShaderFlags.OptimizationLevel3)) distortSpriteVertexShader = new VertexShader(dev, dssvs);
+        using (var dssvs = Shaders.Compile(ParticleSource, "DistortSpriteVS", "vs_5_0")) distortSpriteVertexShader = new VertexShader(dev, dssvs);
         { var desc = new BlendStateDescription(); ref var t = ref desc.RenderTarget[0]; t.IsBlendEnabled = true; t.RenderTargetWriteMask = ColorWriteMaskFlags.Red | ColorWriteMaskFlags.Green; t.BlendOperation = BlendOperation.Add; t.AlphaBlendOperation = BlendOperation.Add; t.SourceBlend = BlendOption.One; t.DestinationBlend = BlendOption.One; t.SourceAlphaBlend = BlendOption.One; t.DestinationAlphaBlend = BlendOption.One; distortBlend = new BlendState(dev, desc); }
         // Patchy fog: the quad VS / PS, 29 float4 of constants, ONE / ONE_MINUS_SRC_ALPHA on colour and alpha (blend mode 7).
-        using var pfvs = ShaderBytecode.Compile(PatchyFogSource, "VS", "vs_5_0", ShaderFlags.OptimizationLevel3);
-        using var pfps = ShaderBytecode.Compile(PatchyFogSource, "PS", "ps_5_0", ShaderFlags.OptimizationLevel3);
+        using var pfvs = Shaders.Compile(PatchyFogSource, "VS", "vs_5_0");
+        using var pfps = Shaders.Compile(PatchyFogSource, "PS", "ps_5_0");
         fogVertexShader = new VertexShader(dev, pfvs); fogPixelShader = new PixelShader(dev, pfps);
         fogConstants = new Buffer(dev, 116 * 4, ResourceUsage.Dynamic, BindFlags.ConstantBuffer, CpuAccessFlags.Write, ResourceOptionFlags.None, 0);
         // Weapon viewfinder image (ScopeSource PS over the patchy fog VS), 6 float4 of constants.
-        using (var scps = ShaderBytecode.Compile(ScopeSource, "PS", "ps_5_0", ShaderFlags.OptimizationLevel3)) scopePixelShader = new PixelShader(dev, scps);
+        using (var scps = Shaders.Compile(ScopeSource, "PS", "ps_5_0")) scopePixelShader = new PixelShader(dev, scps);
         scopeConstants = new Buffer(dev, 24 * 4, ResourceUsage.Dynamic, BindFlags.ConstantBuffer, CpuAccessFlags.Write, ResourceOptionFlags.None, 0);
         { var desc = new BlendStateDescription(); ref var t = ref desc.RenderTarget[0]; t.IsBlendEnabled = true; t.RenderTargetWriteMask = ColorWriteMaskFlags.All; t.BlendOperation = BlendOperation.Add; t.AlphaBlendOperation = BlendOperation.Add; t.SourceBlend = BlendOption.One; t.DestinationBlend = BlendOption.InverseSourceAlpha; t.SourceAlphaBlend = BlendOption.One; t.DestinationAlphaBlend = BlendOption.InverseSourceAlpha; fogBlend = new BlendState(dev, desc); }
         // Lens flares: the quad VS / PS (no vertex stream), the occlusion box VS (float3 stream), ONE / ONE (colour and alpha), no depth.
-        using var lfvs = ShaderBytecode.Compile(LensFlareSource, "VS", "vs_5_0", ShaderFlags.OptimizationLevel3);
-        using var lfps = ShaderBytecode.Compile(LensFlareSource, "PS", "ps_5_0", ShaderFlags.OptimizationLevel3);
-        using var lfbs = ShaderBytecode.Compile(LensFlareSource, "BoxVS", "vs_5_0", ShaderFlags.OptimizationLevel3);
+        using var lfvs = Shaders.Compile(LensFlareSource, "VS", "vs_5_0");
+        using var lfps = Shaders.Compile(LensFlareSource, "PS", "ps_5_0");
+        using var lfbs = Shaders.Compile(LensFlareSource, "BoxVS", "vs_5_0");
         flareVertexShader = new VertexShader(dev, lfvs); flarePixelShader = new PixelShader(dev, lfps); flareBoxVertexShader = new VertexShader(dev, lfbs);
         flareBoxLayout = new InputLayout(dev, ShaderSignature.GetInputSignature(lfbs), new[] { new InputElement("POSITION", 0, Format.R32G32B32_Float, 0, 0) });
         flareConstants = new Buffer(dev, Marshal.SizeOf<FlareConstants>(), ResourceUsage.Default, BindFlags.ConstantBuffer, CpuAccessFlags.None, ResourceOptionFlags.None, 0);
@@ -5167,10 +5617,10 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
         // Projected shadows: caster VS (object streams: position, uv, skin index, skin weight), volume VS (801310 packed int16 quads), the
         // caster clip PS and the receiver PS; the 27924c caster raster (CULL_FRONT of our CCW/CW meshes, bias 50331, slope 1.414), the
         // native D3D winding (FrontCCW 0) for the volume quads, the stencil states and the receiver blend.
-        using var cvs = ShaderBytecode.Compile(ShadowSource, "CasterVS", "vs_5_0", ShaderFlags.OptimizationLevel3);
-        using var casterPs = ShaderBytecode.Compile(ShadowSource, "CasterPS", "ps_5_0", ShaderFlags.OptimizationLevel3);
-        using var vvs = ShaderBytecode.Compile(ShadowSource, "VolumeVS", "vs_5_0", ShaderFlags.OptimizationLevel3);
-        using var rps = ShaderBytecode.Compile(ShadowSource, "ReceiverPS", "ps_5_0", ShaderFlags.OptimizationLevel3);
+        using var cvs = Shaders.Compile(ShadowSource, "CasterVS", "vs_5_0");
+        using var casterPs = Shaders.Compile(ShadowSource, "CasterPS", "ps_5_0");
+        using var vvs = Shaders.Compile(ShadowSource, "VolumeVS", "vs_5_0");
+        using var rps = Shaders.Compile(ShadowSource, "ReceiverPS", "ps_5_0");
         casterVertexShader = new VertexShader(dev, cvs); casterPixelShader = new PixelShader(dev, casterPs); volumeVertexShader = new VertexShader(dev, vvs); receiverPixelShader = new PixelShader(dev, rps);
         casterLayout = new InputLayout(dev, ShaderSignature.GetInputSignature(cvs), new[] { new InputElement("POSITION", 0, Format.R32G32B32_Float, 0, 0), new InputElement("TEXCOORD", 0, Format.R32G32_Float, 0, 1), new InputElement("TEXCOORD", 1, Format.R16G16B16A16_UInt, 0, 2), new InputElement("TEXCOORD", 2, Format.R32G32B32A32_Float, 0, 3) });
         volumeLayout = new InputLayout(dev, ShaderSignature.GetInputSignature(vvs), new[] { new InputElement("POSITION", 0, Format.R16G16B16A16_SNorm, 0, 0) });
@@ -5226,6 +5676,9 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
         mapBlendAlpha = MapBlend(BlendOption.SourceAlpha, BlendOption.InverseSourceAlpha, BlendOption.InverseSourceAlpha);
         mapBlendPremultiplied = MapBlend(BlendOption.One, BlendOption.InverseSourceAlpha, BlendOption.InverseSourceAlpha);
         mapBlendAdditive = MapBlend(BlendOption.One, BlendOption.One, BlendOption.One);
+        // multiply / double_multiply (H3EK blend_fx BLEND_MULTIPLICATIVE; decal_fx multiply): target x output (x 2), the target's alpha kept.
+        mapBlendMultiply = MapBlend(BlendOption.DestinationColor, BlendOption.Zero, BlendOption.One);
+        mapBlendDoubleMultiply = MapBlend(BlendOption.DestinationColor, BlendOption.SourceColor, BlendOption.One);
         depthReadOnly = new DepthStencilState(dev, new DepthStencilStateDescription { IsDepthEnabled = true, DepthWriteMask = DepthWriteMask.Zero, DepthComparison = Comparison.LessEqual, IsStencilEnabled = false });
     }
     private void CreateTargets()
@@ -5412,11 +5865,11 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
         foreach (var b in effectBlendStates.Values) b.Dispose(); effectBlendStates.Clear(); effectVertexShader = null; effectPixelShader = null; effectLayout = null; effectVertices = effectConstants = null; effectCullNone = effectCullBack = effectCullFront = effectOffsetNone = effectOffsetBack = effectOffsetFront = null; effectWrap = null; effectVertexCapacity = 0; effectUploadedSequence = -1; effectUploadedStore = null;
         foreach (var b in particleBlendStates.Values) b.Dispose(); particleBlendStates.Clear(); particleVertexShader = null; particleModelVertexShader = null; particlePixelShader = null; particleLayout = null; particleModelLayout = null; particleQuad = particleQuadIndex = particleInstances = particleConstants = null; particleInstanceCapacity = 0; particleUploadedSequence = -1; particleUploadedStore = null;
         foreach (var b in objectBlendStates.Values) b.Dispose(); objectBlendStates.Clear(); foreach (var ds in objectDepthStates.Values) ds.Dispose(); objectDepthStates.Clear(); foreach (var rs in objectRasterStates.Values) rs.Dispose(); objectRasterStates.Clear();
-        objectVertexShader = null; objectPixelShader = null; objectLayout = null; objectDrawConstants = null; objectMaterialConstants = null; boneView = null; boneBuffer = null; boneCapacity = 0; cullBackCW = null; cullFrontCCW = null; cullFrontCW = null;
+        objectVertexShader = null; objectPixelShader = null; objectLayout = null; objectDrawConstants = null; objectMaterialConstants = null; objectTerrainConstants?.Dispose(); objectTerrainConstants = null; boneView = null; boneBuffer = null; boneCapacity = 0; cullBackCW = null; cullFrontCCW = null; cullFrontCW = null;
         objects.Dispose(); objects = new ObjectStore(); foreach (var fp in fpStores.Values) fp.Dispose(); fpStores.Clear(); fpFrames.Clear(); fpPictures.Clear(); ClearPicturePriors(); drawingFp.Clear();
-        foreach (var d in new IDisposable?[] { white, blackArray, identityGrading, gradingViews[0], gradingViews[1], gradingTextures[0], gradingTextures[1], sampler, atlasSampler, linearClamp, pointClamp, cullBack, cullNone, depthState, blendOpaque, mapBlendAlpha, mapBlendPremultiplied, mapBlendAdditive, depthReadOnly, frameConstants, materialConstants, terrainConstants, probeConstants, simpleLightConstants, passConstants, compositeConstants, layout, vertexShader, pixelShader, postVertex, passShader, compositeShader, swapChain, context, device }) d?.Dispose();
+        foreach (var d in new IDisposable?[] { white, blackArray, identityGrading, gradingViews[0], gradingViews[1], gradingTextures[0], gradingTextures[1], sampler, atlasSampler, linearClamp, pointClamp, cullBack, cullNone, depthState, blendOpaque, mapBlendAlpha, mapBlendPremultiplied, mapBlendAdditive, mapBlendMultiply, mapBlendDoubleMultiply, depthReadOnly, frameConstants, materialConstants, terrainConstants, probeConstants, simpleLightConstants, passConstants, compositeConstants, layout, vertexShader, pixelShader, postVertex, passShader, compositeShader, swapChain, context, device }) d?.Dispose();
         cullNoneScissor?.Dispose(); cullNoneScissor = null;
-        fxaaShader?.Dispose(); fxaaShader = null; decoratorConstants?.Dispose(); decoratorConstants = null; atmosphereConstants?.Dispose(); atmosphereConstants = null; fogEyeConstants?.Dispose(); fogEyeConstants = null; terrainConstants = null; probeConstants = null; simpleLightConstants = null; white = null; blackArray = null; identityGrading = null; gradingViews[0] = gradingViews[1] = null; gradingTextures[0] = gradingTextures[1] = null; sampler = null; atlasSampler = null; linearClamp = null; pointClamp = null; cullBack = null; cullNone = null; depthState = null; blendOpaque = null; mapBlendAlpha = mapBlendPremultiplied = mapBlendAdditive = null; depthReadOnly = null; frameConstants = null; materialConstants = null; passConstants = null; compositeConstants = null; layout = null; vertexShader = null; pixelShader = null; postVertex = null; passShader = null; compositeShader = null; swapChain = null; context = null; device = null;
+        fxaaShader?.Dispose(); fxaaShader = null; decoratorConstants?.Dispose(); decoratorConstants = null; atmosphereConstants?.Dispose(); atmosphereConstants = null; fogEyeConstants?.Dispose(); fogEyeConstants = null; terrainConstants = null; probeConstants = null; simpleLightConstants = null; white = null; blackArray = null; identityGrading = null; gradingViews[0] = gradingViews[1] = null; gradingTextures[0] = gradingTextures[1] = null; sampler = null; atlasSampler = null; linearClamp = null; pointClamp = null; cullBack = null; cullNone = null; depthState = null; blendOpaque = null; mapBlendAlpha = mapBlendPremultiplied = mapBlendAdditive = mapBlendMultiply = mapBlendDoubleMultiply = null; depthReadOnly = null; frameConstants = null; materialConstants = null; passConstants = null; compositeConstants = null; layout = null; vertexShader = null; pixelShader = null; postVertex = null; passShader = null; compositeShader = null; swapChain = null; context = null; device = null;
     }
 
     // ---- exposure meter (native-only mode) ---------------------------------------------------------------------
@@ -5718,11 +6171,11 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
                 if (rowCount <= 0) { rowStart = 0; rowCount = hgt; }
                 uploadedSizes.Add(new[] { id, w, hgt, rowStart, rowCount });
                 if (id == 0 || w <= 0 || hgt <= 0 || rowStart < 0 || rowStart + rowCount > hgt || dataBytes != rowCount * w * 4 || dataOffset < 0 || dataOffset + dataBytes > totalBytes) continue;
-                if (rowCount == hgt) { var bytes = new byte[dataBytes]; Marshal.Copy(buffer + dataOffset, bytes, 0, dataBytes); lock (store.Partial) store.Partial.Remove(id); pending.Add((id, bytes, w, hgt, version)); pendingIds.Add(id); continue; }
+                if (rowCount == hgt) { var bytes = RentHudBytes(dataBytes); Marshal.Copy(buffer + dataOffset, bytes, 0, dataBytes); lock (store.Partial) store.Partial.Remove(id); pending.Add((id, bytes, w, hgt, version)); pendingIds.Add(id); continue; }
                 // A row range: kept until every row of this version has arrived, then uploaded like a whole source.
                 lock (store.Partial)
                 {
-                    if (!store.Partial.TryGetValue(id, out var part) || part.Version != version || part.W != w || part.H != hgt) { part = new HudPartial { Version = version, W = w, H = hgt, Bytes = new byte[w * hgt * 4] }; store.Partial[id] = part; }
+                    if (!store.Partial.TryGetValue(id, out var part) || part.Version != version || part.W != w || part.H != hgt) { part = new HudPartial { Version = version, W = w, H = hgt, Bytes = RentHudBytes(w * hgt * 4, true) }; store.Partial[id] = part; }
                     Marshal.Copy(buffer + dataOffset, part.Bytes, rowStart * w * 4, dataBytes); part.Rows += rowCount;
                     if (part.Rows >= hgt) { store.Partial.Remove(id); pending.Add((id, part.Bytes, w, hgt, version)); pendingIds.Add(id); }
                 }
@@ -5870,6 +6323,15 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
         return drawn;
     }
     // Pending HUD textures (ApplyHud) created on the frame thread, before the HUD draw of the same frame.
+    // Large canvases (the page's underlay is ~3 MB, sent up to ten times a second) reuse their arrays: each new one sat on the
+    // large object heap and brought a full collection closer. Arrays up to HudRawLimit stay with their texture (Raw).
+    private const int HudRawLimit = 1 << 20; private static readonly List<byte[]> hudBytes = new();
+    private static byte[] RentHudBytes(int size, bool clear = false)
+    {
+        if (size > HudRawLimit) lock (hudBytes) for (int i = 0; i < hudBytes.Count; i++) if (hudBytes[i].Length == size) { var found = hudBytes[i]; hudBytes.RemoveAt(i); if (clear) Array.Clear(found, 0, size); return found; }
+        return new byte[size];
+    }
+    private static void ReturnHudBytes(byte[] bytes) { lock (hudBytes) { if (hudBytes.Count >= 4) hudBytes.RemoveAt(0); hudBytes.Add(bytes); } }
     private void UploadPendingHud(Device dev, HudStore store)
     {
         // Only the textures of packets the frame thread took at this frame's intake (hudUploadLimit): a packet published during the draw
@@ -5880,7 +6342,7 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
         foreach (var (id, bytes, w, hgt, version) in uploads)
         {
             if (store.Textures.TryRemove(id, out var old)) old.Dispose();
-            var texture = CreateHudTexture(dev, bytes, w, hgt, version); texture.LastUse = hudAge; if (bytes.Length <= (1 << 20)) texture.Raw = bytes; store.Textures[id] = texture;
+            var texture = CreateHudTexture(dev, bytes, w, hgt, version); texture.LastUse = hudAge; if (bytes.Length <= HudRawLimit) texture.Raw = bytes; else ReturnHudBytes(bytes); store.Textures[id] = texture;
         }
         NoteBridge("hud.upload", Ms(t0));
     }
@@ -6125,6 +6587,7 @@ float4 PremultiplyPS(VSOut i) : SV_Target { int2 p = int2(i.position.xy) - 1; if
     {
         while (running)
         {
+            HostStalls.FrameAt = System.Diagnostics.Stopwatch.GetTimestamp();
             try { Frame(); }
             catch (Exception e) { lock (gate) { FrameError = e.ToString(); FrameErrors++; } Interlocked.Exchange(ref dirty, 1); Thread.Sleep(250); }
         }
@@ -6139,12 +6602,16 @@ float4 PremultiplyPS(VSOut i) : SV_Target { int2 p = int2(i.position.xy) - 1; if
         if (heldForPresent) { heldForPresent = false; wake.WaitOne(1); }
         var started = System.Diagnostics.Stopwatch.GetTimestamp(); SwapChain presenting = null!;
         // Draw on change (see Invalidate): changed = an input was written since the last intake.
-        bool changed = Interlocked.Exchange(ref dirty, 0) != 0 || wasSuspended || !SkipIdentical; wasSuspended = false; bool skip = false;
+        bool changed = Interlocked.Exchange(ref dirty, 0) != 0 || wasSuspended || !SkipIdentical; wasSuspended = false; bool skip = false, hidden = false, mixed = false, held = false;
+        // A hold that ran out: the held state is drawn for the screen.
+        { long hu = Interlocked.Read(ref holdUntil); if (hu != 0 && started >= hu) changed = true; }
         long softNow = Interlocked.Read(ref softVersion);
         if (softNow != softDrawnVersion) { long since = Interlocked.Read(ref softSince); if (since == 0) Interlocked.CompareExchange(ref softSince, started, 0); else if ((started - since) * 1000.0 / System.Diagnostics.Stopwatch.Frequency >= SoftDrawMs) changed = true; }
         lock (gpuGate)
         {
         Scene? s; ObjectStore store; ObjectFrame frame; HudStore hudStore; HudFrame hudFrame; HudStore pageStore; HudFrame pageFrame; DeviceContext ctx; FramePhase = "intake.wait";
+        // The shown state a hidden (provisional) draw returns to.
+        Matrix shownView = Matrix.Identity, shownProjection = Matrix.Identity; Vector3 shownEye = default; double shownClock = 0; float shownExposure = 1; List<ViewParams>? shownViews = null; long? shownViewsLayout = null; Dictionary<int, Vector3>? shownAnchorPoints = null; PostParameters shownPost = post;
         // The state lock covers the intake only (resize, meter results, the pending camera / post, the frames to draw, retired
         // resources); the draw runs outside it so the UI thread's presentation messages never wait for a draw (11-22: holding the
         // lock through the draw cost every message ~8 ms).
@@ -6161,6 +6628,8 @@ float4 PremultiplyPS(VSOut i) : SV_Target { int2 p = int2(i.position.xy) - 1; if
                 width = pendingWidth; height = pendingHeight; ReleaseTargets(); swapChain.ResizeBuffers(2, width, height, Format.B8G8R8A8_UNorm, SwapChainFlags.None); CreateTargets(); }
             ctx = context;
             CollectMeter(); while (meterRequests.Count > 0) meterBatch.Add(meterRequests.Dequeue());
+            held = holdUntil != 0 && started < holdUntil; if (!held) holdUntil = 0;
+            hidden = provisionalPending; provisionalPending = false; mixed = normalSinceIntake; normalSinceIntake = false; shownView = view; shownProjection = projection; shownEye = eye; shownClock = clock; shownExposure = exposure; shownViews = views; shownViewsLayout = viewsLayout; shownAnchorPoints = anchorPoints; shownPost = post;
             if (cameraPending) { cameraPending = false; view = pendingView; projection = pendingProjection; eye = pendingEye; clock = pendingClock; exposure = pendingExposure; }
             if (viewsPending) { viewsPending = false; views = pendingViews; viewsLayout = pendingViewsLayout; anchorPoints = pendingAnchorPoints;if (pendingOverlayItems != null && viewsLayout == pendingOverlayLayout) { overlay.Items = pendingOverlayItems; overlay.Sequence = ++packetSequence; pendingOverlayItems = null; } }
             if (postPending != null) { post = postPending; postPending = null; if (post.MapHidden != null) mapHidden = post.MapHidden; }
@@ -6184,6 +6653,7 @@ float4 PremultiplyPS(VSOut i) : SV_Target { int2 p = int2(i.position.xy) - 1; if
             if (tileShieldDrawing != null) tileShieldDrawing.InUse = false; tileShieldDrawing = tileShieldFrame; if (tileShieldDrawing != null) tileShieldDrawing.InUse = true;
             // A meter request measures the drawn frame's reductions and a recording takes every frame: both draw.
             skip = !changed && meterBatch.Count == 0 && recordWanted == 0 && forceDraws <= 0; if (forceDraws > 0) forceDraws--;
+            if (skip) hidden = false; else if (held) HeldDraws++;
         }
         // Nothing changed: no draw and no present; the occlusion and visibility queries of earlier frames are still collected.
         if (skip) { FramePhase = "idle.service"; if (flareBatches.Count > 0) CollectLensFlareQueries(ctx); PollFpVis(ctx); }
@@ -6340,13 +6810,16 @@ float4 PremultiplyPS(VSOut i) : SV_Target { int2 p = int2(i.position.xy) - 1; if
             { int pageTile = 0; foreach (var tv in viewList) if (!tv.Main && tv.Player != null && tv.W >= 1 && tv.H >= 1 && pageTileDraw.TryGetValue(tv.Player, out var pt) && pt.LayerCount > 0) pageTile += DrawHud(ctx, pageStore, pt, tv); PageTileHudLayersDrawn = pageTile; }
             if ((++hudAge & 63) == 0) { EvictHud(hudStore); EvictHud(pageStore); }
             { var overlayStore = overlay; UploadPendingOverlay(device, overlayStore); OverlayItemsDrawn = DrawOverlay(ctx, overlayStore); }
-            if (recordWanted > 0) { try { var mainEye = (hudView ?? mainViewParams).Eye; RecordFrame(device, ctx, swapChain, string.Format(System.Globalization.CultureInfo.InvariantCulture, "{{\"frame\":{0},\"clock\":{1},\"eye\":[{2},{3},{4}],\"views\":{5},\"objects\":{6},\"hud\":{7},\"draws\":{8},\"fp\":{9}}}", Frames, clock, mainEye.X, mainEye.Y, mainEye.Z, viewList.Count, frame.Sequence, hudFrame.Sequence, objectDraws, fpDraws)); } catch (Exception ex) { lock (gate) { recordWanted = 0; RecordState = "error: " + ex.Message; } recordStaging?.Dispose(); recordStaging = null; recordFrames.Clear(); } }
-            if (!string.IsNullOrEmpty(BlinkDir) && !skip) { try { BlinkWatch(device, ctx, swapChain, clock, viewList.Count, frame.Sequence, hudFrame.Sequence, objectDraws + fpDraws, particleRows, ViewExposure(hudView ?? mainViewParams), ViewAlternate(hudView ?? mainViewParams)); } catch (Exception ex) { BlinkError = ex.Message; } }
+            if (recordWanted > 0 && !hidden && !held) { try { var mainEye = (hudView ?? mainViewParams).Eye; RecordFrame(device, ctx, swapChain, string.Format(System.Globalization.CultureInfo.InvariantCulture, "{{\"frame\":{0},\"clock\":{1},\"eye\":[{2},{3},{4}],\"views\":{5},\"objects\":{6},\"hud\":{7},\"draws\":{8},\"fp\":{9}}}", Frames, clock, mainEye.X, mainEye.Y, mainEye.Z, viewList.Count, frame.Sequence, hudFrame.Sequence, objectDraws, fpDraws)); } catch (Exception ex) { lock (gate) { recordWanted = 0; RecordState = "error: " + ex.Message; } recordStaging?.Dispose(); recordStaging = null; recordFrames.Clear(); } }
+            if (!string.IsNullOrEmpty(BlinkDir) && !skip && !hidden && !held) { try { BlinkWatch(device, ctx, swapChain, clock, viewList.Count, frame.Sequence, hudFrame.Sequence, objectDraws + fpDraws, particleRows, ViewExposure(hudView ?? mainViewParams), ViewAlternate(hudView ?? mainViewParams)); } catch (Exception ex) { BlinkError = ex.Message; } }
+            // A hidden draw leaves no trace in the shown state; the next loop draws that state (and what else changed) for the screen. A shown
+            // message taken in the same intake (mixed) had its camera and views replaced by the provisional ones of the same view: they stay.
+            if (hidden) { if (!mixed) { view = shownView; projection = shownProjection; eye = shownEye; clock = shownClock; exposure = shownExposure; views = shownViews; viewsLayout = shownViewsLayout; anchorPoints = shownAnchorPoints; } post = normalPost ?? shownPost; HiddenDraws++; Interlocked.Exchange(ref dirty, 1); }
             presenting = swapChain; FramePhase = "present";
         }
         // Present (the vsync wait) outside the lock: holding it through the wait starved the UI thread's handlers (8 camera
         // messages a second in the first native-only run). Detach joins this thread before it disposes the swap chain.
-        if (!skip) { try { presenting.Present(1, PresentFlags.None); } catch (SharpDXException) { /* device removed or resized: the next frame reports it */ } NotePresented(frame); }
+        if (!skip && !hidden && !held) { try { presenting.Present(1, PresentFlags.None); } catch (SharpDXException) { /* device removed or resized: the next frame reports it */ } NotePresented(frame); }
         }
         // Frames counts every tick of the loop, drawn or not (the reveal after a navigation, the meter readbacks and the texture
         // ages count in it); Drawn / Skipped split it. An idle tick waits for the next change, at most about a refresh.
@@ -6363,4 +6836,109 @@ float4 PremultiplyPS(VSOut i) : SV_Target { int2 p = int2(i.position.xy) - 1; if
         var store = objects; lock (store.Retired) { if (store.Retired.Count > 0) { foreach (var g in store.Retired) g.Dispose(); store.Retired.Clear(); } }
     }
     public void Dispose() { Detach(); }
+}
+// Diagnostic (12-13, "renderer-stalls" {on} from the page; off by default): every stretch over ThresholdMs in which the window
+// thread answers nothing or one frame-loop pass takes that long, with the phase or action it was in and the garbage collections
+// since the last entry. "clock" entries are this thread's own late wake-ups (a runtime suspension or a starved CPU).
+internal static class HostStalls
+{
+    private const double ThresholdMs = 20; private static readonly object gate = new(); private static readonly List<object> log = new(); private static Thread? thread; private static volatile bool on;
+    // MCC_HOST_TRACE=1: from the start of the program, so a film's load is covered (Start adds the renderer's phases later).
+    static HostStalls() { if (Environment.GetEnvironmentVariable("MCC_HOST_TRACE") == "1") { on = true; started = System.Diagnostics.Stopwatch.GetTimestamp(); } }
+    public static void Boot(System.Windows.Threading.Dispatcher dispatcher) { if (on) Start(dispatcher, () => "", () => ""); }
+    public static long FrameAt; public static volatile string Action = ""; private static long posted, answered, started; private static Func<string>? frame, ui;
+    private static double Since(long t, long now) => (now - t) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+    public static void Note(string kind, double ms, string detail) { if (!on || ms < 5) return; Add(kind, ms, detail); }
+    private static void Add(string kind, double ms, string detail) { lock (gate) if (log.Count < 4000) log.Add(new { at = Math.Round(Since(started, System.Diagnostics.Stopwatch.GetTimestamp()), 1), kind, ms = Math.Round(ms, 1), detail, gc = GC.CollectionCount(0) + "/" + GC.CollectionCount(1) + "/" + GC.CollectionCount(2) }); }
+    private static readonly Dictionary<string, double[]> counts = new();
+    public static bool On => on;
+    public static void Count(string key, double ms) { if (!on) return; lock (gate) { if (!counts.TryGetValue(key, out var c)) { if (counts.Count >= 400) return; counts[key] = c = new double[3]; } c[0]++; c[1] += ms; if (ms > c[2]) c[2] = ms; } }
+    public static object Take() { lock (gate) { var a = log.ToArray(); log.Clear(); var c = counts.OrderByDescending(kv => kv.Value[1]).Take(40).Select(kv => new { key = kv.Key, n = kv.Value[0], ms = Math.Round(kv.Value[1], 1), max = Math.Round(kv.Value[2], 1) }).ToArray(); counts.Clear(); return new { now = Math.Round(Since(started, System.Diagnostics.Stopwatch.GetTimestamp()), 1), entries = a, counts = c }; } }
+    public static void Stop() => on = false;
+    // MCC_HOST_STACKS=1 (diagnostic): what the window thread is in when it has not answered for 14 ms. The thread is suspended for the
+    // read; a suspend that itself takes long means the runtime was holding every thread (a collection).
+    private static readonly bool Stacks = Environment.GetEnvironmentVariable("MCC_HOST_STACKS") == "1";
+    private static string CaptureStack(Thread target)
+    {
+        long from = System.Diagnostics.Stopwatch.GetTimestamp(); int gc0 = GC.CollectionCount(0), gc2 = GC.CollectionCount(2);
+        try
+        {
+#pragma warning disable 618
+            target.Suspend(); double suspendMs = Since(from, System.Diagnostics.Stopwatch.GetTimestamp());
+            try { var trace = new System.Diagnostics.StackTrace(target, false); var names = new List<string>(); for (int i = 0; i < trace.FrameCount && names.Count < 12; i++) { var m = trace.GetFrame(i).GetMethod(); if (m != null) names.Add((m.DeclaringType?.Name ?? "?") + "." + m.Name); } return " suspendMs " + Math.Round(suspendMs, 1) + " gcDuring " + (GC.CollectionCount(0) - gc0) + "/" + (GC.CollectionCount(2) - gc2) + " stack " + string.Join(" < ", names); }
+            finally { target.Resume(); }
+#pragma warning restore 618
+        }
+        catch (Exception e) { return " stack error " + e.GetType().Name; }
+    }
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll")] private static extern IntPtr OpenThread(uint access, bool inherit, uint id);
+    [DllImport("kernel32.dll")] private static extern bool QueryThreadCycleTime(IntPtr thread, out ulong cycles);
+    public static void Start(System.Windows.Threading.Dispatcher dispatcher, Func<string> framePhase, Func<string> uiPhase)
+    {
+        frame = framePhase; ui = uiPhase; if (thread != null && on) return; if (!on) { on = true; started = System.Diagnostics.Stopwatch.GetTimestamp(); } posted = 0;
+        uint uiThread = 0; dispatcher.Invoke(() => uiThread = GetCurrentThreadId()); var uiHandle = OpenThread(0x0040, false, uiThread); ulong uiCycles = 0; ulong Cycles() { QueryThreadCycleTime(uiHandle, out var c); return c; }
+        thread = new Thread(() =>
+        {
+            long last = System.Diagnostics.Stopwatch.GetTimestamp(); double worstUi = 0, worstFrame = 0; string uiStack = "", uiAt = "", frameAt = ""; long frameOf = 0;
+            while (on)
+            {
+                Thread.Sleep(2); long now = System.Diagnostics.Stopwatch.GetTimestamp(); double late = Since(last, now); last = now; if (late > ThresholdMs + 16) Add("clock", late, "");
+                if (posted == 0) { Interlocked.Exchange(ref answered, 0); posted = now; uiCycles = Cycles(); dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Send, new Action(() => Interlocked.Exchange(ref answered, System.Diagnostics.Stopwatch.GetTimestamp()))); worstUi = 0; }
+                else { long a = Interlocked.Read(ref answered); if (a != 0) { double ms = Since(posted, a); if (ms > ThresholdMs) Add("ui", ms, "Mcycles " + (Cycles() - uiCycles) / 1000000 + " " + uiAt + uiStack); posted = 0; uiAt = ""; uiStack = ""; } else { worstUi = Since(posted, now); if (worstUi > 8 && uiAt.Length < 200) { var p = Action + ">" + ui!(); if (!uiAt.EndsWith(p, StringComparison.Ordinal)) uiAt += "|" + p; } if (Stacks && worstUi > 14 && uiStack.Length == 0) uiStack = CaptureStack(dispatcher.Thread); } }
+                long f = Interlocked.Read(ref FrameAt); if (f != frameOf) { if (worstFrame > ThresholdMs) Add("frame", worstFrame, frameAt); frameOf = f; worstFrame = 0; frameAt = ""; } else if (f != 0) { worstFrame = Since(f, now); if (worstFrame > 8 && frameAt.Length < 300) { var p = frame!(); if (!frameAt.EndsWith(p, StringComparison.Ordinal)) frameAt += "|" + p; } }
+            }
+        }) { IsBackground = true, Name = "host-stalls", Priority = ThreadPriority.Highest }; thread.Start();
+    }
+}
+// The view's shader programs as byte code: compiled once per source text and kept in the data folder. Compiling them held the
+// window thread 3.5-5 s each time a film was opened (12-13), and every page file was waiting behind it.
+internal static class Shaders
+{
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string, string, string), Lazy<byte[]>> programs = new();
+    private static string? folder;
+    private static string Name((string Source, string Entry, string Profile) p)
+    {
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        return BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes("1|" + p.Entry + "|" + p.Profile + "|O3|" + p.Source))).Replace("-", "").ToLowerInvariant() + ".cso";
+    }
+    private static byte[] Digest(byte[] bytes) { using var sha = System.Security.Cryptography.SHA256.Create(); return sha.ComputeHash(bytes); }
+    private static byte[] Load((string Source, string Entry, string Profile) p)
+    {
+        string? path = folder == null ? null : System.IO.Path.Combine(folder, Name(p));
+        try
+        {
+            if (path != null && System.IO.File.Exists(path))
+            {
+                var kept = System.IO.File.ReadAllBytes(path);
+                // The byte code followed by its SHA-256: a cut-off or damaged file is compiled again.
+                if (kept.Length > 32) { var body = new byte[kept.Length - 32]; Array.Copy(kept, body, body.Length); if (Digest(body).SequenceEqual(kept.Skip(body.Length))) return body; }
+            }
+        }
+        catch (Exception error) when (error is System.IO.IOException || error is UnauthorizedAccessException) { }
+        using var compiled = ShaderBytecode.Compile(p.Source, p.Entry, p.Profile, ShaderFlags.OptimizationLevel3);
+        byte[] code = compiled.Bytecode.Data;
+        if (path != null)
+            try { string part = path + "." + System.Diagnostics.Process.GetCurrentProcess().Id + ".tmp"; System.IO.File.WriteAllBytes(part, code.Concat(Digest(code)).ToArray()); if (System.IO.File.Exists(path)) System.IO.File.Delete(path); System.IO.File.Move(part, path); }
+            catch (Exception error) when (error is System.IO.IOException || error is UnauthorizedAccessException) { }
+        return code;
+    }
+    private static byte[] Get((string, string, string) key) => programs.GetOrAdd(key, k => new Lazy<byte[]>(() => Load(k))).Value;
+    public static ShaderBytecode Compile(string source, string entry, string profile) => new(Get((source, entry, profile)));
+    // Called once at the app's start: compiles or reads every program off the window thread, then drops programs of older builds.
+    public static void Prepare(string dataRoot)
+    {
+        try { folder = System.IO.Directory.CreateDirectory(System.IO.Path.Combine(dataRoot, "ShaderCache")).FullName; } catch (Exception error) when (error is System.IO.IOException || error is UnauthorizedAccessException) { folder = null; }
+        Task.Run(() =>
+        {
+            try
+            {
+                Parallel.ForEach(NativeRenderer.ShaderPrograms, new ParallelOptions { MaxDegreeOfParallelism = 3 }, p => Get(p));
+                if (folder == null) return;
+                var current = new HashSet<string>(NativeRenderer.ShaderPrograms.Select(p => Name(p)));
+                foreach (var file in System.IO.Directory.GetFiles(folder, "*.cso")) if (!current.Contains(System.IO.Path.GetFileName(file))) System.IO.File.Delete(file);
+            }
+            catch (Exception) { /* CreateShaders asks again on the window thread and reports there */ }
+        });
+    }
 }

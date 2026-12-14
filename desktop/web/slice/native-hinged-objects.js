@@ -184,8 +184,3 @@ export function hingedObjects(replay,deviceAssets){
 }
 // The every-response view a scene needs before any film is known: the longest swing among the object's loosening
 // responses (so one position channel length serves whichever response the film delivers).
-export function hingedResponses(hinged,worldMatrix,rate=60){
- const out=[];
- (hinged.damage?.DamageSections||[]).forEach((section,s)=>(section.InstantResponses||[]).forEach((_,r)=>{const loosened=loosenedHinges(hinged,s,r);if(loosened)out.push({section:s,response:r,loosened,swing:hingedSwing(hinged,loosened,worldMatrix,rate)});}));
- return out;
-}

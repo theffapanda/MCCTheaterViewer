@@ -48,6 +48,8 @@ export function nativeParticleMaterial(layer,textures){
  const Material=meshParticle?T.MeshBasicMaterial:T.SpriteMaterial;
  const material=new Material({map,...(meshParticle?{side:T.DoubleSide}:{}),transparent:true,depthTest:true,depthWrite:false,toneMapped:false,premultipliedAlpha:layer.blend===5,blending:T.CustomBlending,blendEquation:T.AddEquation,blendSrc:layer.blend===1||layer.blend===5?T.OneFactor:T.SrcAlphaFactor,blendDst:layer.blend===1||layer.blend===9?T.OneFactor:layer.blend===2?T.ZeroFactor:T.OneMinusSrcAlphaFactor});
  if(layer.blend===2)material.blendSrc=T.DstColorFactor;
+ if(layer.blend===8){material.blendSrc=T.DstAlphaFactor;material.blendDst=T.OneFactor;}
+ if(layer.blend===0){material.blending=T.NoBlending;material.depthWrite=true;}
  // Multiply output is a destination factor, not radiance. particle_render's vertex stage applies no
  // v_exposure for blend_mode multiply, and blend.fx routes it through
  // convert_to_render_target_multiplicative: LDR = HDR = lerp(1,colour,alpha) times the alpha adjusts,
