@@ -1423,7 +1423,9 @@
    if(state.holding){if(reset&&previous)this.stop();this.last={...state};this.checkAnchor=true;this.setHold(true);return;}
    this.setHold(false);if(this.holdTransition){this.checkAnchor=true;return;}
    if(reset)this.stop();this.last={...state};
-   const now=this.context.currentTime;
+   // The context time this film clock was sampled at (playback-transport.mjs audioSeconds): the transport takes the
+   // context time as a continuous value, and scheduling against the same value keeps every cue exact on the film clock.
+   const now=Number.isFinite(state.contextSeconds)?state.contextSeconds:this.context.currentTime;
    // A hold stops the film at its last sampled clock, but the voices run on until the context is
    // suspended and wait for it to resume. Voices that no longer match the film start again at their
    // film offset below; `resynced` lets the cues that never start late (zoom, death, footstep) do so.

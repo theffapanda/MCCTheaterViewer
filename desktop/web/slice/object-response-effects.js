@@ -110,6 +110,10 @@ export function responseEffectParts(definition,rngKey){
 }
 // The effect updates once per tick: a part is created on the first tick at or after its event start.
 export function partCreationKey(record,part,rate=60){const tick=record.key[0]+Math.ceil(part.start*rate-1e-6);return tick===record.key[0]?record.key:[tick,0];}
+// The tick a light part is first there: the effect is created on the tick after its film event and an event whose delay ends within
+// a tick fires in that tick (engine recordings 12-15: plasma grenade light +1, rocket +2 for 1.5 ticks, frag +3 for 2.4 ticks, each at
+// age 0). partCreationKey stays the tick its frame is read at: the object of the event may be gone on the next one.
+export function partLightKey(record,part,rate=60){return [Math.ceil(record.key[0]-1e-6)+1-(record.lead||0)+Math.floor(part.start*rate+1e-6),0];}
 // World frame of a part: its location's frame with the part's relative offset and orientation
 // (forward = cos p cos y, cos p sin y, sin p in the location frame, as MapEffects composes
 // RotationY(-pitch) * RotationZ(yaw)). Unattached effects and unattached parts keep the frame of

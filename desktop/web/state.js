@@ -175,7 +175,10 @@
     const track = active || latest;
     if (!track) return null;
     const health = latestHealth(track, clock, order);
-    const dead = health?.health.value <= 0 || (!active && ['ownership-change', 'deletion'].includes(track.endReason));
+    // A death is the unit leaving its player. A zero health row is not one: health is replicated in 1/127 steps and a
+    // living unit can read 0 (Citadel 2E98E608 owner at 5791, alive in MCC until the hand-off at 6047; across 9 reference
+    // films 4 such rows, 7-256 ticks before the death, and none on a death tick).
+    const dead = !active && ['ownership-change', 'deletion'].includes(track.endReason);
     if (!dead) return { mode: 'first', track, bodyTrack: track, sample: !options.interpolateAim && selectedState?.track.id === track.id ? selectedState : sampleTrack(track, clock, options) };
     return deathFocus(replay, track, health, clock, options, frameIndex);
   }
@@ -203,7 +206,7 @@
     }
     const aim = bodyTrack.aims[lastIndex(bodyTrack.aims, clock, order)] || track.aims[lastIndex(track.aims, clock, order)];
     const sample = position ? { track: bodyTrack, position: position.slice(3, 6), sample: position, status: 'body', age: (clock-position[0])/(options.rate||60), aim: aim ? { direction: aim.slice(3,6), sample: aim } : { direction: [1,0,0] } } : null;
-    return { mode: 'death', track, bodyTrack, sample, deathKey: health?.health.value <= 0 ? health.key : track.end };
+    return { mode: 'death', track, bodyTrack, sample, deathKey: track.end ?? (health?.health.value <= 0 ? health.key : null) };
   }
   // One synchronous packet owns these tables and its sampled results. Rebuild
   // for every packet: decoded sources can be replaced or edited in place, and
@@ -246,7 +249,7 @@
           if (life.some(t => t.endReason === 'deletion' && t.end && beforeOrAt(t.end, clock, order))) continue;
           const health = latestHealth(track, clock, order);
           const ended = track.end && beforeOrAt(track.end, clock, order) && ['ownership-change', 'deletion'].includes(track.endReason);
-          if (!(health?.health.value <= 0 || ended)) continue;
+          if (!ended) continue;
           const corpse = deathFocus(replay, track, health, clock, sampling, index);
           if (corpse.sample?.position) result.push(corpse);
         }

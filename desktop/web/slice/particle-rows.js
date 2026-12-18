@@ -24,11 +24,48 @@ export function loadParticleSortTable(url='assets/particle-sort-bias.json'){
  return sortTableLoad??=fetch(url).then(r=>r.ok?r.json():null).then(setParticleSortTable).catch(()=>setParticleSortTable(null));
 }
 const layerOrder={'pre-pass':-0.5,normal:0,'post-pass':0.5};
+// Layers that do not name their particle_system block (the projectile-particles assets: one layer per emitter, in tag order, with the
+// event index only): each layer's system index from the effect's systems in the table (particle and emitter count, in tag order).
+// A position among the event's layers is not the system index: a system with two emitters gives two layers.
+// Result: [{effectPath, eventIndex, systemIndex}|null] per layer; null when the table has no such system.
+export function particleLayerSystems(layers,pathOf){
+ const slots=new Map(),cursor=new Map();
+ return layers.map(layer=>{
+  const path=pathOf(layer),event=layer.sourceEventIndex??layer.eventIndex,key=path+'|'+event;
+  if(!slots.has(key)){const rows=[];for(const [e,s,p,n]of sortTable?.systems?.[path]||[])if(e===event)for(let i=0;i<Math.max(1,n);i++)rows.push([s,sortTable.particleNames[p]]);slots.set(key,rows);cursor.set(key,0);}
+  const rows=slots.get(key);let at=cursor.get(key);while(at<rows.length&&rows[at][1]!==layer.source)at++;
+  if(at===rows.length)return null;
+  cursor.set(key,at+1);return {effectPath:path,eventIndex:event,systemIndex:rows[at][0]};
+ });
+}
+// Effect path of a definition whose layers carry only a map tag index (scene.json equipment): the effects of the table that hold every
+// (event, system, particle) of these layers. Several effects can match; they are accepted only when all give these systems the same bias.
+let systemPaths=null,systemPathsTable=null;const matchedPaths=new WeakMap();
+export function matchedEffectPath(layers,effectTag){
+ if(!sortTable?.systems||!layers?.length)return null;
+ let byTag=matchedPaths.get(layers);if(!byTag||byTag.table!==sortTable)matchedPaths.set(layers,byTag={table:sortTable,paths:new Map()});
+ if(byTag.paths.has(effectTag))return byTag.paths.get(effectTag);
+ if(systemPathsTable!==sortTable){systemPaths=new Map();systemPathsTable=sortTable;for(const [path,rows]of Object.entries(sortTable.systems))for(const [e,s,p]of rows){const k=e+':'+s+':'+sortTable.particleNames[p];let set=systemPaths.get(k);if(!set)systemPaths.set(k,set=new Set());set.add(path);}}
+ const systems=new Map();for(const l of layers)if(l.effectTag===effectTag)systems.set(l.eventIndex+':'+l.systemIndex,l.source);
+ let paths=null;for(const [key,source]of systems){const set=systemPaths.get(key+':'+source);paths=set?(paths?paths.filter(p=>set.has(p)):[...set]):[];if(!paths.length)break;}
+ const biases=path=>[...systems.keys()].map(k=>sortTable.effects[path]?.[k]).join();
+ const path=paths?.length&&paths.every(p=>biases(p)===biases(paths[0]))?paths[0]:null;
+ byTag.paths.set(effectTag,path);return path;
+}
+export const particleSortTable=()=>sortTable;
+// prt3 curvature of a layer; the table's value for layers exported without it. Any value above 0 bends the per-pixel lighting normal the
+// same (H3EK particle_render_hlsl surface_basis normalizes tan(curvature) away).
+export const particleCurvature=layer=>layer?.curvature??sortTable?.curvature?.[layer?.source]??0;
+// Textures of a layer that the particle tag sets to wrap (address mode 0 with the override flag): bits 1 base, 2 alpha, 4 palette. Every
+// other particle texture clamps, the option default. A fireball's frames start at u 5.48: clamped, the whole puff shows one edge texel.
+export const particleWrap=layer=>{const a=sortTable?.address?.[layer?.source];return a?(a.base_map===0?1:0)|(a.alpha_map===0?2:0)|(a.palette===0?4:0):0;};
+// near: the particle_system's [near fade range, near fade cutoff]; the table's values for layers exported without them.
 export function particleSortInputs(layer,effectPath){
  let bias=layer.sortBias,sortLayer=layer.sortLayer;
  if(bias===undefined&&effectPath&&sortTable)bias=sortTable.effects?.[effectPath]?.[layer.eventIndex+':'+layer.systemIndex];
  if(sortLayer===undefined&&sortTable)sortLayer=sortTable.particles?.[layer.source];
- return {biasUnits:(Number.isFinite(bias)?bias:0)*SORT_BIAS_UNITS,renderOrder:layerOrder[sortLayer]??0,resolved:Number.isFinite(bias)&&typeof sortLayer==='string'};
+ const near=layer.nearRange!==undefined?[layer.nearRange,layer.nearCutoff||0]:sortTable?.fades?.[effectPath]?.[layer.eventIndex+':'+layer.systemIndex]??null;
+ return {near,biasUnits:(Number.isFinite(bias)?bias:0)*SORT_BIAS_UNITS,renderOrder:layerOrder[sortLayer]??0,resolved:Number.isFinite(bias)&&typeof sortLayer==='string'};
 }
 // Mesh particles (grenade-effects.js Vertical / ParallelToDirection quads) for the native view (11-24): the browser draws them as
 // oriented meshes; the host draws one row object per event x layer whose rows carry the quad's world axes (matrixWorld columns 0
@@ -36,11 +73,12 @@ export function particleSortInputs(layer,effectPath){
 const liveMesh=new Set();
 export const liveMeshRowSystems=()=>liveMesh;
 export class MeshRowCollector{
- constructor(layer,owner){this.layer=layer;this.mesh=owner;this.capacity=0;this.count=0;this.data={array:null};this.world=null;this.material=null;this.origin=new T.Vector3();this.biasUnits=0;this.renderOrder=0;this.oriented=true;liveMesh.add(this);}
- begin(origin,sort){this.count=0;this.material=null;this.origin.fromArray(origin);this.biasUnits=sort.biasUnits;this.sortResolved=sort.resolved;this.renderOrder=sort.renderOrder;}
+ constructor(layer,owner){this.layer=layer;this.mesh=owner;this.capacity=0;this.count=0;this.data={array:null};this.world=null;this.material=null;this.origin=new T.Vector3();this.biasUnits=0;this.renderOrder=0;this.oriented=true;this.near=null;this.nearFade=null;liveMesh.add(this);}
+ begin(origin,sort){this.count=0;this.material=null;this.nearFade=sort.near??null;this.origin.fromArray(origin);this.biasUnits=sort.biasUnits;this.sortResolved=sort.resolved;this.renderOrder=sort.renderOrder;}
  push(object,material,cx,cy){
-  if(this.count>=this.capacity){const capacity=Math.max(16,2**Math.ceil(Math.log2(this.count+1))),data=new Float32Array(capacity*rowStride),world=new Float64Array(capacity*3);if(this.data.array){data.set(this.data.array);world.set(this.world);}this.data.array=data;this.world=world;this.capacity=capacity;}
+  if(this.count>=this.capacity){const capacity=Math.max(16,2**Math.ceil(Math.log2(this.count+1))),data=new Float32Array(capacity*rowStride),world=new Float64Array(capacity*3);const near=new Float32Array(capacity*2);if(this.data.array){data.set(this.data.array);world.set(this.world);near.set(this.near);}this.data.array=data;this.world=world;this.near=near;this.capacity=capacity;}
   const i=this.count++,out=this.data.array,b=i*rowStride,e=object.matrixWorld.elements,u=material.userData.nativeUniforms;this.material??=material;
+  this.near[i*2]=this.nearFade?.[0]>0?1/this.nearFade[0]:0;this.near[i*2+1]=this.nearFade?.[1]||0;
   this.world[i*3]=e[12];this.world[i*3+1]=e[13];this.world[i*3+2]=e[14];
   out[b]=0;out[b+1]=0;out[b+2]=0;out[b+3]=e[0];out[b+4]=e[1];out[b+5]=e[2];out[b+6]=0;out[b+7]=e[4];out[b+8]=e[5];out[b+9]=e[6];out[b+10]=cx;out[b+11]=cy;material.color.toArray(out,b+12);out[b+15]=material.opacity;
   u.nativeFrame.value.toArray(out,b+16);u.nativeFrameNext.value.toArray(out,b+20);u.nativeFrameUvScales.value.toArray(out,b+24);u.nativeMirror.value.toArray(out,b+26);u.nativeScroll.value.toArray(out,b+28);out[b+30]=u.nativePaletteV.value;out[b+31]=u.nativeBlackPoint.value;out[b+32]=u.nativeFrameBlend.value;
@@ -96,7 +134,7 @@ export class ParticleRowSystem{
   geometry.setAttribute('position',new T.Float32BufferAttribute(rowQuadPositions,3));geometry.setAttribute('uv',new T.Float32BufferAttribute(rowQuadUvs,2));geometry.setIndex(rowQuadIndex);geometry.instanceCount=0;
   this.material=lit?rowLitMaterialFor(layer,textures):rowMaterialFor(layer,textures);
   const mesh=this.mesh=new T.Mesh(geometry,this.material);mesh.frustumCulled=false;mesh.visible=false;mesh.name=layer.source||'particle-rows';mesh.userData.particleRows=this;
-  this.origin=new T.Vector3();this.biasUnits=0;this.sortResolved=false;this.programs=[];live.add(this);
+  this.origin=new T.Vector3();this.biasUnits=0;this.sortResolved=false;this.nearFade=null;this.programs=[];live.add(this);
  }
  reserve(count){
   if(count<=this.capacity)return;
@@ -112,14 +150,14 @@ export class ParticleRowSystem{
  }
  // A system's rows for one presented tick: begin, push every rendered sample in emission order
  // (emitters in layer order), end.
- begin(origin,sort){this.count=0;this.programs.length=0;this.effectProgram=null;this.origin.fromArray(origin);this.biasUnits=sort.biasUnits;this.sortResolved=sort.resolved;this.mesh.renderOrder=sort.renderOrder;}
+ begin(origin,sort){this.count=0;this.programs.length=0;this.effectProgram=null;this.nearFade=sort.near??null;this.origin.fromArray(origin);this.biasUnits=sort.biasUnits;this.sortResolved=sort.resolved;this.mesh.renderOrder=sort.renderOrder;}
  // near: per row {1 / near range, near cutoff} of the row's particle system (particle_render: alpha *= saturate(near_range x
  // (depth - near_cutoff)), every particle that is not first person); 0 = no fade data. Read by native-view-objects.js.
  push(p,e,clock){if(this.count>=this.capacity)this.reserve(this.count+1);const i=this.count++;writeSampleRow(this.data.array,i*rowStride,this.world,i*3,p,e,clock);this.near[i*2]=e.nearRange>0?1/e.nearRange:0;this.near[i*2+1]=e.nearCutoff||0;}
  // A row from an evaluated sprite (grenade-effects.js keeps its per-particle evaluation on detached Sprite carriers):
  // the batcher's reading of the sprite (writeSpriteRow) with the world point from its matrixWorld; the view fields
  // are filled per camera (fillView), the same arithmetic as the sprite path's modelView translation.
- pushSprite(object,material){if(this.count>=this.capacity)this.reserve(this.count+1);const i=this.count++;const e=object.matrixWorld.elements;this.world[i*3]=e[12];this.world[i*3+1]=e[13];this.world[i*3+2]=e[14];writeSpriteRow(this.data.array,i*rowStride,object,material,ZERO_MV);{const l=material.userData?.nativeParticleSource?.layer;this.near[i*2]=l?.nearRange>0?1/l.nearRange:0;this.near[i*2+1]=l?.nearCutoff||0;}}
+ pushSprite(object,material){if(this.count>=this.capacity)this.reserve(this.count+1);const i=this.count++;const e=object.matrixWorld.elements;this.world[i*3]=e[12];this.world[i*3+1]=e[13];this.world[i*3+2]=e[14];writeSpriteRow(this.data.array,i*rowStride,object,material,ZERO_MV);{const l=material.userData?.nativeParticleSource?.layer,range=l?.nearRange??this.nearFade?.[0];this.near[i*2]=range>0?1/range:0;this.near[i*2+1]=(l?.nearCutoff??this.nearFade?.[1])||0;}}
  setLighting(sh){const u=this.material.userData.nativeUniforms;if(sh){u.nativeLightingSH.value.set(sh);u.nativeLightingEnabled.value=1;}else u.nativeLightingEnabled.value=0;}
  end(){const count=this.count;this.geometry.instanceCount=count;this.mesh.visible=count>0;this.viewCamera=null;this.viewVersion=-1;
   if(count){this.data.clearUpdateRanges();this.data.addUpdateRange(0,count*rowStride);this.data.needsUpdate=true;}}

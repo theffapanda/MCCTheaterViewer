@@ -4,7 +4,7 @@ import {nativeSurfaceBasis} from './native-surface-effects.js';
 import {effectEventSpan} from './native-impact-effects.js';
 import {recordedObjectLifetimes} from './object-screen-effects.js';
 import {lightColor} from './native-dynamic-lights.js';
-import {objectResponseTable,objectResponseEffectRecords,responseLocation,responseEffectParts,partCreationKey,responsePartFrame,objectResponseSoundRecords} from './object-response-effects.js';
+import {objectResponseTable,objectResponseEffectRecords,responseLocation,responseEffectParts,partLightKey,responsePartFrame,objectResponseSoundRecords} from './object-response-effects.js';
 
 // Particles, lights and sounds of recorded damage_section_response effects
 // (object-response-effects.js): crate, scenery, vehicle and equipment explosions and damage
@@ -63,7 +63,7 @@ export class NativeObjectResponseScene extends NativeImpactScene{
  lightPlan(record,lights){
   let plan=this.lightPlans?.get(record.id);if(plan)return plan;
   const definition=this.definitions?.get(record.effectTag.id),parts=definition?responseEffectParts(definition,record.rngKey).filter(p=>p.group==='ligh'):[];
-  let end=-Infinity;for(const part of parts){const lifetime=lights.get(part.id)?.data?.DestroyLightAfter;end=Math.max(end,partCreationKey(record,part)[0]+(lifetime>0?Math.floor(lifetime*60):0));}
+  let end=-Infinity;for(const part of parts){const lifetime=lights.get(part.id)?.data?.DestroyLightAfter;end=Math.max(end,partLightKey(record,part)[0]+(lifetime>0?Math.floor(lifetime*60):0));}
   plan={parts,end};this.lightPlans?.set(record.id,plan);return plan;
  }
  // Effect-part lights for NativeDynamicLights (tag_test 0x14045C580 'ligh' -> light_new
@@ -80,7 +80,7 @@ export class NativeObjectResponseScene extends NativeImpactScene{
    if(record.key[0]>tick)break;
    const plan=this.lightPlan(record,lights);if(!plan.parts.length||tick>plan.end)continue;
    for(const part of plan.parts){
-    const created=partCreationKey(record,part);if(created[0]>tick||created[0]===tick&&created[1]>order)continue;
+    const created=partLightKey(record,part);if(created[0]>tick||created[0]===tick&&created[1]>order)continue;
     const light=lights.get(part.id),def=light?.data;
     if(!def){unresolved.add(light?.unsupported?'light-definition-unreadable':'light-definition-missing');continue;}
     const lifetime=def.DestroyLightAfter,age=tick-created[0];

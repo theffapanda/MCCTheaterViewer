@@ -86,6 +86,18 @@ async function create(scene,readJson,readBinary,{eldoLikeObjectLighting=false,fu
   // No source at all: updateReplayCache treats this as an unaccepted sample when the cache has a record to keep.
   throw Object.assign(Error('No supported authored surface or air lighting at object'),{noLightingSource:true,surfaceStatus:result.status});
  }
+ // Lighting record of an effect without a parent object (halo3.dll 1555c8, the own-lightprobe route). With an outward direction: a
+ // unit cast from 0.01 in front of the point back along it; then (and first, without one) a unit cast down from 0.2 above the point.
+ // Each cast is 22c7a4: the static surface query, else the airprobes (22b8d4). null: neither found a source.
+ function effectProbe(position,direction=null){
+  const f=Math.fround,cast=(origin,ray)=>{
+   const hit=query.sampleStaticLighting({origin,direction:ray},{activeMask,queryFlags:surfaceQueryFlags,worldState:()=>({materialMask:null,breakableState:null}),ambient:{strength:1.5,replace:false}});
+   if(hit.query.hit&&hit.lighting?.resolved)return {...hit.lighting,route:'effect-surface'};
+   const air=api('probes').airprobeFallback(scene.lightingSpatial,origin,activeMask);return air.resolved?air:null;
+  };
+  const out=direction?.length===3&&direction.every(Number.isFinite)&&direction.some(v=>Math.abs(v)>=1e-4)?direction:null;
+  return (out?cast(position.map((v,i)=>f(v+out[i]*.01)),out.map(v=>f(-v))):null)??cast([f(position[0]),f(position[1]),f(position[2]+.2)],[0,0,-1]);
+ }
  // Resolve authored names once, including unsupported/ambiguous results. Lazy
  // GPU resource loading does not change these map-authored references.
  const materialBindings=new Map(),materialIssues=new Map();for(const [tag,model]of models){const names=new Map();for(const ref of model.materials||[]){if(!ref)continue;const name=ref.name.split('\\').pop();let refs=names.get(name);if(!refs)names.set(name,refs=new Map());refs.set(ref.id,ref);}const resolved=new Map(),issues=new Map();for(const [name,refs]of names){const ref=refs.size===1?[...refs.values()][0]:null,m=ref&&materials.get(ref.id),excluded=m?.texturePreparation==='outside-runtime-catalog';resolved.set(name,!excluded&&m?.binding&&m.tag===ref.name&&m.binding.sourceGroup===ref.group?{...m.binding,tagId:ref.id,textures:m.textures||[],environmentCubeUnsupported:m.environmentCubeUnsupported}:null);if(m?.unsupported)issues.set(name,m.unsupported);else if(excluded)issues.set(name,'Authored material textures are outside the packaged runtime catalog; their source pixels are unprepared and unverified');}materialBindings.set(tag,resolved);materialIssues.set(tag,issues);}
@@ -131,7 +143,7 @@ async function create(scene,readJson,readBinary,{eldoLikeObjectLighting=false,fu
  // Dynamic light definitions ('ligh', by tag index) and object definitions by tag index; scenes
  // prepared before the light export have no lights (slice/native-dynamic-lights.js reports it).
  const lights=new Map((bindings.lights||[]).map(l=>[l.tagId,l])),objectsById=new Map(bindings.objects.map(o=>[o.tagId,o]));
- return {setGameTick(tick){gameTick=tick;},identities,sample:cachedSample,sampleAt,sampleSurface,staticProbeCache:cache,environmentPoints,geometry,material,materialIssue,objects,objectsById,models,lights,materials:bindings.materials,identify,sceneryRoute,fixedProbe,resourceLoad:buffers.loadStats,sourceMapHash:scene.sourceMapHash,scope:'Recovered static map queries; viewer object poses and controls. Dynamic collision, overrides and native cache history are not reconstructed.'};
+ return {setGameTick(tick){gameTick=tick;},identities,sample:cachedSample,sampleAt,effectProbe,sampleSurface,staticProbeCache:cache,environmentPoints,geometry,material,materialIssue,objects,objectsById,models,lights,materials:bindings.materials,identify,sceneryRoute,fixedProbe,resourceLoad:buffers.loadStats,sourceMapHash:scene.sourceMapHash,scope:'Recovered static map queries; viewer object poses and controls. Dynamic collision, overrides and native cache history are not reconstructed.'};
 }
 // Route of a scenario scenery identity against the loaded BSP lightmaps ({index, lightmap}),
 // per the create() comment above (3ae77c order, 3426dc scan, 34b994 equality).

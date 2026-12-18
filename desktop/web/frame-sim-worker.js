@@ -118,7 +118,7 @@ function handle(m) {
     answer.readiness = r.readiness;
     const dehydrateStarted = performance.now();
     // The packet carries the overlays it was composed with (frame.overlays); nothing is sent twice.
-    if (r.composed) { answer.record = self.HaloComposerHost.dehydrate(r.composed, {readiness: r.readiness, assetsSerial}); answer.ok = true; }
+    if (r.composed) { answer.record = self.HaloComposerHost.dehydrate(r.composed, {readiness: r.readiness, assetsSerial, projectiles: self.HaloPrototype?.simWorkerProjectileRefs === false ? null : replay.projectiles}); answer.ok = true; }
     else answer.reason = r.reason ?? 'not-composed';
     const poseStarted = performance.now();
     if (r.composed) {
@@ -138,7 +138,8 @@ function handle(m) {
     if (r.composed && poseWorld && Array.isArray(m.motionTracks) && m.motionTracks.length) {
       try {
         if (m.motionResend) poseWorld.system.nativeMotionResend(m.motionResend);
-        const shipment = poseWorld.system.nativeMotionShipment(m.motionTracks, m.clock, r.composed.frame.tracks);
+        const shipment = poseWorld.system.nativeMotionShipment(m.motionTracks, m.clock, r.composed.frame.tracks, m.motionHandover);
+        motionBehind = m.oneShot ? motionBehind : {ids: m.motionTracks, clock: m.clock};
         answer.motion = {clock: shipment.clock, byTrack: shipment.byTrack}; transfer.push(...shipment.transfer);
       } catch (error) { answer.motionError = String(error?.message ?? error); answer.motionStack = error?.stack ?? null; }
     }
@@ -146,4 +147,17 @@ function handle(m) {
   } catch (error) { answer.ok = false; answer.reason = 'error: ' + String(error?.message ?? error); answer.stack = error?.stack ?? null; }
   try { post(answer, transfer); }
   catch (error) { post({...answer, ok: false, record: null, poses: null, reason: 'clone: ' + String(error?.message ?? error)}); }
+  continueMotion();
 }
+// The watched lives' catch-up after a jump, in short slices between the tick requests (each slice is its own message, so a
+// request that arrived meanwhile is answered first). Stops once every watched life has reached the last clock asked for.
+const MOTION_SLICE_MS = 2.5;
+let motionBehind = null, motionQueued = false;
+const motionPump = new MessageChannel();
+motionPump.port1.onmessage = () => {
+  motionQueued = false;
+  const b = motionBehind; if (!b || !poseWorld) return;
+  let behind = false; try { behind = poseWorld.system.nativeMotionContinue(b.ids, b.clock, MOTION_SLICE_MS); } catch { behind = false; }
+  if (behind) continueMotion(); else if (motionBehind === b) motionBehind = null;
+};
+function continueMotion() { if (motionBehind && poseWorld && !motionQueued && self.HaloPrototype?.motionHandover !== false) { motionQueued = true; motionPump.port2.postMessage(0); } }

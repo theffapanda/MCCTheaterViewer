@@ -33,9 +33,10 @@ window.HaloAnimatedBeta={
    const authoredProfiles=mapProfiles(),profile=profiles?.find(p=>p.id===record.profileId),weaponProfile=record.weaponProfileId!=null?profiles?.find(p=>p.id===record.weaponProfileId):undefined,selectedProfile=authoredProfiles.find(p=>p.id===record.selectedProfileId);
    const track=trackById(record.trackId),bodyTrack=trackById(record.bodyTrackId);
    if(!profile||!selectedProfile||!track||!bodyTrack||record.weaponProfileId!=null&&!weaponProfile)return reject('identity');
-   let missingTrack=false;
-   let f=window.HaloComposerHost.attachTracks(record.frame,id=>{const t=trackById(id);if(!t)missingTrack=true;return t;},undefined,Array.isArray(record.trackPaths)?record.trackPaths:null);
+   let missingTrack=false,missingProjectile=false;
+   let f=window.HaloComposerHost.attachTracks(record.frame,id=>{const t=trackById(id);if(!t)missingTrack=true;return t;},undefined,Array.isArray(record.trackPaths)?record.trackPaths:null,m=>{const p=window.HaloComposerHost.projectileOf(replay.projectiles,m);if(!p)missingProjectile=true;return p;});
    if(missingTrack||f.tracks.some(t=>!t))return reject('tracks');
+   if(missingProjectile)return reject('projectiles');
    // The tracks are attached in place (11-22), so f is the worker's record frame itself: this tick's packet is a shallow copy of it
    // without the terms the pose pass writes during a draw (POSE_WRITTEN) and the members set below, so a record applied again
    // (the same tick drawn twice) starts from the worker's composition, as the deep copy of before did.
@@ -480,6 +481,8 @@ window.HaloAnimatedBeta={
   // The main view's gates apply per tile (compose: zoomSupported, nativeViewZoom): a dead player has no zoom (death camera, no
   // first-person pass), and a seated player has no weapon zoom (the view control alone). Without them a tile kept a zoomed
   // field of view through the death camera and in vehicle seats (user 11-24: players shown zoomed when they are not).
+  // A player's zoom at any tick, for the exposure views of the ticks before a seek (slice/preview.js exposurePastViews); the tiles' HUD keys stay.
+  window.HaloZoomAt=(playerId,clock)=>{const had=tileHudKeys.has(playerId),key=tileHudKeys.get(playerId);try{return tileZoom(playerId,clock,Infinity,null,null);}finally{if(had)tileHudKeys.set(playerId,key);else tileHudKeys.delete(playerId);}};
   const tileZoom=(playerId,clock,order,actorSamples,deadTracks)=>{
    try{
     const key=[clock,order],cmp=(a,b)=>a[0]-b[0]||a[1]-b[1];
@@ -585,7 +588,7 @@ window.HaloAnimatedBeta={
     if(retain){iframe.hidden=false;iframe.style.visibility='visible';if(visualsPending)note.textContent='Preparing MCC visuals; holding current frame';}
     else if(visualsPending||live.pending)iframe.style.visibility='hidden';
     if(preparing&&preparingRequest?.filmWide&&!visualsPending){note.textContent=preparationStatus.textContent;note.hidden=false;}
-    if(!loading&&!failure){transportReady=true;iframe.style.visibility='visible';note.textContent=activePacket.followCamera?.freecam?'Freecam':activePacket.mode==='death'?'Death camera':orbitCameraProvider?'3D orbit - Detailed player models':followCameraProvider?'Follow Camera':'First Person';}
+    if(!loading&&!failure){transportReady=true;iframe.style.visibility=visualsPending&&!retain?'hidden':'visible';note.textContent=activePacket.followCamera?.freecam?'Freecam':activePacket.mode==='death'?'Death camera':orbitCameraProvider?'3D orbit - Detailed player models':followCameraProvider?'Follow Camera':'First Person';}
     // Async draw completion continues to use activePacket. Do not replace its
     // frame token, exposure target or corpse preparation with a moving target.
     handoff.coalesced++;Object.assign(handoff,{requestedClock:clock,activeClock:activePacket.clock,presentedClock:live.state?.clock,pending:live.pending?.reason??null});
@@ -658,6 +661,8 @@ window.HaloAnimatedBeta={
     }
     frame.weaponLightingInputs[t.id]=inputs;frame.weaponPowerHistory[t.id]=history;
    }
+   // The viewed player's held weapon heat (external input WeaponHeatFraction: the laser scope's charge_meter reads it).
+   frame.weaponHeatFraction=Number.isInteger(inv?.primary)?frame.weaponLightingInputs[bodyTrack.id]?.[inv.primary]?.heat??frame.weaponHeat?.heat??null:null;
    frame.firstPersonFovHorizontal=hooks.firstPersonFovHorizontal?.();
    frame.vehicleFovHorizontal=hooks.vehicleFovHorizontal?.()??null;
    frame.laserCharge=profile.id.startsWith('spartan-laser')&&weapon?.tagIndex!=null?laserTimeline.sample(track.lifetime,weapon.tagIndex,clock,profile.chargeSeconds||2.5,order):null;
@@ -825,16 +830,6 @@ window.HaloAnimatedBeta={
     frame.multiView=!!multi;frame.multiViewNative=multi?.nativeViews?.()??null;
     // Host-drawn tiles carry their player's zoom for the cell's field of view and arms (tileZoom).
     if(frame.multiViewNative?.tiles?.length)frame.multiViewNative={...frame.multiViewNative,tiles:frame.multiViewNative.tiles.map(t=>({...t,zoom:tileZoom(t.playerId,frame.clock,Number.isFinite(frame.order)?frame.order:Infinity,frame.actorSamples,frame.deadTracks)}))};
-    // Tiles of this tick, longest-waiting first, within a time budget per presented frame
-    // (HaloPrototype.multiViewTileBudgetMs, default 10: one ~12-16 ms tile a frame. Measured 11-20 on Cyberdyne with seven
-    // tiles: budget 10 = grid 24 fps, tiles 3-5 Hz; budget 36 (three tiles a frame) = grid 7.8 fps with tile sets
-    // reaching 356 ms, i.e. worse for every cell (per-view garbage and GPU-process work triple per frame). The lever is
-    // the per-view cost, not the schedule. At least one tile per frame so every tile keeps refreshing;
-    // HaloPrototype.multiViewLive=true draws every stale tile whatever the cost. The count the
-    // budget allows (about 12 ms per tile) tells the renderer whether recording the tick for the tiles pays.
-    const live=window.HaloPrototype?.multiViewLive===true,budgetFlag=Number(window.HaloPrototype?.multiViewTileBudgetMs),budgetMs=Number.isFinite(budgetFlag)&&budgetFlag>=0?budgetFlag:10;
-    const pendingTiles=multi?.pendingCount?.()??0;
-    frame.multiViewTiles=multi?(live?pendingTiles:Math.min(pendingTiles,Math.max(1,Math.round(budgetMs/12)))):0;
     iframe.hidden=false;const visualsFailure=presentReplayFrame(api,frame);
     if(multi){
      if(!api.pending&&!visualsFailure)multi.tileDrawn(track.playerId,api,{clock,dead:!!death,weapon:weaponProfile?.name??null,main:true});
@@ -872,19 +867,6 @@ window.HaloAnimatedBeta={
        if(nativeTileHudTurns.catchUpClock!==clock){nativeTileHudTurns.catchUpClock=clock;nativeTileHudTurns.catchUp=0;}
        if(nativeTileHudTurns.catchUp++<240)requestAnimationFrame(()=>hooks.invalidate?.());}
      }
-     const tilesStart=performance.now();let tilesDrawn=false;
-     try{for(let drawnTiles=0;typeof api.drawTile==='function'&&!api.pending&&drawnTiles<16;drawnTiles++){
-      const tileId=multi.nextTile(track.playerId,clock);if(tileId==null)break;
-      try{
-       const other=compose(tileId,undefined,true);let drawn=false;
-       if(!other.reason){submittingFrame=true;try{drawn=api.drawTile(other.frame,{width:multi.tileWidth||0});}finally{submittingFrame=false;}}
-       multi.tileDrawn(tileId,drawn?api:null,{clock,dead:!!other.death,weapon:other.weaponProfile?.name??null,unavailable:!!other.reason});
-      }catch(e){multi.tileDrawn(tileId,null,{clock,error:e.message});}
-      finally{tilesDrawn=true;}
-      if(!live&&performance.now()-tilesStart>=budgetMs)break;
-     }}finally{if(tilesDrawn)api.restorePresentedView?.();}
-     // Paused: keep presenting until every tile shows this clock.
-     if(!hooks.playing?.()&&multi.stale(track.playerId,clock))requestAnimationFrame(()=>hooks.invalidate?.());
     }
     frameTrace.record('submission-return',{requestId,frameId:frame.frameTraceId,clock:frame.clock,pending:api.pending?.reason??null,visualsError:visualsFailure??null});
     if(!api.pending&&(api.state?.clock!==clock||api.state?.camera.trackId!==bodyTrack.id))throw Error('Renderer did not present the current replay frame');
@@ -944,7 +926,9 @@ window.HaloAnimatedBeta={
     preparation:request?{state:request.cancelled?'cancelled':'preparing',scope:request.filmWide?'film':'window',nonBlocking:request.nonBlocking,done:progress?.done,total:progress?.total}:
      preparationError||failedDetailPreparation?{state:'error',error:preparationError??progress?.error}:null};
   }});
-  function enable(){if(enabled&&!followCameraProvider&&!orbitCameraProvider)return;orbitCameraProvider=null;followCameraProvider=null;enabled=true;hooks.onEnable?.();button.setAttribute('aria-pressed','true');button.classList.add('active');if(last)update(...last);}
+  // updateFollows (the isolated frame's controls, frame-boot.js applyMode): the caller's own update() comes next, so the one here
+  // is left out: it drew the entered view twice in a row (12-17: 25 ms of the first-person entry).
+  function enable(updateFollows){if(enabled&&!followCameraProvider&&!orbitCameraProvider)return;orbitCameraProvider=null;followCameraProvider=null;enabled=true;hooks.onEnable?.();button.setAttribute('aria-pressed','true');button.classList.add('active');if(last&&updateFollows!==true)update(...last);}
   button.onclick=enable;
   const rendererReady=()=>{if(enabled){retryRequested=true;hooks.invalidate?.();}};
   const rendererPresented=event=>{
@@ -975,7 +959,6 @@ window.HaloAnimatedBeta={
    // including those final corpses and later corpse-track handoffs.
    const records=[];
    for(const t of replay.tracks.filter(t=>t.slot>=0&&t.playerId)){
-    for(const row of t.vitality||[])if(row.health?.value<=0)records.push({playerId:t.playerId,start:row.key});
     if(t.end&&['ownership-change','deletion'].includes(t.endReason))records.push({playerId:t.playerId,start:t.end});
     for(const body of replay.tracks)if(body.slot<0&&body.lifetime===t.lifetime)records.push({playerId:t.playerId,start:body.start});
    }

@@ -164,6 +164,21 @@ function environmentTrianglesHook(triangles){
  const mesh=new T.Mesh(geometry),tree=accelerateMapRaycast(mesh,T);
  return (box,callback)=>{tree.queryTriangles(box,(a,b,c)=>callback(a,b,c,-1));};
 }
+// The page's authored crate triangles ({parts: [[placement index, first triangle, end]], positions, key}; actor-pose.js
+// authoredCrateExport), visited in their triangle order as the page visits its map mesh, less the replaced placements.
+function createCrateSupport({parts,positions,key}){
+ const geometry=new T.BufferGeometry();geometry.setAttribute('position',new T.BufferAttribute(positions,3));
+ const corners=positions.length/3,index=new Uint32Array(corners);for(let i=0;i<corners;i++)index[i]=i;geometry.setIndex(new T.BufferAttribute(index,1));
+ const tree=accelerateMapRaycast(new T.Mesh(geometry),T),indexes=new Set(parts.map(p=>p[0])),enabled=new Uint8Array(corners/3).fill(1),scratch=[];let replacedKey='',depth=0;
+ return {key,has:i=>indexes.has(i),
+  setReplaced(replaced){const gone=(replaced||[]).filter(k=>k.startsWith('crates:')),next=gone.join();if(next===replacedKey)return;replacedKey=next;const set=new Set(gone);for(const [i,first,end] of parts)enabled.fill(set.has('crates:'+i)?0:1,first,end);},
+  query(box,callback){
+   const d=depth++,s=scratch[d]??=(()=>{const ids=[];return {ids,a:new T.Vector3(),b:new T.Vector3(),c:new T.Vector3(),collect:t=>{if(enabled[t])ids.push(t);}};})();
+   try{s.ids.length=0;tree.queryTriangleIds(box,s.collect);if(!s.ids.length)return;s.ids.sort(byTriangle);const at=geometry.attributes.position;
+    for(const t of s.ids){s.a.fromBufferAttribute(at,3*t);s.b.fromBufferAttribute(at,3*t+1);s.c.fromBufferAttribute(at,3*t+2);callback(s.a,s.b,s.c,-1);}
+   }finally{depth--;s.ids.length=0;}
+  }};
+}
 // Everything preview.js loads for the third-person body pose, from the same packaged assets.
 export async function loadPoseAssets({profiles,mapSha256,fetchJson}){
  const load=file=>fetchJson('slice/assets/'+file);
@@ -195,10 +210,10 @@ export function createActorPoseWorld({hostWindow,replay,mapSha256,assets,mapColl
  // First-person poses (first-person-pose-eval.js) of the lives the render thread watches: the same evaluation it runs itself.
  const fpOwners=new Map();let fpEvaluator=null;const world={firstPersonError:null};
  const firstPersonEvaluator=()=>fpEvaluator??=new FirstPersonPoseEvaluator({replay:()=>replay,actionSource:()=>hostWindow.HaloHost?.HaloFirstPersonActionSource??hostWindow.HaloFirstPersonActionSource??null,weaponBundles:()=>assets.weaponBundles,livingCollision:()=>system.livingCollision(),playerGroundingIndex:()=>assets.playerGroundingIndex,bodyAirborne:(track,tick)=>system.bodyAirborne(track,tick),prototype:()=>hostWindow.HaloPrototype});
- const state={collisionSource,mapCollision,mapMesh:mapCollision?.mesh??new T.Mesh(new T.BufferGeometry()),environmentSignature:'none',environmentModels:null,machines:null,placed:null,machineKey:'m0',machineError:null};
+ const state={collisionSource,mapCollision,mapMesh:mapCollision?.mesh??new T.Mesh(new T.BufferGeometry()),environmentSignature:'none',environmentModels:null,machines:null,placed:null,crates:null,machineKey:'m0',machineError:null};
  // The support world identity a pose was computed with (the render thread compares with its own).
  const supportKey=()=>(state.collisionSource?'scene':'map')+'|'+(typeof state.mapMesh.userData.environmentTriangles==='function'?state.environmentSignature:'none')+'|'+state.machineKey;
- const system=createActorPoseSystem({window:hostWindow,embedded,machineSupport:()=>state.machines,placedSupport:()=>state.placed,data:()=>data,mapData:()=>({sourceMapHash:mapSha256}),mapMesh:()=>state.mapMesh,mapCollision:()=>state.mapCollision?.collision??null,collisionSource:()=>state.collisionSource?.collision??null,
+ const system=createActorPoseSystem({window:hostWindow,embedded,machineSupport:()=>state.machines,placedSupport:()=>state.placed,crateSupport:()=>state.crates,data:()=>data,mapData:()=>({sourceMapHash:mapSha256}),mapMesh:()=>state.mapMesh,mapCollision:()=>state.mapCollision?.collision??null,collisionSource:()=>state.collisionSource?.collision??null,
   bipedCamera:()=>assets.bipedCamera,playerGroundingIndex:()=>assets.playerGroundingIndex,weaponBundles:()=>assets.weaponBundles,animationLibrary:()=>animationLibrary,actors:()=>actors});
  const bodyKind=(track,clock,order)=>recordedAppearance(track,clock,order)?.model===1?'elite':'spartan';
  // preview.js assignReplayActors: keep a continuing lifetime on its rig; recycle released ones.
@@ -222,6 +237,8 @@ export function createActorPoseWorld({hostWindow,replay,mapSha256,assets,mapColl
   {const e=frame.overlays?.environment;let support=e?.support;
    // A crate the machine rows pose (hinged) is support through them, not at its authored upright pose (actor-pose.js).
    if(support?.length&&state.machines?.scene?.rows?.some(row=>row.block==='crates')){const posed=new Set(state.machines.scene.rows.filter(row=>row.block==='crates').map(row=>row.placement.index));support=support.filter(s=>!(s.scenarioPlacement?.kind==='crates'&&posed.has(s.scenarioPlacement.index)));}
+   // Crates the page exported answer from its own triangles while the map draws them (environment.js ranges: not replaced).
+   if(state.crates){state.crates.setReplaced(e?.replaced);if(support?.length)support=support.filter(s=>!(s.scenarioPlacement?.kind==='crates'&&state.crates.has(s.scenarioPlacement.index)));}
    state.environmentModels?.setObjects(support?.length?[...(e.objects??[]),...support]:e?.objects??[]);}
   const results=[];
   for(const actor of actors){
@@ -280,7 +297,9 @@ export function createActorPoseWorld({hostWindow,replay,mapSha256,assets,mapColl
  // sent with the machine rows and named in the same key; a map without machines sends it with no rows.
  function setMachineSupport(rows,deviceAssets){
   const placed=rows?.placed?.positions?.length?rows.placed:null;
-  state.machines=null;state.machineError=null;state.machineKey='m'+(rows?.rows?.length??0)+(rows?.rows?.length&&rows.physics?.length?'p'+rows.physics.length:'')+(placed?'s'+placed.key:'');
+  const crates=rows?.crates?.positions?.length?rows.crates:null;
+  state.machines=null;state.machineError=null;state.machineKey='m'+(rows?.rows?.length??0)+(rows?.rows?.length&&rows.physics?.length?'p'+rows.physics.length:'')+(placed?'s'+placed.key:'')+(crates?'c'+crates.key:'');
+  if(state.crates?.key!==crates?.key)state.crates=crates?createCrateSupport(crates):null;
   if(state.placed?.key!==(placed?String(placed.key):undefined))state.placed=placed?createPlacedSupport(placed.positions,placed.key):null;
   if(!rows?.rows?.length)return;
   try{if(!deviceAssets)throw Error('Device assets unavailable');state.machines=new MachineCollision(importMachineCollision(rows,deviceAssets),machineStateSource(createNativeFilmAccessors(replay,{deviceAssets})));if(rows.physics?.length)state.machines.setPhysics(rows.physics);}catch(error){state.machineError=String(error?.message??error);}

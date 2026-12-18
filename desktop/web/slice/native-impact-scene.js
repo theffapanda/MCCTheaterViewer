@@ -4,8 +4,8 @@ import {equipmentParticles,equipmentParticleEndAge,equipmentParticleCapacity} fr
 import {nativeEquipmentParticle,modelVertexAttributes,equipmentModelFade} from './equipment-scene.js';
 import {nativeSurfaceBasis,nativeSurfaceDirection} from './native-surface-effects.js';
 import {lightColor} from './native-dynamic-lights.js';
-import {layerLightmapTint} from './native-particle-tint.js';
-import {responseEffectParts,partCreationKey} from './object-response-effects.js';
+import {layerLightmapTint,effectLighting} from './native-particle-tint.js';
+import {responseEffectParts,partLightKey} from './object-response-effects.js';
 import {impactEffectTimeline,effectParticlePlan,effectEventSpan,detonationMaterialCreations,meleeImpactCreations,animationEffectCreations} from './native-impact-effects.js';
 let meleeStruckBundle=null,distortionParticleBundle=null,distortionParticleTable=null;
 import {equipmentParticleInputs} from './equipment-particles.js';
@@ -13,7 +13,7 @@ import {accelerateMapRaycast} from './map-raycast.js';
 import {parseMapCollision,mapCollisionTriangleEnabled,mapShotImpactRecords} from './native-map-shot-hits.js';
 import {timedParticleLayer,particleResourceLayer,markEffectResourcesChanged} from './particle-resource-identity.js';
 import {PreparationScheduler} from './preparation-scheduler.js';
-import {screenEffectCatalog,detonationScreenRecords,clangScreenRecords,effectScreenDatums,surfacePartPosition} from './screen-effect-sources.js';
+import {screenEffectCatalog,detonationScreenRecords,clangScreenRecords,effectScreenDatums,effectScreenRetirement,surfacePartPosition} from './screen-effect-sources.js';
 import {poseModelParticle,particleRowsEnabled,ParticleRowSystem,ModelRowCollector,particleSortInputs,systemKey,loadParticleSortTable,particleRowHolder} from './particle-rows.js';
 
 // Renders recorded projectile impact effects (queue events 5/6) from the scene's
@@ -156,7 +156,8 @@ export class NativeImpactScene{
   if(!this.timeline||!this.animationEffects?.records||!lights?.size)return {candidates:[],unresolved:new Set(),cpu:0};
   return this.recordLights(this.timeline.records,record=>record.slot==='animation-effect',id=>this.definitions?.get(id),this.animationLightPlans??=new Map(),lights,clock,order);
  }
- // Light parts of the projectile detonation effects (impact-dispatch detonationLightEffects, MapEffects.cs): created with the
+ // Light and lens flare parts of the projectile detonation effects (impact-dispatch detonationLightEffects, MapEffects.cs; the
+ // flares go through dynamic-lens-flares.js effectLensSubmissions in preview.js): created with the
  // effect at the recorded detonation point (engine recording, Assembly tick 3970-3971: rocket detonation 3289 -> light 3297,
  // unattached, one tick and a half after the effect). HaloPrototype.detonationLights=false: none.
  detonationEffectLights(lights,clock,order=Infinity){
@@ -169,11 +170,11 @@ export class NativeImpactScene{
    if(record.key[0]>tick)break;if(accept&&!accept(record))continue;
    let plan=plans.get(record.id);
    if(!plan){const definition=definitionOf(record.effectTag.id),parts=definition?responseEffectParts(definition,record.rngKey).filter(p=>p.group==='ligh'):[];
-    let end=-Infinity;for(const part of parts){const lifetime=lights.get(part.id)?.data?.DestroyLightAfter;end=Math.max(end,partCreationKey(record,part)[0]+(lifetime>0?Math.floor(lifetime*60):0));}
+    let end=-Infinity;for(const part of parts){const lifetime=lights.get(part.id)?.data?.DestroyLightAfter;end=Math.max(end,partLightKey(record,part)[0]+(lifetime>0?Math.floor(lifetime*60):0));}
     plan={parts,end};plans.set(record.id,plan);}
    if(!plan.parts.length||tick>plan.end)continue;
    for(const part of plan.parts){
-    const created=partCreationKey(record,part);if(created[0]>tick||created[0]===tick&&created[1]>order)continue;
+    const created=partLightKey(record,part);if(created[0]>tick||created[0]===tick&&created[1]>order)continue;
     const light=lights.get(part.id),def=light?.data;
     if(!def){unresolved.add(light?.unsupported?'light-definition-unreadable':'light-definition-missing');continue;}
     const lifetime=def.DestroyLightAfter,age=tick-created[0];
@@ -285,6 +286,7 @@ export class NativeImpactScene{
   for(const record of this.screenRecords||[]){
    if(record.key[0]>clock||record.key[0]===clock&&record.key[1]>order)break;
    const entry=this.screenCatalog.get(record.effectTag.id);
+   if(clock>effectScreenRetirement(entry,record))continue;
    for(const d of effectScreenDatums(entry,record,clock,order,(part,r)=>this.screenEffectPlacement(r,part,context)))if(d.unsupported)unsupported.add(d.unsupported);else datums.push(d);
   }
   return {datums,unsupported:[...unsupported]};
@@ -334,6 +336,9 @@ export class NativeImpactScene{
   }
   // A map shot hit scaled by its angle has no scale A (inputs 13/14) to reproduce; skip layers that read it.
   if(record.scaleA===null&&equipmentParticleInputs(e).some(slot=>slot===13))return {restricted:true,reason:'map-hit-layer-needs-scale-a'};
+  // An effect on a map surface has no parent object: its own lightprobe, cast back along the surface normal. One on an object has that
+  // object's lighting (taken as an object at the point).
+  const lightDirection=record.positionSpace==='map'?record.normal??null:null;
   if(record.positionSpace!=='map'){
    const node=record.eventType===6?context.objectNodeWorld?.(record.sourceObjectId,record.node,record.key):null;
    if(!node)return {unsupportedLocation:true,reason:'object-impact-node-not-posed'};
@@ -342,7 +347,7 @@ export class NativeImpactScene{
   const basis=nativeSurfaceBasis(nativeSurfaceDirection(record,definition.layerLocations[layerIndex]));
   if(!basis)return {unsupportedLocation:true};
   const [f,l,u]=basis,matrix=new T.Matrix4().set(f[0],l[0],u[0],record.position[0],f[1],l[1],u[1],record.position[1],f[2],l[2],u[2],record.position[2],0,0,0,1);
-  return {matrix};
+  return {matrix,lightDirection};
  }
  useDispatch(dispatch,textures){this.dispatch=dispatch;this.textures=textures;this.modelGeometry??=new Map();this.timelineKey=null;this.state={status:'ready',visible:0,particles:0};markEffectResourcesChanged();}
  async load(url,local){
@@ -419,7 +424,7 @@ export class NativeImpactScene{
     const world=e.coordinateSystem===0?worldTransform(placement.birthFrame?born=>placement.birthFrame(born,copy)??m:()=>m,context.particleSegment):null;
     let samples;try{samples=equipmentParticles(e,age,this.copySeed(record,layerIndex,copy,seed),world);}catch(error){diagnostics.add(e.source+': '+error.message);continue;}
     if(!samples.length)continue;
-    const tint=layerLightmapTint(record,e,[m.elements[12],m.elements[13],m.elements[14]]);
+    const tint=layerLightmapTint(record,e,[m.elements[12],m.elements[13],m.elements[14]],placement.lightDirection??null);
     if(tint)for(const p of samples)p.color=p.color.map((v,j)=>v*tint[j]);
     if(!item){item={root:new T.Group(),sprites:[]};this.group.add(item.root);this.instances.set(record.id,item);}
     if(rows&&!e.model){
@@ -436,9 +441,8 @@ export class NativeImpactScene{
       // pass (over the weapon where nearer; MCC Heretic 5264-5270 draws the shield arcs across the scope).
       system.mesh.userData.nativeOwnBodyParticle=system.firstPersonActor!==null&&system.firstPersonActor===(context.ownBodyFirstPersonTrackId??null);
       system.mesh.userData.nativeFirstPersonParticle=!!placement.firstPerson;system.mesh.userData.nativeFirstPerson=!!placement.firstPerson;
-      if(lit){const sh=placement.lighting,flat=(e.style===0||e.style==='ScreenFacing')&&e.curvature===0;
-       if((system.material.userData.nativeLighting===2||flat)&&sh?.length===40&&Array.prototype.every.call(sh,Number.isFinite))system.setLighting(sh);
-       else{system.setLighting(null);diagnostics.add(!sh?'particle-effect-lightprobe-unresolved':'particle-lit-geometry-unsupported');}}}
+      if(lit){const sh=placement.lighting??effectLighting([m.elements[12],m.elements[13],m.elements[14]],placement.lightDirection??null);
+       system.setLighting(sh);if(!sh)diagnostics.add('particle-effect-lightprobe-unresolved');}}
      for(const p of samples){if(p.unrendered||!p.position.every(Number.isFinite))continue;
       if(!world){const position=new T.Vector3(...p.position).applyMatrix4(m);p.position=position.toArray();if(p.axis)p.axis=new T.Vector3(...p.axis).applyMatrix3(new T.Matrix3().setFromMatrix4(m)).toArray();}
       system.push(p,e,clock);alive++;
@@ -466,12 +470,11 @@ export class NativeImpactScene{
      else{const bounds=e.spriteBounds?.[0]||[-1,-1,2,2];sprite.center.set(-bounds[0]/bounds[2],-bounds[1]/bounds[3]);sprite.scale.set(p.size*bounds[2]*p.aspect,p.size*bounds[3],1);sprite.material.rotation=p.rotation;}
      sprite.material.color.setRGB(...p.color);sprite.material.opacity=Math.max(0,Math.min(1,p.alpha));
      // particle_render lighting (rmdf option 1 per_pixel_ravi_order_3, 2 per_vertex_ravi_order_0).
-     // The placement supplies the effect lightprobe (packed lighting_constants[10]);
-     // only flat screen-facing sprites are evaluated (curvature 0 must be exported).
+     // The parent object's lighting when the placement has it, else the effect's own record (native-particle-tint.js effectLighting).
      const lit=sprite.material.userData.nativeLighting||0;
-     if(lit){const sh=placement.lighting,flat=!e.model&&(e.style===0||e.style==='ScreenFacing')&&e.curvature===0;
-      if((lit===2||flat)&&sh?.length===40&&Array.prototype.every.call(sh,Number.isFinite)){uniforms.nativeLightingSH.value.set(sh);uniforms.nativeLightingEnabled.value=1;}
-      else{uniforms.nativeLightingEnabled.value=0;diagnostics.add(!sh?'particle-effect-lightprobe-unresolved':'particle-lit-geometry-unsupported');}}
+     if(lit){const sh=placement.lighting??effectLighting([m.elements[12],m.elements[13],m.elements[14]],placement.lightDirection??null);
+      if(sh){uniforms.nativeLightingSH.value.set(sh);uniforms.nativeLightingEnabled.value=1;}
+      else{uniforms.nativeLightingEnabled.value=0;diagnostics.add('particle-effect-lightprobe-unresolved');}}
      if(e.appearanceFlags&4096&&!uniforms.nativeDepthAvailable.value)diagnostics.add('Native soft depth fade requires the shared depth capture');
      if(modelRows)modelRows.push(sprite,sprite.material);
     }

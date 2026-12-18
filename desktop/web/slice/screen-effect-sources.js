@@ -63,6 +63,20 @@ export function clangScreenRecords(events){
  records.sort((a,b)=>a.key[0]-b.key[0]||a.key[1]-b.key[1]);
  return {records,rejected};
 }
+// Last clock at which a record can still give a datum (a tick of margin), or Infinity when it never retires: a looping entry, a part
+// without a placed event or with a restriction (both reported at any age), an element without a lifetime. The caller walks every past
+// record of the film each draw; the schedule draws its random numbers again for each (12-17: 13 MB/s of garbage late in a film).
+const retirements=new WeakMap();
+export function effectScreenRetirement(entry,record,rate=60){
+ const known=retirements.get(record);if(known&&known.entry===entry&&known.rate===rate&&known.rngKey===record.rngKey&&known.lead===record.lead&&known.start===record.key[0])return known.last;
+ let last=-Infinity;
+ if(entry.loop>=0)last=Infinity;
+ else{const schedule=effectEventSchedule(entry,record.rngKey);
+  for(const part of entry.parts){const start=part.nested?part.eventStart:schedule?.events[part.eventIndex]?.start;
+   if(part.camera||part.environment||!Number.isFinite(start)){last=Infinity;break;}
+   for(const d of part.definitions)last=Math.max(last,d.lifetime>0?record.key[0]-(record.lead||0)+Math.floor(start*rate+1e-6)+d.lifetime*rate+1:Infinity);}}
+ retirements.set(record,{entry,rate,rngKey:record.rngKey,lead:record.lead,start:record.key[0],last});return last;
+}
 // Live datums of one effect creation record at (clock, order). resolve(part, record) returns
 // {position, attached, ownerTrackId} or {unsupported:reason}. Direct parts use the record's
 // event schedule (same RNG fallback as the particle plan); nested-effect parts carry the
@@ -76,8 +90,10 @@ export function effectScreenDatums(entry,record,clock,order,resolve,rate=60){
   if(part.camera||part.environment){out.push({unsupported:'restricted-area-screen-effect-part'});continue;}
   const start=part.nested?part.eventStart:schedule?.events[part.eventIndex]?.start;
   if(!Number.isFinite(start)){out.push({unsupported:'area-screen-effect-event-index'});continue;}
-  const age=(clock-record.key[0])/rate-start;
-  if(age<0)continue;
+  // Created on the tick after the film event and one tick old when first seen (engine recordings 12-15: 106 of 106); an event whose
+  // delay ends within a tick fires in that tick.
+  const age=(clock-record.key[0]+(record.lead||0)-Math.floor(start*rate+1e-6))/rate;
+  if(age<1/rate-1e-7)continue;
   if(!part.definitions.some(d=>!(d.lifetime>0)||d.lifetime>=age))continue;
   const placed=resolve(part,record);
   if(!placed||placed.unsupported){out.push({unsupported:placed?.unsupported||'area-screen-effect-placement'});continue;}

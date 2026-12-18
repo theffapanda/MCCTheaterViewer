@@ -2,11 +2,11 @@ import {particleGameTime} from './equipment-particles.js';
 import * as T from './three.module.js';
 import './native-particle-functions.js';
 import { nativeParticleMaterial,nativeMeshParticle } from './native-particle-material.js';
-import {particleRowsEnabled,ParticleRowSystem,particleSortInputs,loadParticleSortTable,particleRowHolder,MeshRowCollector,hostParticlePrograms,programJson} from './particle-rows.js';
-import {particleResourceLayer,markEffectResourcesChanged} from './particle-resource-identity.js';
+import {particleRowsEnabled,ParticleRowSystem,particleSortInputs,particleLayerSystems,particleSortTable,loadParticleSortTable,particleRowHolder,MeshRowCollector,hostParticlePrograms,programJson} from './particle-rows.js';
+import {particleResourceLayer,markEffectResourcesChanged,applyEventParticleDelays} from './particle-resource-identity.js';
 import { particleDisplacement,cachedTagScalar } from './particle-displacement.js';
 import {surfaceParticleEvents,nativeSurfaceBasis} from './native-surface-effects.js';
-import {particleInitialColor} from './native-particle-tint.js';
+import {particleInitialColor,effectLighting,litParticleLayer} from './native-particle-tint.js';
 import {NativeParticleSeed,nativeParticleWords,nativeParticleDraws,nativeEmitterSpawn,nativeSpawnSpeed,nativeDetonationDirection,detonationLocation,standInSystemSeed} from './native-particle-spawn.js';
 const Native=globalThis.HaloNativeFunctions;
 const HOST_JSON_FIELDS=['nativeGpu','physicsProperties','frames','spriteBounds','uvScroll','shaderOptions','animationFlags','appearanceFlags','shaderConstants','origin','nearRange','nearCutoff'],HOST_JSON_NO_MATERIAL={};
@@ -21,6 +21,10 @@ const particleModel=layer=>!!(layer.appearanceFlags?.includes('IsParticleModel')
 // sprites and draw them with straight, square edges.
 const flippedFrames=new WeakMap();
 function textureFrames(frames,texture){if(texture?.flipY===false)return frames;let rows=flippedFrames.get(frames);if(!rows){rows=frames.map(f=>f?.length===4?[f[0],1-f[1]-f[3],f[2],f[3]]:f);flippedFrames.set(frames,rows);}return rows;}
+
+// The position a system is sorted by (halo3.dll 268F84: the emitter matrix, refreshed from the effect location at every update by
+// 2691F8): a flight's is the projectile's presented position, its last one after the end, never the point it was fired from.
+const systemOrigin=(event,layer)=>event.position??event.sampleSystemOrigin?.(layer)??event.sampleOrigin?.(layer,event.key[0])??[0,0,0];
 
 // Rebuild transient source-tag particles from queue time, never wall-clock time.
 export class GrenadeEffects {
@@ -68,12 +72,17 @@ export class GrenadeEffects {
   if(this.data)this.clear();
   if(this.data?.sourceMapHash!==data?.sourceMapHash){this.environmentProfile=null;this.surfaceSourceEvents=null;}
   this.data=data;this.textures=textures;
+  // The quad's lower edge is the top of the bitmap (H3EK particle_render_hlsl: vertex_uv = shift), as the impact effects load theirs.
+  for(const texture of textures instanceof Map?textures.values():Object.values(textures||{}))if(texture?.isTexture&&texture.flipY){texture.flipY=false;if(texture.image)texture.needsUpdate=true;}
   // Keep the map's authored shader variants alive for compileAsync, even before
   // their first recorded event. This hidden group never emits a particle.
   this.warmup=new T.Group();this.warmup.visible=false;this.group.add(this.warmup);
   // Independent holders keep exact source shader programs alive when transient
   // particles are batched or overflow materials are retired. One per layer.
   this.shaderHolders=new T.Group();this.shaderHolders.visible=false;this.shaderHolders.userData.nativeEffectPreparation=true;this.group.add(this.shaderHolders);markEffectResourcesChanged();
+  // Blast and surface keys are the effect's creation tick (event clock + 1); other definitions are keyed by the event clock.
+  applyEventParticleDelays([...Object.values(data.effects||{}).flatMap(variants=>Object.values(variants).flatMap(d=>d.layers||[])),...Object.values(data.surfaces?.definitions||{}).flatMap(d=>d.layers||[])],1);
+  applyEventParticleDelays([...Object.values(data.definitions||{}).flatMap(d=>d.layers||[]),...(data.definition?.layers||[])]);
   const layers=[...Object.values(data.effects||{}).flatMap(variants=>Object.values(variants).flatMap(d=>d.layers||[])),...Object.values(data.flights||{}).flatMap(d=>d.layers||[]),...Object.values(data.surfaces?.definitions||{}).flatMap(d=>d.layers||[]),...Object.values(data.definitions||{}).flatMap(d=>d.layers||[]),...(data.definition?.layers||[])];
   for(const layer of new Set(layers)){
    if(particleModel(layer))continue;
@@ -84,7 +93,7 @@ export class GrenadeEffects {
    const capacity=Math.max(1,Math.min(1024,2*peak)),idle=[];this.materialPools.set(layer,idle);
    for(let i=0;i<capacity;i++){const material=nativeParticleMaterial(layer,textures);material.userData.preparedParticle=true;idle.push(material);this.idleMaterials++;this.warmup.add(this.primitive(layer,material));}
    // Particle rows (11-20): a hidden row holder prepares the layer's instanced program before its first live system.
-   if(particleRowsEnabled()&&!this.meshLayer(layer))this.warmup.add(particleRowHolder(layer,textures).mesh);
+   if(particleRowsEnabled()&&!this.meshLayer(layer))this.warmup.add(particleRowHolder(layer,textures,{lit:litParticleLayer(layer)}).mesh);
   }
  }
  acquireMaterial(layer){const idle=this.materialPools.get(particleResourceLayer(layer));if(!idle?.length)return nativeParticleMaterial(layer,this.textures);this.idleMaterials--;const material=idle.pop(),u=material.userData.nativeUniforms;if(!material.userData.preparedParticle)this.idleOverflow--;material.userData.nativeParticleSource.layer=layer;material.color.setRGB(1,1,1);material.opacity=1;material.rotation=0;material.map.offset.set(0,0);material.map.repeat.set(1,1);u.nativeFrame.value.set(0,0,1,1);u.nativeFrameNext.value.set(0,0,1,1);u.nativeFrameBlend.value=0;u.nativeMirror.value.set(0,0);u.nativeScroll.value.set(0,0);u.nativePaletteV.value=0;u.nativeBlackPoint.value=0;u.nativeFrameUvScales.value.set(1,1);u.nativeSceneDepth.value=null;u.nativeDepthAvailable.value=0;u.nativeResolution.value.set(1,1);u.nativeCameraRange.value.set(.025,180);return material;}
@@ -140,10 +149,33 @@ export class GrenadeEffects {
  }
  // Mesh particles (Vertical, ParallelToDirection) are oriented quads: the row shader is a billboard, so they stay meshes.
  meshLayer(layer){return layer.style==='Vertical'||nativeMeshParticle(layer);}
- // Sort inputs of a layer (particle-rows.js particleSortInputs): the definition's tag is the effect path and the system
- // index is the layer's position among its source event's layers (particle-sort-bias.json keys event:system).
- sortLayer(layer,layerIndex,definition){const cache=this.sortLayers??=new WeakMap();let s=cache.get(layer);if(s)return s;let systemIndex=0;for(let i=0;i<layerIndex;i++)if(definition.layers[i].sourceEventIndex===layer.sourceEventIndex)systemIndex++;s={...layer,eventIndex:layer.sourceEventIndex,systemIndex};cache.set(layer,s);return s;}
+ // Sort inputs of a layer (particle-rows.js particleSortInputs): the particle_system block it comes from (particleLayerSystems), found
+ // once per authored layer over the whole asset: a flight event carries one re-timed copy of its layer and no effect name.
+ // The effect path is the definition's tag; a flight definition's tag is the projectile, its layers name an attached effect by tag index.
+ sortInputs(layer,definition){
+  const table=particleSortTable(),authored=particleResourceLayer(layer);let index=this.sortIndex;
+  const add=d=>{
+   if(!d?.layers?.length)return;
+   const attached=new Map((d.attachments||[]).filter(a=>a.Type?.group==='effe').map(a=>[a.Type.id,a.Type.name]));
+   const layers=d.layers.map(particleResourceLayer),systems=particleLayerSystems(layers,l=>attached.get(l.sourceEffectTag)??d.tag??null);
+   layers.forEach((l,i)=>{if(!index.inputs.has(l))index.inputs.set(l,particleSortInputs(systems[i]?{source:l.source,...systems[i]}:{source:l.source},systems[i]?.effectPath??null));});
+  };
+  if(!index||index.table!==table||index.data!==this.data){
+   index=this.sortIndex={table,data:this.data,inputs:new WeakMap()};const data=this.data||{};
+   for(const variants of Object.values(data.effects||{}))for(const d of Object.values(variants))add(d);
+   for(const d of Object.values(data.flights||{}))add(d);
+  }
+  if(!index.inputs.has(authored))add(definition);
+  return index.inputs.get(authored);
+ }
  remove(key,item){for(const sprite of item.sprites){this.releaseMaterial(sprite.userData.nativePoolLayer,sprite.material);this.group.remove(sprite);}for(const system of item.rowSystems?.values()||[])system.dispose();item.rowSystems?.clear();for(const c of item.meshRows?.values()||[])c.dispose();item.meshRows?.clear();this.instances.delete(key);}
+ // The quad's turn in its plane (H3EK particle_render_hlsl: physical + manual rotation, a quarter more for a bitmap authored
+ // vertically; particle_update_hlsl: physical += rotational velocity x dt). Turns: {start, rate}; the manual part is GPU property 7.
+ particleTurn(layer,birth,birthInputs){
+  if(birth.turn)return birth.turn;const look=layer.appearanceFlags||[];let start=0;
+  if(look.includes('RandomStartingRotation')){let x=(birth.order*1664525+(birth.layer+1)*1013904223+(birth.index+1)*69069+57*362437)>>>0;x^=x>>>16;x=Math.imul(x,0x45d9f3b);x^=x>>>16;start=(x>>>0)/4294967296;}
+  return birth.turn={start:start+(look.includes('BitmapAuthoredVertically')?.25:0),rate:layer.birthProperties?.rotationRate?cachedTagScalar(Native,layer.birthProperties.rotationRate,birthInputs,birth):0};
+ }
  // The emitted particle's birth record (seeded inputs, native words): kept per event x layer x index while it is listed.
  birthFor(item,event,layer,layerIndex,i,draws,key){
   const birthKey=layerIndex+':'+i;
@@ -182,13 +214,14 @@ export class GrenadeEffects {
   const cache=birth.displacementCache??={},radius=start?0:layer.birthProperties?cachedTagScalar(Native,layer.birthProperties.radius,birthInputs,cache):layer.radius,speed=start?0:layer.birthProperties?cachedTagScalar(Native,layer.birthProperties.velocity,birthInputs,cache):layer.velocity;
   const initialColor=(event.sampleInitialColor||this.initialColorProvider||particleInitialColor)({layer,event,birthClock,position:event.sampleBirthOrigin?event.sampleBirthOrigin(layer,birthClock):event.position});
   const resolved=Array.isArray(initialColor)&&initialColor.length>=4&&initialColor.every(Number.isFinite),tint=resolved?initialColor:[1,1,1,0];
-  const w=new Float64Array(64),offset=local?[0,0,0]:rotate(layer.origin),dd=local?d:rotate(d);
+  const w=new Float64Array(66),offset=local?[0,0,0]:rotate(layer.origin),dd=local?d:rotate(d);
   w[0]=life;w[1]=layer.birthProperties?cachedTagScalar(Native,layer.birthProperties.animationRate,birthInputs,birth):0;
   w[2]=layer.sourceEmitterSizeBounds?.[1]>layer.sourceEmitterSizeBounds?.[0]?(layer.sourceEmitterSizeBounds[0]+(layer.sourceEmitterSizeBounds[1]-layer.sourceEmitterSizeBounds[0])*birth.inputs[3])/((layer.sourceEmitterSizeBounds[0]+layer.sourceEmitterSizeBounds[1])/2):1;
   w[3]=2**tint[3];w[4]=tint[0];w[5]=tint[1];w[6]=tint[2];for(let j=0;j<3;j++){w[7+j]=origin[j];w[10+j]=offset[j];w[24+j]=dd[j];}
   w[13]=local?1:0;w[14]=basis&&!local?1:0;if(basis&&!local)for(let k=0;k<3;k++)for(let j=0;j<3;j++)w[15+k*3+j]=basis[k][j];
   w[27]=start?1:0;if(start)for(let j=0;j<3;j++){w[28+j]=start.position[j];w[31+j]=start.velocity[j];}w[34]=radius;w[35]=speed;
   for(let n=0;n<27;n++)w[36+n]=birth.inputs[n];w[36+10]=layer.delay+born;w[36+11]=1;w[36+15]=0;
+  const turn=this.particleTurn(layer,birth,birthInputs);w[64]=turn.start;w[65]=turn.rate;
   // Final once the tint resolved and the birth clock is behind the presented clock (at the same clock the owner is sampled at this
   // tick's order, later at Infinity). A rebuilt record keeps its uid while its words are unchanged.
   const same=old&&old.words.every((v,n)=>Object.is(v,w[n])),uid=same?old.uid:(GrenadeEffects.nextUid=(GrenadeEffects.nextUid||0)+1);
@@ -200,7 +233,9 @@ export class GrenadeEffects {
   const origin=event.sampleOrigin?event.sampleOrigin(layer,birthClock):event.position;if(!origin){program.frame=null;return false;}
   const basis=emitterFrame?.(layer,birthClock);program.frame={origin:origin.slice(0,3),basis:basis?[...basis[0],...basis[1],...basis[2]]:null};return true;
  }
- hostLayerJson(layer,material){
+ hostLayerJson(layer,material,near=null){
+  // The near fade of a layer exported without one comes from the table: texts built before it loaded are dropped.
+  if(this.hostJsonTable!==particleSortTable()){this.hostJsonTable=particleSortTable();this.hostJson=null;}
   // Keyed by material and by the authored layer: flight layers are re-timed copies every tick (particle-resource-identity.js
   // timedParticleLayer, timing fields only); a copy whose definition fields are all the authored layer's own shares its text.
   const source=particleResourceLayer(layer),key=source!==layer&&HOST_JSON_FIELDS.every(k=>layer[k]===source[k])?source:layer;
@@ -212,7 +247,7 @@ export class GrenadeEffects {
    frames:textureFrames(layer.frames,material?.userData?.nativeUniforms?.nativeBase?.value),bounds:layer.spriteBounds?.[0]||[-1,-1,2,2],uvScroll:[layer.uvScroll?.X||0,layer.uvScroll?.Y||0],
    frameBlend:!!layer.shaderOptions?.[8]&&!flags.includes('DisableFrameBlending'),uvOption:!!layer.shaderOptions?.[8],startUv:layer.shaderConstants?.starting_uv_scale?.[0]??1,endUv:layer.shaderConstants?.ending_uv_scale?.[0]??1,
    oneShot:flags.includes('OneShot'),backwards:flags.includes('CanAnimateBackwards'),randomU:look.includes('RandomUMirror'),randomV:look.includes('RandomVMirror'),iaa:look.includes('IntensityAffectsAlpha'),
-   nearRange:src?.nearRange>0?src.nearRange:0,nearCutoff:src?.nearCutoff||0,origin:layer.origin||[0,0,0]});
+   nearRange:Math.max(0,(src?.nearRange??near?.[0])||0),nearCutoff:(src?.nearCutoff??near?.[1])||0,origin:layer.origin||[0,0,0]});
   json.set(key,s);return s;
  }
  update(events,clock,order,rate,camera=this.camera){
@@ -230,7 +265,7 @@ export class GrenadeEffects {
    if(event.key[0]>clock||event.key[0]===clock&&event.key[1]>order)continue;
    const definition=event.definition||this.data?.effects[event.kind]?.[event.variant],age=(clock-event.key[0])/60;
    if(!definition||!definition.layers.length){if(age>=0&&age<1)unsupportedDetonations++;continue;}
-   if(age<0||age>=definition.lifetime)continue;
+   if(age<0||age>=definition.lifetime+1/60)continue;
    const key=event.id||event.key.join(':');active.add(key);effects++;
    const nativeBasis=nativeSpawn?this.nativeEmitterBasis(event):null,emitterFrame=nativeBasis??event.sampleBasis;
    let item=this.instances.get(key);
@@ -258,15 +293,17 @@ export class GrenadeEffects {
     if(emissionAge<maximumLife)for(let i=0;i<layer.count;i++)indices.push(i);
     for(let i=first;i<count&&indices.length<1024;i++){const born=(i-layer.count)/Math.max(layer.rate,1);if(born>emissionAge)break;indices.push(i);}
     const rowLayer=rows&&!this.meshLayer(layer);let system=null;
-    if(rowLayer){item.rowSystems??=new Map();system=item.rowSystems.get(layerIndex);if(!system){system=new ParticleRowSystem(layer,this.textures);item.rowSystems.set(layerIndex,system);this.group.add(system.mesh);}
-     const sort=particleSortInputs(this.sortLayer(layer,layerIndex,definition),definition.tag??null);if(!sort.resolved)unresolvedSortInputs++;
-     system.begin(event.position??event.sampleOrigin?.(layer,event.key[0])??[0,0,0],sort);system.begun=true;}
+    if(rowLayer){item.rowSystems??=new Map();system=item.rowSystems.get(layerIndex);if(!system){system=new ParticleRowSystem(layer,this.textures,{lit:litParticleLayer(layer)});item.rowSystems.set(layerIndex,system);this.group.add(system.mesh);}
+     const sort=this.sortInputs(layer,definition);if(!sort.resolved)unresolvedSortInputs++;
+     system.begin(systemOrigin(event,layer),sort);system.begun=true;
+     // Lit layers (blast smoke): the lighting record at the blast, or at the flying projectile.
+     if(system.lit)system.setLighting(effectLighting(event.position??event.sampleOrigin?.(layer,clock)??null));}
     // Step 2: a row layer with native GPU properties (and native or no physics properties) is stepped by the host.
     const hosted=!!system&&hostParticlePrograms.on&&!!layer.nativeGpu&&(!!layer.physicsProperties||!layer.movementProfiles);
-    if(hosted){const source=layer.sourceDuration??layer.duration;system.effectProgram={layer,json:this.hostLayerJson(layer,system.material),clock,inputs1:source?Math.min(1,Math.max(0,emissionAge/source)):1,group:Array.from(this.group.matrixWorld.elements),records:[],ages:[]};}
+    if(hosted){const source=layer.sourceDuration??layer.duration;system.effectProgram={layer,json:this.hostLayerJson(layer,system.material,system.nearFade),clock,inputs1:source?Math.min(1,Math.max(0,emissionAge/source)):1,group:Array.from(this.group.matrixWorld.elements),records:[],ages:[]};}
     // Mesh layers: the native view's oriented rows (particle-rows.js MeshRowCollector), one per event x layer like a row system.
     let meshRows=null;if(!rowLayer&&this.meshLayer(layer)){item.meshRows??=new Map();meshRows=item.meshRows.get(layerIndex);if(!meshRows){meshRows=new MeshRowCollector(layer,this.group);item.meshRows.set(layerIndex,meshRows);}
-     meshRows.begin(event.position??event.sampleOrigin?.(layer,event.key[0])??[0,0,0],particleSortInputs(this.sortLayer(layer,layerIndex,definition),definition.tag??null));meshRows.begun=true;}
+     meshRows.begin(systemOrigin(event,layer),this.sortInputs(layer,definition));meshRows.begun=true;}
     const slots=item.slots[layerIndex]??=[];let index=0;
     for(const i of indices){
      if(hosted&&!hostParticlePrograms.check){
@@ -332,7 +369,7 @@ export class GrenadeEffects {
      uniforms.nativeFrameUvScales.value.set(layer.shaderOptions?.[8]?1/(startUv+(endUv-startUv)*(1+blend)/2):1,layer.shaderOptions?.[8]?1/(startUv+(endUv-startUv)*blend/2):1);
      uniforms.nativeMirror.value.set(layer.appearanceFlags?.includes('RandomUMirror')?Math.floor(256*inputs[4])%2:0,layer.appearanceFlags?.includes('RandomVMirror')?Math.floor(256*inputs[5])%2:0);
      uniforms.nativeScroll.value.set((layer.uvScroll?.X||0)*clock/60,(layer.uvScroll?.Y||0)*clock/60);
-     if(layer.nativeGpu){uniforms.nativeBlackPoint.value=Native.evaluateProperty(layer.nativeGpu,9,inputs);uniforms.nativePaletteV.value=Native.evaluateProperty(layer.nativeGpu,12,inputs);sprite.material.rotation=2*Math.PI*Native.evaluateProperty(layer.nativeGpu,7,inputs);if(layer.style==='Vertical')this.orientVertical(sprite,camera);}
+     if(layer.nativeGpu){uniforms.nativeBlackPoint.value=Native.evaluateProperty(layer.nativeGpu,9,inputs);uniforms.nativePaletteV.value=Native.evaluateProperty(layer.nativeGpu,12,inputs);const turn=this.particleTurn(layer,birth,birthInputs);sprite.material.rotation=2*Math.PI*(Native.evaluateProperty(layer.nativeGpu,7,inputs)+turn.start+turn.rate*particleAge);if(layer.style==='Vertical')this.orientVertical(sprite,camera);}
      // A velocity-aligned quad needs the viewing camera; without one it is not drawn.
      // Reconstructed spawns of still particles have no velocity to align with: use the birth direction.
      if(sprite.isMesh&&layer.style!=='Vertical'){const v=birth.displacementCache.currentVelocity,local=layer.coordinateSystem==='Local',moving=v?.some(c=>c!==0);if(!this.orientParallel(sprite,moving?(local?rotate(v):v):rotate(d),camera)){sprite.visible=false;particles--;unresolvedParticleBillboards++;}}

@@ -73,11 +73,48 @@ function chargeDischarges(shots,data,weaponTags){
  chargeIndexes.set(shots,{length:shots.length,data,weaponTags,entries});return entries;
 }
 
+// Charging rounds (recorder-fire-simulation.js). A spew-charge trigger fires its primary barrel while it charges (Spartan
+// Laser: one round every 5 ticks, MCC weapon +0x1B1 state 1), and each round's firing effect (fx\firing_tracer) carries a
+// 0.04 s beam: the charging beam is a short flash per round, not one beam for the whole charge (Longshore 95A5D8E6: MCC
+// shows it on about one frame in five, the rounds at 718, 1648, 4863, 11577 fall between frames without it). The
+// recording player's rounds are recorder shots, already in `shots`; the other players' are chargeRoundsFor(). The
+// whole-charge synthetic beam below stays only for a lifetime the simulation does not cover.
+function chargeSimulated(lifetime,tagIndex,clock){
+ const host=window.HaloHost||window.parent,fire=host.HaloRecorderFire,replay=host.HALO_REPLAY;if(!fire||!replay||window.HaloPrototype?.chargeRoundBeams===false)return false;
+ const track=replay.tracks.find(t=>t.lifetime===lifetime&&t.start[0]<=clock&&(!t.end||clock<t.end[0]));if(!track)return false;
+ return fire.resolves?.(track.id,tagIndex)===true||!!fire.remoteTracks?.has(track.id)&&!fire.unresolved?.has(track.id+':'+tagIndex);
+}
+// The other players' charging rounds still inside their beam's life, one ray each from the shooter's pose at the round.
+function remoteChargeRoundRays(clock,data,weaponTags,descriptors,firstPersonLifetime,firstPersonMuzzle){
+ const host=window.HaloHost||window.parent,fire=host.HaloRecorderFire,replay=host.HALO_REPLAY,P=host.HaloPlayback;
+ if(!fire?.remoteTracks||!replay||!P||window.HaloPrototype?.chargeRoundBeams===false)return [];
+ const rays=[],tracks=fire.trackById??=new Map(replay.tracks.map(t=>[t.id,t]));
+ for(const trackId of fire.remoteTracks.keys()){
+  const rounds=fire.chargeRoundsFor(trackId);if(!rounds.length)continue;
+  // Rounds are in tick order: walk back from the latest at or before this clock while a beam of it can still be alive.
+  let lo=0,hi=rounds.length-1,last=-1;while(lo<=hi){const m=lo+hi>>1;if(rounds[m].clock<=clock){last=m;lo=m+1;}else hi=m-1;}
+  for(let i=last;i>=0;i--){const round=rounds[i];
+   const barrel=data?.weapons?.[weaponTags?.[round.weaponTagIndex]]?.barrels?.[round.barrel];if(!barrel)continue;
+   const life=Math.max(0,...(barrel.firingRoutes||[]).flatMap(route=>route.primary?.beamIds||[]).flatMap(id=>(descriptors?.[id]?.route||[]).map(entry=>mean(entry.duration)+mean(entry.delay))));
+   if(!(clock-round.clock<life*60))break;
+   if(fire.unresolved?.has(trackId+':'+round.weaponTagIndex))continue;
+   const track=tracks.get(trackId);if(!track)break;
+   const pose=P.sampleTrack(track,round.clock,{interpolate:true,interpolateAim:true,staleAfter:Infinity});
+   if(!validVector(pose?.position)||!validVector(pose?.aim?.direction)||pose.status==='saturated coordinate')continue;
+   const first=track.lifetime===firstPersonLifetime&&validVector(firstPersonMuzzle);
+   rays.push({clock:round.clock,order:-1,lifetime:track.lifetime,weaponTagIndex:round.weaponTagIndex,weaponSlot:round.weaponSlot,barrel:round.barrel,
+    origin:first?firstPersonMuzzle:pose.position.map((v,axis)=>v+(axis===2?.55:0)),direction:pose.aim.direction,approximate:true,provenance:'recorder-fire-simulation/remote-charge-round'});
+  }
+ }
+ return rays;
+}
+
 function successfulChargeRays(shots,clock,data,weaponTags,firstPersonLifetime,firstPersonMuzzle){
  const replay=(window.HaloHost||window.parent).HALO_REPLAY,P=(window.HaloHost||window.parent).HaloPlayback;if(!replay||!P)return [];
  const rays=[];
  for(const {shot,trigger,onset} of chargeDischarges(shots,data,weaponTags)){
   if(clock<onset||clock>=shot.clock)continue;
+  if(chargeSimulated(shot.lifetime,shot.weaponTagIndex,clock))continue;
   const track=replay.tracks.find(t=>t.lifetime===shot.lifetime&&t.start[0]<=clock&&(!t.end||clock<t.end[0]));if(!track)continue;
   const pose=P.sampleTrack(track,clock,{interpolate:true,interpolateAim:true,staleAfter:Infinity});
   const inv=(track.inventory||[]).filter(i=>i.key[0]<=clock).at(-1);
@@ -90,7 +127,9 @@ function successfulChargeRays(shots,clock,data,weaponTags,firstPersonLifetime,fi
   // charges and exact native trigger acceptance remain unavailable. Preserve
   // the recorded ray's origin offset for world views. The viewed player's
   // posed muzzle supplies its charge origin when the film omits shot position.
-  rays.push({...shot,clock,order:-1,barrel:trigger.PrimaryBarrel,origin:firstPersonOrigin||pose.position.map((v,i)=>v+shot.origin[i]-discharge.position[i]),direction:pose.aim.direction,inferredCharge:true});
+  // keyClock: the charge beam is one beam for the whole charge. Its key once held the presentation clock, so every
+  // draw of a 2.5 s charge threw the beam's mesh away and built a new one (12-17).
+  rays.push({...shot,clock,keyClock:shot.clock,order:-1,barrel:trigger.PrimaryBarrel,origin:firstPersonOrigin||pose.position.map((v,i)=>v+shot.origin[i]-discharge.position[i]),direction:pose.aim.direction,inferredCharge:true});
  }
  return rays;
 }
@@ -100,11 +139,11 @@ function inputChargeRays(timeline,clock,existing,firstPersonLifetime,firstPerson
  if(!timeline||!replay||!P)return rays;
  const covered=new Set(existing.map(shot=>shot.lifetime+':'+shot.weaponTagIndex));
  for(const span of timeline.activeCharges(clock)){
-  if(covered.has(span.lifetime+':'+span.weaponTagIndex))continue;
+  if(covered.has(span.lifetime+':'+span.weaponTagIndex)||chargeSimulated(span.lifetime,span.weaponTagIndex,clock))continue;
   const pose=P.sampleTrack(span.track,clock,{interpolate:true,interpolateAim:true,staleAfter:Infinity});
   if(!validVector(pose?.position)||!validVector(pose.aim?.direction)||pose.status==='saturated coordinate')continue;
   const first=span.lifetime===firstPersonLifetime&&validVector(firstPersonMuzzle);
-  rays.push({clock,order:-1,lifetime:span.lifetime,weaponTagIndex:span.weaponTagIndex,barrel:0,
+  rays.push({clock,keyClock:span.onset,order:-1,lifetime:span.lifetime,weaponTagIndex:span.weaponTagIndex,barrel:0,
    origin:first?firstPersonMuzzle:pose.position.map((value,axis)=>value+(axis===2?.55:0)),direction:pose.aim.direction,
    approximate:true,inferredCharge:true,provenance:(span.requestProvenance||'recorded-trigger')+'/charge-ray'});
  }
@@ -163,6 +202,7 @@ export function recordedBeamStates({shots,clock,order,camera,descriptors,firstPe
  const recovered=successfulChargeRays(shots,clock,data,weaponTags,firstPersonLifetime,firstPersonMuzzle);
  const index=window.HaloPrototype?.beamWindowIndex===false?null:beamIndex(shots,data,weaponTags);
  const synthetic=[...recovered,...inputChargeRays(laserTimeline,clock,recovered,firstPersonLifetime,firstPersonMuzzle),
+  ...remoteChargeRoundRays(clock,data,weaponTags,descriptors,firstPersonLifetime,firstPersonMuzzle),
   ...inputSpewRays(sentinelTimeline,clock,order,descriptors,data,weaponTags,shots,firstPersonLifetime,firstPersonMuzzle,index)];
  // Include the earliest synthetic pulse even if its visible beam has expired:
  // it may change the burst counter of a later recorded ray in this window.
@@ -198,7 +238,7 @@ export function recordedBeamStates({shots,clock,order,camera,descriptors,firstPe
    const visibleCharge=first&&shot.inferredCharge&&weapon.triggers?.some(t=>t.Behavior==='SpewCharge'&&t.PrimaryBarrel===shot.barrel);
    // Inferred charge rays share order -1 across actors. Include the firing
    // lifetime so simultaneous beams keep independent renderer instances.
-   result.push({key:'recorded-beam:'+JSON.stringify([shot.lifetime,shot.weaponTagIndex,shot.barrel||0,shot.clock,shot.order,id]),layerId:id,provenance:shot.provenance||'recorded-ray-reconstruction',state:{origin:origin.toArray(),direction:direction.toArray(),eye,cappedLength,offset,numProfiles,percentileStep:1/(numProfiles-1),capPercentage:length?cappedLength/length:0,inputs,gameTime:clock/60,exposure:1,minViewWidthPerDistance:visibleCharge?0.006:0,firstPersonChargeAlpha:visibleCharge?2:1}});
+   result.push({key:'recorded-beam:'+JSON.stringify([shot.lifetime,shot.weaponTagIndex,shot.barrel||0,shot.keyClock??shot.clock,shot.order,id]),layerId:id,provenance:shot.provenance||'recorded-ray-reconstruction',state:{origin:origin.toArray(),direction:direction.toArray(),eye,cappedLength,offset,numProfiles,percentileStep:1/(numProfiles-1),capPercentage:length?cappedLength/length:0,inputs,gameTime:clock/60,exposure:1,minViewWidthPerDistance:visibleCharge?0.006:0,firstPersonChargeAlpha:visibleCharge?2:1}});
   }
  }
  return result;

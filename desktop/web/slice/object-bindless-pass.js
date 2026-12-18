@@ -489,7 +489,7 @@ export class ObjectBindlessPass{
  // transparent materials (the caller draws them in three's order, between three's own transparent draws).
  // tickKey (11-20): the presented tick's identity; the world phase's material rows pack once per tick, so the
  // further builds of the same tick (multi-view tiles, which share the tick's lighting) pack only new rows.
- build(items,camera,{phase='',sort=this.sort!==false,transparent=false,tickKey=null,cache=null,owners=null}={}){
+ build(items,camera,{phase='',sort=this.sort!==false,transparent=false,tickKey=null,owners=null}={}){
   const started=performance.now(),gl=this.gl,renderer=this.renderer,props=renderer.properties,T=this.three;
   this.auditTickRows=globalThis.window?.HaloPrototype?.objectBindlessTickRowsAudit===true;
   // Rest audit (HaloPrototype.objectBindlessRestAudit): what three still draws itself, per phase, by reason, object and material.
@@ -667,23 +667,7 @@ export class ObjectBindlessPass{
   }
   this.lastBuild={eligible:eligible.length,rest:rest.length,groups:groups.length,twins:perTwin.size,dirtyRows,walkMs:+walkMs.toFixed(2),flushMs:+flushMs.toFixed(2),totalMs:+(performance.now()-started).toFixed(2),packMaterialMs:+packMaterialMs.toFixed(2),packDrawMs:+packDrawMs.toFixed(2),uploadMs:+uploadMs.toFixed(2),sortMs:+this.stats.sortMs.toFixed(2)};
   this.stats.buildMs=performance.now()-started;this.stats.groups+=groups.length;this.stats.draws+=eligible.length;
-  // Tick build cache (cache = the tick key): the groups (copied out of the scratch), the owned (object, material)
-  // pairs and the table serials, for the tiles of this tick (reuse).
-  if(cache!=null){const copy=groups.map(g=>({sig:g.sig,twin:g.twin,layout:g.layout,classes:g.classes,cubes:g.cubes,stateKey:g.stateKey,material:g.material,frontFaceCW:g.frontFaceCW,first:g.first,n:g.n,counts:g.counts.slice(0,g.n),offsets:g.offsets.slice(0,g.n),owner:g.owner,draws:null,listStart:g.listStart,lastIndex:g.lastIndex}));
-   const owned=new Map();for(const d of eligible){const object=d.item.object;let set=owned.get(object);if(!set)owned.set(object,set=new Set());set.add(d.material);}
-   const serials=new Map();for(const [twin] of perTwin)serials.set(twin,{layout:twin.table.layoutSerial,region:twin.table.regions.get(phase).serial});
-   (this.tickBuilds??=new Map()).set(phase,{tickKey:cache,phase,groups:copy,owned,serials,eligible:eligible.length});this.stats.tickBuildsCached=(this.stats.tickBuildsCached||0)+1;}
   return {eligible,rest,groups};
- }
- // A tile of the presented tick: the cached build of this phase, to be submitted with the tile's camera, minus the
- // groups of the roots this view hides (its own body); owned says which list items it covers (the caller drops them;
- // three draws the rest, and the items the cache lacks (the presented view's hidden body) get a small build of their
- // own phase). null = no valid cache: another tick, a region rebuilt since, or a relayout.
- reuse(phase,{tickKey,hiddenOwners=null}){
-  const cached=this.tickBuilds?.get(phase);if(!cached||cached.tickKey!==tickKey)return null;
-  for(const [twin,s] of cached.serials){const table=twin.table,region=table.regions?.get(phase);if(!region||table.layoutSerial!==s.layout||region.serial!==s.region){this.stats.tickReuseStale=(this.stats.tickReuseStale||0)+1;return null;}}
-  const groups=hiddenOwners&&hiddenOwners.size?cached.groups.filter(g=>!g.owner||!hiddenOwners.has(g.owner)):cached.groups;
-  this.stats.tickReuses=(this.stats.tickReuses||0)+1;return {groups,owned:cached.owned,eligible:cached.eligible};
  }
  // The shared bone texture (RGBA32F, 1024 texels wide = 256 bones per row): the frame's skeletons at their bases.
  uploadBones(boneBase,boneCount){

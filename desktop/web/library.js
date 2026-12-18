@@ -22,6 +22,8 @@
     // unread (App.cs HandleWorldPart). Pieces stay under the host's large-object limit.
     if (extra.__worldText) { const { session, text } = extra.__worldText, parts = Math.max(1, Math.ceil(text.length / WORLD_PIECE)); for (let i = 0; i < parts; i++) window.chrome.webview.postMessage('X' + id + '\n' + session + '\n' + i + '/' + parts + '\n' + text.slice(i * WORLD_PIECE, (i + 1) * WORLD_PIECE)); return; }
     if (typeof extra.__rawRequest === 'string') { const text = extra.__rawRequest, head = '{"id":' + JSON.stringify(id) + ',"action":' + JSON.stringify(action); window.chrome.webview.postMessage(text.length > 2 && text[0] === '{' ? head + ',' + text.slice(1) : head + '}'); return; }
+    // extra.__files: File objects from a drop. A page cannot see a file's path; the host reads it from the object sent beside the message.
+    if (extra.__files) { window.chrome.webview.postMessageWithAdditionalObjects({ id, action }, extra.__files); return; }
     window.chrome.webview.postMessage({ id, action, ...extra }); }); }
   // Decoded films, per origin (this page and the isolated 3D frame each keep their own). Version 3 adds 'recent' {key, used}:
   // the last time each film was opened, so eviction drops the least recently watched film, not the oldest decode.
@@ -242,7 +244,7 @@
     await refresh(); const id = currentFilmId(), film = catalog.films.find(f => f.id === id);
     if (!film) { location.replace('home.html'); return new Promise(() => {}); }
     if (!film.canDecode) throw Error(film.reason);
-    $('loading').firstElementChild.textContent = `Opening ${film.map}`;
+    $('loading').firstElementChild.textContent = `Opening ${mapLabel(film.map)}`;
     $('loading').lastElementChild.textContent = 'Reading this recording\u2026';
     const result = await openReplay(film, text => { $('loading').lastElementChild.textContent = text; });
     // The page keeps the film for the timeline, audio and analysis; no reader here (or in the slice modules it imports, which

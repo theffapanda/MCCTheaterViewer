@@ -44,167 +44,34 @@
   window.HaloAnimatedFrameOp = (op, args) => api.frameOp(op, args);
   window.HaloAnimatedFrameResize = () => { post({type: 'command', name: 'resize'}); };
   let hooks = {}, stage = null, note = null, replay = null, map = null;
-  let enabled = false, followProvider = null, orbitProvider = null, last = null, lastBase = null, betaState = null, lastFrameTraceId = null, lastScopeSent;
-  // Multi-view tile frames (multi-view.js; frame-boot.js ?tile=N): one more frame.html per other player's
-  // tile, each on a host of its own (https://mcc-theater-3d-N.local, App.cs LocalHosts) so Chromium site
-  // isolation gives every tile view its own renderer process. Each tile frame receives the page's controls
-  // with that player selected and draws at its own pace inside the tile's rectangle over the grid; the main
-  // frame is moved over the selected tile. Nothing is copied per frame. HaloPrototype.multiViewProcesses caps
-  // the count (false or 0 = none); tiles beyond the cap fall back to the in-frame rotation (bitmap copies).
-  // Measured 2026-11-17 (Cyberdyne, 6 tile processes): each tile process holds a decoded replay and a
-  // scene (2.6 to 4.4 GB), the GPU process grows to 6 GB and VRAM to 15.9 of 16.4 GB; the 48 GB machine
-  // was down to 0.7 GB and every view crawled. So the process count is budgeted from the memory free when
-  // the grid opens (tiles.measure, the host's system-memory query): a tile process is budgeted at
-  // TILE_RAM_MB of RAM and TILE_VRAM_MB of dedicated GPU memory over a reserve, up to the cap
-  // (HaloPrototype.multiViewProcesses, default TILE_DEFAULT, never above the hosts). Tiles beyond the
-  // budget keep the in-frame rotation.
-  // Measured 2026-11-18 (Cyberdyne fixture, one tile process booted with the grid, 628x244 device px, settled):
-  // the tile renderer holds 2.8-3.0 GB private (1.37 GB live V8 heap after a GC) and the one GPU process grows
-  // 2.4 GB private and 1.7-1.8 GB dedicated GPU memory per tile (its textures: 1.13 GB, identical to the main
-  // frame's), so a tile costs about 5.4 GB of RAM and 1.8 GB of VRAM.
-  // 2026-11-19: tile processes are opt-in (HaloPrototype.multiViewProcesses=N). Measured on the 7-player Cyberdyne
-  // fixture: three processes took 65 s to boot (black tiles meanwhile), 3.7 GB of RAM each, and left the main view at
-  // 10.8 fps with tile draws of 50 to 70 ms, because every process repeats the whole world and all of them share one
-  // GPU process. The grid now draws every other view in the main frame from the one posed world (preview.js drawTile,
-  // animated-beta.js tile budget), so tiles show at once and the memory stays flat.
-  const TILE_HOSTS = 8, TILE_DEFAULT = 0, TILE_UNMEASURED = 4;
-  const TILE_RAM_MB = 5400, RESERVE_RAM_MB = 4096, TILE_VRAM_MB = 1800, RESERVE_VRAM_MB = 2048;
-  const tileOrigin = index => 'https://mcc-theater-3d-' + index + '.local';
-  const tileSlots = [];
-  // Host-drawn tiles (11-22): with the native view in native-only mode the host draws every tile from the one packet
-  // (HaloPrototype.nativeTiles=false opts out); the grid's layout travels in the controls (multiView.native) and no tile is drawn here.
+  let enabled = false, followProvider = null, orbitProvider = null, last = null, betaState = null, lastFrameTraceId = null, lastScopeSent;
+  // Multi-view (multi-view.js): the host draws every tile from the one packet (11-22); the grid's layout travels in the
+  // controls (multiView.native) and no tile is drawn here. HaloPrototype.nativeTiles=false leaves every tile to the
+  // main frame's rotation. The tile processes of 11-17 (one frame.html per tile) were removed on 12-14.
   const nativeTilesMode = () => window.HaloPrototype?.nativeView === true && window.HaloPrototype?.nativeViewMirror !== true && window.HaloPrototype?.nativeTiles !== false;
   let nativeLayout = null;
-  let memory = null, measured = false, parkTimer = null;
-  // The cap: 0 with the single-thread path or multiViewProcesses false/0, else the flag's count or the default.
-  const tileCapacity = () => { if (!flagOn()) return 0; const f = window.HaloPrototype?.multiViewProcesses; if (f === false || f === 0) return 0; return Math.min(TILE_HOSTS, Number.isFinite(f) && f > 0 ? Math.floor(f) : TILE_DEFAULT); };
-  // Pure (tested offline): how many tile processes the free memory allows under the cap. A part that was not
-  // measured does not limit; with nothing measured at all TILE_UNMEASURED is the limit.
-  function tileBudget({cap, availableRamMB = null, freeVramMB = null}) {
-    // Diagnostics only: HaloPrototype.multiViewBudgetOverride=N forces N processes (under the cap) whatever the
-    // free memory, so a measurement driver can boot a tile on a machine the budget would refuse.
-    const override = Number(window.HaloPrototype?.multiViewBudgetOverride);
-    if (Number.isFinite(override) && override >= 0) return Math.max(0, Math.min(cap, Math.floor(override)));
-    let n = cap;
-    if (Number.isFinite(availableRamMB)) n = Math.min(n, Math.floor((availableRamMB - RESERVE_RAM_MB) / TILE_RAM_MB));
-    if (Number.isFinite(freeVramMB)) n = Math.min(n, Math.floor((freeVramMB - RESERVE_VRAM_MB) / TILE_VRAM_MB));
-    if (!Number.isFinite(availableRamMB) && !Number.isFinite(freeVramMB)) n = Math.min(n, TILE_UNMEASURED);
-    return Math.max(0, n);
-  }
-  // Processes the grid may use right now: none until the memory was measured (multi-view.js measures on open).
-  const tileCount = () => measured ? tileBudget({cap: tileCapacity(), availableRamMB: memory?.availableRamMB ?? null, freeVramMB: memory?.gpu?.freeMB ?? null}) : 0;
-  // Tile frames apply controls at most this many times a second: every view's GL goes through the one GPU
-  // process, so more tiles share its decode thread at a lower rate each. HaloPrototype.multiViewTileHz overrides
-  // (0 = unlimited).
-  function tileRate(count = tileSlots.filter(s => s.shown).length) {
-    const f = window.HaloPrototype?.multiViewTileHz;
-    if (f === 0 || f === false) return 0;
-    if (Number.isFinite(f) && f > 0) return f;
-    return count <= 4 ? 30 : count <= 6 ? 24 : 18;
-  }
   const placeFrame = (el, rect) => { el.style.left = rect.left + 'px'; el.style.top = rect.top + 'px'; el.style.width = rect.width + 'px'; el.style.height = rect.height + 'px'; };
-  function createTileSlot(index) {
-    const el = document.createElement('iframe'); el.title = 'Multi-view tile ' + index; el.className = 'multi-view-frame'; el.style.visibility = 'hidden';
-    el.src = tileOrigin(index) + '/frame.html?film=' + encodeURIComponent(new URLSearchParams(location.search).get('film') ?? '') + '&tile=' + index;
-    stage.append(el);
-    return {index, iframe: el, origin: tileOrigin(index), announced: false, boot: 'starting', bootText: null, bootError: null, playerId: null, rect: null, shown: false, state: null, posted: 0};
-  }
-  const postTile = (slot, message) => { if (!slot.announced) return false; const w = slot.iframe.contentWindow; if (!w) return false; try { w.postMessage(message, slot.origin); slot.posted++; return true; } catch (error) { console.error('Tile frame message failed', error); return false; } };
-  // The page's controls for a tile: that player in first person, no grid of its own, no trace, the scope value always.
-  const tileControls = (base, slot) => ({...base, selectedPlayer: slot.playerId, mode: 'first', follow: null, orbit: null, multiView: null, tile: slot.index, tileHz: tileRate(), traceEnabled: false, scopeReview: document.getElementById('scopeReview')?.value ?? 'recorded', overlays: {...base.overlays, orbitOverlay: null}});
-  const tileVisibility = slot => { const f = slot.state?.frame, vis = slot.shown && f && !f.hidden && f.visibility !== 'hidden' ? 'visible' : 'hidden'; if (slot.iframe.style.visibility !== vis) slot.iframe.style.visibility = vis; };
-  const tileInfo = slot => { const s = slot.state, own = s?.composed?.playerId === slot.playerId; return {index: slot.index, playerId: slot.playerId, boot: slot.boot, bootText: slot.bootText, ready: s?.ready === true && !s.pending && !s.loading, clock: s?.clock ?? null, trackId: s?.trackId ?? null, pending: s?.pending?.reason ?? null, error: s?.error ?? slot.bootError, dead: own ? !!s.composed.dead : false, weapon: own ? s.composed.weapon : null, note: s?.note ?? null, drawMs: s?.drawMs ?? null, applied: s?.applied ?? 0, posted: slot.posted, surface: s?.surface ?? null}; };
-  // What a booting tile frame is doing, for its label: the frame's own stage texts, then the generic stages.
-  const bootText = m => typeof m.text === 'string' && m.text ? m.text : m.stage === 'catalog' || m.stage === 'decoding' ? 'Reading this recording' : m.stage === 'services' ? 'Preparing playback' : null;
-  function handleTileMessage(slot, m) {
-    if (!slot.announced) { slot.announced = true; if (slot.playerId != null && slot.shown && lastBase) postTile(slot, tileControls(lastBase, slot)); }
-    switch (m.type) {
-      case 'state': slot.state = m; tileVisibility(slot); tiles.onState?.(slot.playerId, tileInfo(slot)); break;
-      case 'boot': slot.boot = m.stage; slot.bootText = m.stage === 'ready' ? null : bootText(m); if (m.stage === 'error') { slot.bootError = m.message; console.error('Tile frame ' + slot.index + ' boot failed: ' + m.message, m.stack ?? ''); } tiles.onState?.(slot.playerId, tileInfo(slot)); break;
-      case 'frame-error': console.error('Tile frame ' + slot.index + ' (' + (m.where || 'frame') + '): ' + m.message, m.stack ?? ''); break;
-      // The composer asks for another update when something it waited for arrived (its embed finished loading,
-      // a module or scene asset settled, a held draw must be retried). The main frame's request reaches the page's
-      // render loop; a tile's is answered with its current controls, else a tile that finishes booting while
-      // playback is paused stays on 'Loading animated view...' until the page renders for another reason.
-      case 'invalidate': if (slot.shown && slot.playerId != null && lastBase) postTile(slot, tileControls(lastBase, slot)); break;
-      default: break; // event, effect-sounds, tile, response: a tile frame's own business
-    }
-  }
   function setMainRect(rect) {
     if (!iframe) return;
     if (rect) { iframe.classList.add('multi-view-main'); placeFrame(iframe, rect); }
     else if (iframe.classList.contains('multi-view-main')) { iframe.classList.remove('multi-view-main'); iframe.style.left = ''; iframe.style.width = ''; iframe.style.top = '0px'; iframe.style.height = '100%'; }
   }
-  // Pure slot assignment (tested offline): a player keeps the slot already showing them, newcomers take freed
-  // slots in order, then new slots (indices above every current one, each index is a host) while the total
-  // stays under max. Returns [{slot, playerId}] for the wanted ids that got a slot.
-  function assignTileSlots(current, wanted, max) {
-    const kept = new Map(), free = [];
-    for (const s of current) { if (s.playerId != null && wanted.includes(s.playerId) && !kept.has(s.playerId)) kept.set(s.playerId, s); else free.push(s); }
-    const out = []; let total = current.length, next = Math.max(0, ...current.map(s => s.index)) + 1;
-    for (const id of wanted) {
-      let s = kept.get(id);
-      if (!s) { s = free.shift() ?? null; if (!s && total < max && next <= TILE_HOSTS) { s = {index: next++, fresh: true}; total++; } if (!s) continue; }
-      out.push({slot: s, playerId: id});
-    }
-    return out;
-  }
   const tiles = {
-    // Host-drawn tiles: the grid gives this object its layout even without tile processes (multi-view.js frames()).
     nativeTiles() { return nativeTilesMode(); },
     onState: null,
-    capacity: tileCapacity,
-    count: tileCount,
-    budget: tileBudget,
-    rate: tileRate,
-    assign: assignTileSlots,
-    memory: () => memory,
-    // The memory free now, from the host (system-memory), which sets the process count count() allows. Called by
-    // the grid each time it opens; a host without the query (or a failed one) leaves TILE_UNMEASURED as the limit.
-    async measure() {
-      let m = null;
-      try { m = await window.MCCDesktop?.native?.('system-memory') ?? null; } catch (error) { m = {error: String(error?.message ?? error)}; }
-      memory = {...(m && typeof m === 'object' ? m : {}), measuredAt: Date.now()}; measured = true;
-      return tileCount();
-    },
+    count: () => 0,
     // plan: {main: rect|null, tiles: [{playerId, rect}]} in stage coordinates, or null to clear. Returns the Set of
-    // player ids a tile frame shows; the rest are the caller's (in-frame rotation).
+    // player ids the host draws; the rest are the caller's (in-frame rotation).
     layout(plan) {
       const served = new Set();
-      clearTimeout(parkTimer); parkTimer = null;
       nativeLayout = plan && nativeTilesMode() ? {layout: plan.layout ?? null, main: plan.main ?? null, tiles: plan.tiles.map(t => ({playerId: t.playerId, rect: t.rect}))} : null;
-      if (nativeLayout) { for (const t of nativeLayout.tiles) served.add(t.playerId); setMainRect(plan.main ?? null); return served; }
-      if (!plan) { for (const s of tileSlots) { s.playerId = null; s.shown = false; s.rect = null; tileVisibility(s); } setMainRect(null); return served; }
-      const max = tileCount();
-      const assigned = assignTileSlots(tileSlots, plan.tiles.map(t => t.playerId), max).slice(0, max);
-      for (const s of tileSlots) { s.shown = false; }
-      const changed = [];
-      for (const {slot, playerId} of assigned) {
-        let s = slot;
-        if (s.fresh) { s = createTileSlot(s.index); tileSlots.push(s); }
-        const t = plan.tiles.find(x => x.playerId === playerId);
-        if (s.playerId !== playerId) { s.playerId = playerId; changed.push(s); }
-        s.rect = t.rect; s.shown = true; placeFrame(s.iframe, t.rect); served.add(playerId);
-      }
-      // Slots over the budget (it shrank since they were made) are released; the other idle ones wait hidden.
-      for (const s of tileSlots.filter(s => !s.shown)) { if (tileSlots.length > max) { s.iframe.remove(); tileSlots.splice(tileSlots.indexOf(s), 1); } else s.playerId = null; }
-      // Controls go out once every shown flag is final: they carry the tile rate for this many tiles.
-      if (lastBase) for (const s of changed) postTile(s, tileControls(lastBase, s));
-      for (const s of tileSlots) tileVisibility(s);
-      setMainRect(plan.main ?? null);
+      if (nativeLayout) for (const t of nativeLayout.tiles) served.add(t.playerId);
+      setMainRect(plan?.main ?? null);
       return served;
     },
-    // Closing the grid parks the tile processes (hidden, no controls) for a grace period so reopening it is
-    // instant, then releases them: each holds a decoded replay and a scene. HaloPrototype.multiViewParkMs sets
-    // the period (0 releases at once).
-    park() {
-      tiles.layout(null);
-      const ms = window.HaloPrototype?.multiViewParkMs, wait = Number.isFinite(ms) && ms >= 0 ? ms : 60000;
-      if (!tileSlots.length) return;
-      if (wait === 0) tiles.release(); else parkTimer = setTimeout(() => { parkTimer = null; tiles.release(); }, wait);
-    },
-    release() { clearTimeout(parkTimer); parkTimer = null; for (const s of tileSlots) s.iframe.remove(); tileSlots.length = 0; setMainRect(null); },
-    stats() { return tileSlots.map(tileInfo); }
+    park() { tiles.layout(null); },
+    release() { setMainRect(null); },
+    stats() { return []; }
   };
   const handoff = {coalesced: 0, submitted: 0, status: null};
   const orbitPayloads = new Map(); let latestOrbitPayload = null;
@@ -245,8 +112,6 @@
     if (m.asyncPresented && enabled) { hooks.onPresent?.(); hooks.invalidate?.(); }
   }
   window.addEventListener('message', event => {
-    const slot = tileSlots.find(s => s.origin === event.origin && s.iframe.contentWindow === event.source);
-    if (slot) { const tm = event.data; if (tm && typeof tm === 'object') handleTileMessage(slot, tm); return; }
     if (event.origin !== FRAME_ORIGIN || !iframe || event.source !== iframe.contentWindow) return;
     const m = event.data; if (!m || typeof m !== 'object') return;
     if (!frameAnnounced) { frameAnnounced = true; if (last) update(...last); }
@@ -308,6 +173,9 @@
   }
   const button = () => document.getElementById('animatedBeta');
   const setButton = pressed => { const b = button(); if (!b) return; b.setAttribute('aria-pressed', String(pressed)); b.classList.toggle('active', pressed); };
+  // When the page sampled this clock and how fast it runs (app.js advanceTransport); null while it is held or when the
+  // clock passed here is not that sample.
+  const transportSample = clock => { const t = window.HaloTransport; return t?.running && t.ticksPerMs > 0 && t.clock === clock && Number.isFinite(t.at) ? {at: t.at, ticksPerMs: t.ticksPerMs} : null; };
   function controlsMessage(clock, order, samplingOptions, overlays) {
     const o = overlays || {}, presentation = window.HaloPresentation, pipeline = window.HaloFramePipeline;
     const scope = document.getElementById('scopeReview'), scopeValue = scope?.value ?? 'recorded';
@@ -315,20 +183,14 @@
     let renderScale = null; try { renderScale = localStorage.getItem('mcc-render-scale'); } catch { /* storage unavailable */ }
     const multi = window.HaloMultiView, selected = hooks.selectedPlayer?.() ?? null;
     let multiView = null;
-    if (multi?.active && nativeLayout) multiView = {active: true, nextTile: null, pending: [], stale: false, tileWidth: 0, native: nativeLayout};
-    else
-    // The main frame draws grid tiles only for players without a tile frame of their own (multi-view.js rotationTiles).
-    if (multi?.active && (multi.rotationTiles?.(selected) ?? 1) > 0) {
-      let tileWidth = 0; for (const t of multi.state?.tiles || []) if (t.shown) tileWidth = Math.max(tileWidth, t.width || 0);
-      multiView = {active: true, nextTile: multi.nextTile(selected, clock), pending: multi.pendingTiles?.(selected, clock) ?? [], stale: multi.stale(selected, clock), tileWidth: tileWidth || Math.round((stage?.clientWidth || 640) * Math.min(window.devicePixelRatio || 1, 2) / 2)};
-    }
+    if (multi?.active && nativeLayout) multiView = {active: true, native: nativeLayout};
     if (o.orbitOverlay) { const key = orbitKey(clock, order); orbitPayloads.set(key, o.orbitOverlay); latestOrbitPayload = o.orbitOverlay; if (orbitPayloads.size > 12) orbitPayloads.delete(orbitPayloads.keys().next().value); }
     const visuals = hooks.visuals?.() ?? null;
     return {type: 'controls', clock, order, samplingOptions: samplingOptions ? {...samplingOptions} : {}, selectedPlayer: selected, playing: !!hooks.playing?.(), backgroundAllowed: hooks.backgroundAllowed?.() ?? !hooks.playing?.(),
       detailedPlayers: hooks.detailedPlayers?.() !== false, firstPersonFov: hooks.firstPersonFovHorizontal?.() ?? null, vehicleFov: hooks.vehicleFovHorizontal?.() ?? null, beanFun: hooks.beanFun?.() || {},
       visuals: visuals ? {url: visuals.url ?? null, revision: visuals.revision ?? null, exposure: visuals.exposure ?? null, ...(visuals.pending ? {pending: true} : {})} : null,
       pipeline: pipeline ? {...pipeline} : null, presentation: {cleanFeed: presentation?.cleanFeed === true, playerInfo: presentation?.playerInfo !== false, revision: presentation?.revision ?? 0},
-      transportRunning: !!window.HaloTransport?.running, scopeReview, renderScale, traceEnabled: !!window.HaloFrameTrace?.enabled,
+      transportRunning: !!window.HaloTransport?.running, transport: transportSample(clock), scopeReview, renderScale, traceEnabled: !!window.HaloFrameTrace?.enabled,
       mode: !enabled ? 'off' : orbitProvider ? 'orbit' : followProvider ? 'follow' : 'first', follow: enabled && followProvider ? followProvider() ?? null : null, orbit: enabled && orbitProvider ? orbitProvider() ?? null : null,
       overlays: {dollyPath: !!o.dollyPath, showVitals: !!o.showVitals, showProjectiles: o.showProjectiles !== false, showTracers: !!o.showTracers, showBlasts: !!o.showBlasts, showRanges: !!o.showRanges, showSpawnPoints: !!o.showSpawnPoints, showHill: !!o.showHill,
         orbitOverlay: o.orbitOverlay ? {displayBounds: o.orbitOverlay.displayBounds ?? null} : null, ...(o.showTracers && Array.isArray(o.tracers) ? {tracers: o.tracers} : {}), ...(o.showVitals && Array.isArray(o.vitals) ? {vitals: o.vitals} : {})},
@@ -341,9 +203,7 @@
     if (enabled && bootError && note) { note.textContent = '3D frame unavailable: ' + bootError; note.hidden = false; }
     syncDeviceEffects();
     if (iframe) {
-      const base = lastBase = controlsMessage(clock, order, samplingOptions, overlays);
-      post(base);
-      for (const s of tileSlots) if (s.playerId != null && s.shown) postTile(s, tileControls(base, s));
+      post(controlsMessage(clock, order, samplingOptions, overlays));
     }
   }
   function enable() { if (enabled && !followProvider && !orbitProvider) return; orbitProvider = null; followProvider = null; enabled = true; hooks.onEnable?.(); setButton(true); if (last) update(...last); }

@@ -162,60 +162,6 @@ function cameraInputs({center,basis:b,distance,fov,aspect,near,far,nativeViewPro
   return {position,forward,up,near,projection,viewProjection:Float32Array.from(clip),inverseViewProjection:invert4(clip)};
 }
 
-// Pixel shader: patchy_fog_hlsl default_ps, GL ES 3.0. Blend: ONE, ONE_MINUS_SRC_ALPHA on colour and alpha
-// (blend mode 7 -> 0x3C9844C2, decoded at 1408A1990/1408A1D90); no depth test/write (z-buffer mode 0 -> 1408A33CD).
-const VS=`#version 300 es
-uniform mat4 inverseViewProjection;uniform vec3 eye;out vec2 tc;out vec3 viewRay;
-void main(){vec2 p=vec2[4](vec2(-1,1),vec2(-1,-1),vec2(1,-1),vec2(1,1))[gl_VertexID];tc=p;
- vec4 w=inverseViewProjection*vec4(p,0.,1.);viewRay=w.xyz/w.w-eye;gl_Position=vec4(p,0.,1.);}`;
-const FS=`#version 300 es
-precision highp float;in vec2 tc;in vec3 viewRay;
-uniform sampler2D noiseMap,sceneDepth;uniform mat4 inverseViewProjection;uniform vec3 eye,forward;
-uniform vec4 basis,attenuation,fade0,fade1,depths0,depths1,xf[8],atmosphere[7];uniform float exposure,hdrScale;uniform bool nativeDepthTexel;
-layout(location=0) out vec4 ldr;layout(location=1) out vec4 hdr;
-float sceneViewDepth(){ivec2 size=textureSize(sceneDepth,0),px=ivec2(gl_FragCoord.xy);
- // window_pixel_bounds = ((l+r+1)/2W,(t+b+1)/2H,(r-l)/2W,-(b-t)/2H) samples point-filtered depth at the next texel (+1,+1 top-down).
- if(nativeDepthTexel)px=clamp(px+ivec2(1,-1),ivec2(0),size-1);
- float d=texelFetch(sceneDepth,px,0).x;vec2 ndc=(vec2(px)+.5)/vec2(size)*2.-1.;
- vec4 w=inverseViewProjection*vec4(ndc,d*2.-1.,1.);return dot(w.xyz/w.w-eye,forward);}
-void main(){float scene=sceneViewDepth();
- vec4 f0=clamp(1.-exp(-(vec4(scene)-depths0)*attenuation.z),0.,1.)*fade0,f1=clamp(1.-exp(-(vec4(scene)-depths1)*attenuation.z),0.,1.)*fade1;
- vec4 n0,n1;vec2 bu=basis.xy*tc.x,bv=basis.zw*tc.y;
- n0.x=texture(noiseMap,xf[0].xy+bu*xf[0].z+bv*xf[0].w).x;n0.y=texture(noiseMap,xf[1].xy+bu*xf[1].z+bv*xf[1].w).x;
- n0.z=texture(noiseMap,xf[2].xy+bu*xf[2].z+bv*xf[2].w).x;n0.w=texture(noiseMap,xf[3].xy+bu*xf[3].z+bv*xf[3].w).x;
- n1.x=texture(noiseMap,xf[4].xy+bu*xf[4].z+bv*xf[4].w).x;n1.y=texture(noiseMap,xf[5].xy+bu*xf[5].z+bv*xf[5].w).x;
- n1.z=texture(noiseMap,xf[6].xy+bu*xf[6].z+bv*xf[6].w).x;n1.w=texture(noiseMap,xf[7].xy+bu*xf[7].z+bv*xf[7].w).x;
- n0*=n0;n1*=n1;vec3 v=normalize(viewRay);
- f0*=min(vec4(1.),exp(attenuation.y*(attenuation.x-(v.z*depths0+eye.z))));f1*=min(vec4(1.),exp(attenuation.y*(attenuation.x-(v.z*depths1+eye.z))));
- float depth=dot(f0,n0)+dot(f1,n1),c=dot(v,atmosphere[0].xyz),extinction=1.-exp2(-atmosphere[3].x*depth);
- vec3 inscatter=atmosphere[1].xyz*atmosphere[5].xyz*pow(atmosphere[2].w-atmosphere[6].x*c,-1.5)*extinction;
- inscatter*=smoothstep(.03,.3,scene-1.); // quad lies at view depth 1 (unprojected z of view-space (0,0,-1), 1412487E0)
- ldr=vec4(inscatter*exposure,extinction);hdr=vec4(inscatter*exposure/hdrScale,extinction);}`;
-
-function createPass(gl){
-  const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw Error('Patchy fog shader: '+gl.getShaderInfoLog(o));return o;};
-  const p=gl.createProgram(),shaders=[sh(gl.VERTEX_SHADER,VS),sh(gl.FRAGMENT_SHADER,FS)];for(const s of shaders)gl.attachShader(p,s);gl.linkProgram(p);for(const s of shaders)gl.deleteShader(s);
-  if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error('Patchy fog link: '+gl.getProgramInfoLog(p));
-  const vao=gl.createVertexArray(),u=new Map(),loc=n=>{if(!u.has(n))u.set(n,gl.getUniformLocation(p,n));return u.get(n);};
-  return {program:p,vao,
-    // noise: fog bitmap level 0, REPEAT, LINEAR (stage 0: address 0, filter 2 at 1408FC41F/1408FC42B);
-    // depth: snapshot of the opaque scene depth (post.snapshotSceneDepth()), sampled with texelFetch (stage 1: clamp/point).
-    draw({constants,atmosphere,camera,noise,depth,exposure,hdrScale,nativeDepthTexel=true}){
-      gl.useProgram(p);gl.bindVertexArray(vao);gl.disable(gl.DEPTH_TEST);gl.depthMask(false);gl.disable(gl.CULL_FACE);
-      gl.enable(gl.BLEND);gl.blendEquation(gl.FUNC_ADD);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
-      gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,noise);gl.uniform1i(loc('noiseMap'),0);
-      gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,depth);gl.uniform1i(loc('sceneDepth'),1);
-      gl.uniformMatrix4fv(loc('inverseViewProjection'),false,camera.inverseViewProjection);
-      gl.uniform3fv(loc('eye'),constants.eye.slice(0,3));gl.uniform3fv(loc('forward'),camera.forward);
-      gl.uniform4fv(loc('basis'),constants.texcoordBasis);gl.uniform4fv(loc('attenuation'),constants.attenuation);
-      gl.uniform4fv(loc('fade0'),constants.fade0);gl.uniform4fv(loc('fade1'),constants.fade1);
-      gl.uniform4fv(loc('depths0'),constants.depths0);gl.uniform4fv(loc('depths1'),constants.depths1);
-      gl.uniform4fv(loc('xf[0]'),constants.transforms.flat());gl.uniform4fv(loc('atmosphere[0]'),atmosphere);
-      gl.uniform1f(loc('exposure'),exposure);gl.uniform1f(loc('hdrScale'),hdrScale);gl.uniform1i(loc('nativeDepthTexel'),nativeDepthTexel?1:0);
-      gl.drawArrays(gl.TRIANGLE_FAN,0,4);
-    }};
-}
-
-const api={createState,blend,frame,createPass,cameraInputs,invert4,quaternion,euler,SHEETS,SLOTS};
+const api={createState,blend,frame,cameraInputs,invert4,quaternion,euler,SHEETS,SLOTS};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;root.Halo3PatchyFog=api;
 })(typeof window!=='undefined'?window:globalThis);

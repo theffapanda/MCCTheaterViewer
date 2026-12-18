@@ -39,10 +39,12 @@ export function effectLensSubmissions({scene,clock,order=Infinity,place,lensDefi
   const definition=scene.definitions.get(record.effectTag?.id),parts=effectLensParts(definition);if(!parts.length)continue;
   const schedule=effectEventSchedule(definition,record.rngKey);if(!schedule)continue;
   if(schedule.looping)unresolved?.add('lens-part-looping-effect-first-run-only');
-  const seconds=(clock-record.key[0])/60;
+  // The effect is created on the tick after its film event; an event whose delay ends within a tick starts in that tick (the rule of
+  // object-response-effects.js partLightKey).
+  const ticks=clock-Math.ceil(record.key[0]-1e-6)-1+(record.lead||0);
   for(const {eventIndex,partIndex,part}of parts){
    const lens=lensDefinitions.get(part.id),event=schedule.events[eventIndex];if(!lens||!event)continue;
-   const elapsed=seconds-event.start,duration=event.duration;
+   const elapsed=(ticks-Math.floor(event.start*60+1e-6))/60,duration=event.duration;
    if(elapsed<0||(duration>0?elapsed>=duration:elapsed>=1/60))continue;
    let input=1;
    if(part.aScales&0x20){if(Number.isFinite(record.scaleA))input*=record.scaleA;else unresolved?.add('lens-part-scale-a');}

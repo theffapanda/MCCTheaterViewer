@@ -573,7 +573,7 @@ internal sealed class NativeRenderer : IDisposable
         public readonly Dictionary<int, LightAtlas> Atlases = new(); public Vector4 LightRanges; public float IntensityRange; public ShaderResourceView?[]? CookLookups; public int OwnCubes, OwnCubesMissing, NativeSortParts, ObjectTerrainsRefused, SkyProbeParts; public int[]? BlendedParts;
         public readonly List<IDisposable> Resources = new(); public string Directory = "", VerticesFile = "", TangentsFile = ""; public bool HasLighting; public int TexturesLoaded, TexturesFailed; public readonly List<string> TextureErrors = new(); public ShaderResourceView? ExposureWeight;
         public ShaderResourceView? DecoratorVertices, DecoratorInstances, DecoratorWind; public int DecoratorVertexBase; public float DecoratorFadeScale; public readonly Dictionary<int, DecoratorSet> DecoratorSets = new(); public bool DecoratorSun; public Vector3 DecoratorSunDirection, DecoratorSunColor; public string? DecoratorError;
-        public ShaderResourceView?[][] LensFlareTextures = new ShaderResourceView?[0][]; public bool[][] LensFlareSrgb = new bool[0][]; public int LensFlareTexturesLoaded; public string? LensFlareError; public ShaderResourceView? PatchyFogNoise;
+        public ShaderResourceView?[][] LensFlareTextures = new ShaderResourceView?[0][]; public bool[][] LensFlareSrgb = new bool[0][]; public int LensFlareTexturesLoaded, StaticLensFlares; public string? LensFlareError; public ShaderResourceView? PatchyFogNoise;
         public void Dispose() { foreach (var r in Resources) r.Dispose(); Resources.Clear(); }
     }
 
@@ -799,6 +799,39 @@ internal sealed class NativeRenderer : IDisposable
     private readonly Dictionary<(bool, int), DepthStencilState> objectDepthStates = new();
     private readonly Dictionary<(int, float, float), RasterizerState> objectRasterStates = new();
     private Scene? scene; private Task? loading; private string? loadingDirectory;
+    // Which map the open page asked for. The host outlives every film page and keeps the last map's scene, so a film on the same map
+    // needs no reload. A navigation takes the claim away (ReleaseSceneClaim) and only the new page's renderer-enable gives it back:
+    // until then nothing of the kept scene is drawn or lights an object. A page that asks for another map drops the kept scene at once
+    // (LoadScene), also when its map has no prepared scene yet (UnloadScene). Before 12-15 the old scene stayed until the next one was
+    // read, so a film whose map was still being prepared showed its players on the previous film's map.
+    private bool sceneClaimed; private int sceneLoad;
+    // A whole picture of the page that holds the claim has been taken. Its first message is usually the exposure seed, which is measured
+    // and then undone: the state it returns to was the previous page's (its camera, objects and HUD over the new map, seen in the app 12-15).
+    private bool pagePictureTaken;
+    private Scene? drawnScene; private volatile Scene? presentedScene;
+    // The claimed map is loaded and has been on the swap chain (the host shows the view only then).
+    public bool SceneShown { get { lock (gate) return sceneClaimed && scene != null && Status == "ready" && ReferenceEquals(presentedScene, scene); } }
+    public void ReleaseSceneClaim()
+    {
+        lock (gate)
+        {
+            sceneClaimed = false; presentedScene = null; pagePictureTaken = false;
+            // What the page that left had on screen. The next page's first object packet starts a new store itself (reset).
+            retiredStores.Add(objects); objects = new ObjectStore();
+            cameraPending = false; postPending = null; normalPost = null; provisionalPending = false; provisionalTaken.Set(); normalSinceIntake = false; holdUntil = 0; lightingHistoryPending = null;
+            // Keyed by the old map's part indices.
+            mapHidden = new HashSet<int>(); scenarioProbesPending = null; scenarioProbes = new(); scenarioProbesScene = null;
+        }
+        Invalidate();
+    }
+    public void UnloadScene() { lock (gate) { DropScene(); Status = device == null ? "idle" : "attached"; } Invalidate(); }
+    // Under the state lock. The scene itself is disposed by the frame thread, after the draw that may still use it.
+    private void DropScene()
+    {
+        sceneLoad++; loading = null; loadingDirectory = null; presentedScene = null;
+        if (scene != null) { retiredScenes.Add(scene); scene = null; }
+        lighting = null; lightingResources = null; lightingLoad = null; lightingDirectory = null; LightingState = "idle"; lightingError = null;
+    }
     private int width = 1, height = 1; private bool resizePending;
     private Thread? thread; private volatile bool running;
     private Matrix view = Matrix.Identity, projection = Matrix.Identity; private Vector3 eye; private double clock; private float exposure = 1;
@@ -935,6 +968,11 @@ internal sealed class NativeRenderer : IDisposable
                 (follow ??= new Dictionary<int, Vector3>())[key] = new Vector3(f[i + 1], f[i + 2], f[i + 3]);
             }
         }
+        var list = ParseViews(e);
+        lock (gate) { pendingViews = list; pendingViewsLayout = list != null ? layout : null; pendingAnchorPoints = list != null ? follow : null; viewsPending = true; }
+    }
+    private List<ViewParams>? ParseViews(JsonElement e)
+    {
         List<ViewParams>? list = null;
         if (e.ValueKind == JsonValueKind.Array)
         {
@@ -965,7 +1003,7 @@ internal sealed class NativeRenderer : IDisposable
             }
             if (list.Count == 0) list = null;
         }
-        lock (gate) { pendingViews = list; pendingViewsLayout = list != null ? layout : null; pendingAnchorPoints = list != null ? follow : null; viewsPending = true; }
+        return list;
     }
     private Dictionary<int, Vector3>? pendingAnchorPoints, anchorPoints;
     private volatile bool cameraSet;
@@ -997,7 +1035,7 @@ internal sealed class NativeRenderer : IDisposable
     public void Detach()
     {
         running = false; thread?.Join(2000); thread = null;
-        lock (gate) { ReleaseTargets(); DisposeRetired(); scene?.Dispose(); scene = null; DisposeDevice(); hwnd = IntPtr.Zero; Status = "detached"; }
+        lock (gate) { ReleaseTargets(); DropScene(); drawnScene = null; DisposeRetired(); DisposeDevice(); hwnd = IntPtr.Zero; Status = "detached"; }
     }
     public void Resize(int w, int h) { lock (gate) { if (w == pendingWidth && h == pendingHeight) return; pendingWidth = w; pendingHeight = h; resizePending = true; } Invalidate(); }
     // Draw on change (11-30). A frame is a function of its inputs (the packets, cameras, views, post settings, HUD and overlay
@@ -1019,8 +1057,32 @@ internal sealed class NativeRenderer : IDisposable
     // carried frame) and the seeded frame follows 70-110 ms later, a brightness step of up to 25%. The page marks the carried frame
     // with the time it may be held (hold, ms): the host takes its state and draws (the seed's meter needs its objects), but the
     // screen keeps the last picture until a shown message without hold arrives or the time is over.
+    // Steady picture: the seed stands for the exposure MCC's continuous playback has at this tick, and that one does not answer a
+    // short effect (halo3.dll 287288 moves the stops only when the whole delay window's targets agree). A hidden seed frame therefore
+    // leaves out what short effects add to the picture: their particles (header flag 131072 = a looping effect, kept), the beams and
+    // trails, the dynamic flares (their indices follow the map's) and the effect lights. With them a seek onto a detonation metered
+    // the blast and the seed ran into the map's lowest exposure (Heretic 5736: 2.5 stops for MCC's 2.9). The page: steady.
+    private bool steadyPending, steadyDraw;
+    // Exposure cells (12-15, preview.js meterExposureViews): the viewed player's eye at earlier ticks as a grid of small views, drawn for
+    // their meters only, in a loop of their own: that loop takes no camera, view, post or meter message (they stay pending for the next
+    // one) and goes back to the shown state after it, so the grid can never reach the screen or a shown picture's meter.
+    private List<ViewParams>? cellsPending; private readonly List<MeterRequest> cellMeters = new(); private double cellsClock; public long CellDraws;
+    public object SetExposureCells(JsonElement e, List<(int resource, int sequence, float sensitivity, float[] rect)> meters, double atClock)
+    {
+        var list = ParseViews(e); if (list == null || meters.Count == 0) return new { cells = 0 };
+        lock (gate) { cellsPending = list; cellsClock = atClock; cellMeters.Clear(); foreach (var m in meters) if (m.rect.Length >= 4) cellMeters.Add(new MeterRequest { ResourceId = m.resource, Sequence = m.sequence, Sensitivity = m.sensitivity, Rect = new Vector4(m.rect[0], m.rect[1], m.rect[2], m.rect[3]) }); }
+        return new { cells = list.Count };
+    }
     private bool provisionalPending, normalSinceIntake; private PostParameters? normalPost; private long holdUntil; public long HiddenDraws, HeldDraws;
-    public void SetProvisional(bool on, double holdMs = 0) { lock (gate) { provisionalPending = on; if (!on) { normalSinceIntake = true; holdUntil = holdMs > 0 ? System.Diagnostics.Stopwatch.GetTimestamp() + (long)(Math.Min(holdMs, 500) / 1000 * System.Diagnostics.Stopwatch.Frequency) : 0; } } }
+    // A provisional frame is drawn by itself (12-17). The pending camera, post and provisional mark are one set that the next message
+    // overwrites: a shown frame that arrived before the frame thread had taken the provisional one cleared the mark and put its own
+    // post in place, and the seed's meter request was then measured on that shown frame (the carried exposure, not the seed's trial
+    // one): the seed settled up to 1.4 stops off, or not, by how the messages fell (Assembly, first person entered while stopped).
+    // A shown frame message therefore first lets the frame thread take a provisional that is still waiting (App.cs, before the
+    // message is applied and before BeginPresent, which would hold the intake back): at most ProvisionalWaitMs, not while suspended.
+    private readonly ManualResetEventSlim provisionalTaken = new(true); public long ProvisionalWaits, ProvisionalWaitTimeouts; public int ProvisionalWaitMs = 40;
+    public void AwaitProvisionalIntake() { bool wait; lock (gate) wait = provisionalPending && !Suspended && ProvisionalWaitMs > 0; if (!wait) return; ProvisionalWaits++; Invalidate(); if (!provisionalTaken.Wait(ProvisionalWaitMs)) ProvisionalWaitTimeouts++; }
+    public void SetProvisional(bool on, double holdMs = 0, bool steady = false) { lock (gate) { if (on) provisionalTaken.Reset(); provisionalPending = on; steadyPending = on && steady; if (!on) { normalSinceIntake = true; holdUntil = holdMs > 0 ? System.Diagnostics.Stopwatch.GetTimestamp() + (long)(Math.Min(holdMs, 500) / 1000 * System.Diagnostics.Stopwatch.Frequency) : 0; } } }
     // A picture reaches the host as one present message (objects, HUD, cameras, views) plus side streams with their own cadence
     // (tile arm poses, tile and page HUD packets, the grid overlay: about ten messages a picture, 11-30 run 2). A side stream's
     // change is drawn with the next picture; alone it draws only once it has waited SoftDrawMs (a stopped transport, where no
@@ -1203,7 +1265,7 @@ internal sealed class NativeRenderer : IDisposable
         {
             UiPhase = full ? "snapshot.full" : "snapshot";
             if (!full) return new { status = Status, frameError = FrameError, frameErrors = FrameErrors, frames = Frames, drawn = Drawn, skipped = Skipped, lastFrameMs = LastFrameMs, draws = DrawsPerFrame, views = ViewsDrawn, overlayDeferred = OverlayDeferred, cameraSet, clock = pendingClock, exposure = pendingExposure, meter = meterResults.ToArray(), hostMs = Bridge.TryGetValue("message", out var bm) ? Math.Round(bm.Last, 2) : -1, overlayItems = OverlayItemsDrawn, fpStores = fpStores.Count, fpFrames = fpFrames.Count, fpPictures = fpPictures.Count, fpCompose = new { tracks = fpComposedTracks, rows = fpComposedRows, missing = fpComposeMissing, ms = Math.Round(fpComposeMs, 3) }, hudFrames = hudFrames.Count, tileHud = TileHudLayersDrawn, tileFlashes = TileFlashesDrawn, tileShield = TileShieldLayersDrawn, pageTileHud = PageTileHudLayersDrawn, pageFrames = pageFrames.Count, fpDraws = FpDrawsPerFrame, rangeSkips = RangeSkips, fpGaps = fpGapCount, fpGapLast, fpHidden = fpHiddenCount, fpHiddenLast, hud =new { layers = hud.Current.LayerCount, runs = hud.Current.RunCount, textures = hud.Textures.Count, drawn = HudLayersDrawn, packets = hud.Packets, missing = hud.MissingCount }, pageHud = new { layers = pageHud.Current.LayerCount, runs = pageHud.Current.RunCount, textures = pageHud.Textures.Count, drawn = PageHudLayersDrawn, packets = pageHud.Packets, missing = pageHud.MissingCount }, record = RecordState, recordSaved = RecordSaved, particles = ParticleSystemsDrawn, particleRows = ParticleRowsDrawn, distortionRows = DistortionRowsDrawn, spriteDistortionRows = SpriteDistortionRows, distortionApplied = DistortionApplied, effects = EffectMeshesDrawn, effectVertices = EffectVerticesDrawn, shields = ShieldDrawsDrawn, scopePasses = ScopePassesDrawn, mapHidden = new { set = mapHidden.Count, skipped = MapPartsHidden }, scenarioProbeParts = ScenarioProbeParts, machineRanges = MachineRangesBound, machinesPosed = MachineRangesPosed, machineUploads = MachineUploads, machineError = MachineError,patchyFog = PatchyFogDraws, motionBlur = MotionBlurApplied, lensFlares = lensFlareResult, tileLensFlares = TileFlareResults(), flares = new { draws = LensFlareDraws, tests = LensFlareTests, results = LensFlareResults, textures = scene?.LensFlareTexturesLoaded ?? 0, error = scene?.LensFlareError }, decorators = new { sets = scene?.DecoratorSets.Count ?? 0, streams = scene?.DecoratorVertices != null, error = scene?.DecoratorError, binds = decoratorDraws }, simpleLights = SimpleLightsPerFrame, shadowJobs = ShadowJobsDrawn, shadowCasters = ShadowCasterDraws, transparents = new { entries = TransparentEntriesLast, runs = TransparentRunsLast, nativeSortParts = scene?.NativeSortParts ?? 0, objectNative = TransparentObjectNativeLast }, hudLdr = HudLdrLayersDrawn };
-            return new { status = Status, frameError = FrameError, frameErrors = FrameErrors, frames = Frames, lastFrameMs = LastFrameMs, draws = DrawsPerFrame, hiddenDraws = HiddenDraws, heldDraws = HeldDraws, blinks = BlinkCount, blinkLog = BlinkSnapshot(), blinkError = BlinkError, fpGaps = fpGapCount, fpGapLog = FpGapSnapshot(), fpHidden = fpHiddenCount, fpHiddenLog = FpHiddenSnapshot(), fpVisLog = FpVisSnapshot(), fpComposeLog = FpComposeSnapshot(), width, height, record = RecordState, recordSaved = RecordSaved, scene = scene?.Directory, postReceived = post.Received, grading = new[] { gradingViews[0] != null, gradingViews[1] != null }, parts = scene?.Parts.Length ?? 0, materials = scene?.Materials.Length ?? 0, lighting = scene?.HasLighting ?? false, atlases = scene?.Atlases.Count ?? 0, texturesLoaded = scene?.TexturesLoaded ?? 0, texturesFailed = scene?.TexturesFailed ?? 0, objectTerrains = scene?.ObjectTerrains.Count ?? 0, objectTerrainsRefused = scene?.ObjectTerrainsRefused ?? 0, textureErrors = scene?.TextureErrors.Take(8).ToArray(), cameraSet, clock = pendingClock, exposure = pendingExposure, ablate = AblateMask, profileExposure = post.Exposure, reflectionCubes = scene?.ReflectionCubes.Count ?? 0, terrainMaterials = scene?.Materials.Count(m => m.HasTerrain) ?? 0, probes = scene?.Probes.Count ?? 0, probeParts = scene?.Parts.Count(p => p.SingleProbe >= 0) ?? 0, transparents = new { entries = TransparentEntriesLast, runs = TransparentRunsLast, nativeSortParts = scene?.NativeSortParts ?? 0, objectNative = TransparentObjectNativeLast }, tangents = scene?.Tangents != null, normalMaps = scene?.Materials.Count(m => m.Normal != null) ?? 0, environmentMaterials = scene?.Materials.Count(m => m.HasEnvironment) ?? 0, meter = meterResults.ToArray(), hud = new { layers = hud.Current.LayerCount, runs = hud.Current.RunCount, textures = hud.Textures.Count, drawn = HudLayersDrawn, packets = hud.Packets, missing = hud.MissingCount }, pageHud = new { layers = pageHud.Current.LayerCount, runs = pageHud.Current.RunCount, textures = pageHud.Textures.Count, drawn = PageHudLayersDrawn, packets = pageHud.Packets, missing = pageHud.MissingCount }, exposureWeight = scene?.ExposureWeight != null, bridge = BridgeSnapshot(), objects = ObjectsSnapshot(), particles = ParticleSystemsDrawn, particleRows = ParticleRowsDrawn, distortionRows = DistortionRowsDrawn, spriteDistortionRows = SpriteDistortionRows, distortionApplied = DistortionApplied, simpleLights = SimpleLightsPerFrame, shadowJobs = ShadowJobsDrawn, shadowCasters = ShadowCasterDraws, shadows = shadowStatus };
+            return new { status = Status, frameError = FrameError, frameErrors = FrameErrors, frames = Frames, lastFrameMs = LastFrameMs, draws = DrawsPerFrame, hiddenDraws = HiddenDraws, provisionalWaits = ProvisionalWaits, provisionalWaitTimeouts = ProvisionalWaitTimeouts, cellDraws = CellDraws, heldDraws = HeldDraws, blinks = BlinkCount, blinkLog = BlinkSnapshot(), blinkError = BlinkError, fpGaps = fpGapCount, fpGapLog = FpGapSnapshot(), fpHidden = fpHiddenCount, fpHiddenLog = FpHiddenSnapshot(), fpVisLog = FpVisSnapshot(), fpComposeLog = FpComposeSnapshot(), width, height, record = RecordState, recordSaved = RecordSaved, scene = scene?.Directory, postReceived = post.Received, grading = new[] { gradingViews[0] != null, gradingViews[1] != null }, parts = scene?.Parts.Length ?? 0, materials = scene?.Materials.Length ?? 0, lighting = scene?.HasLighting ?? false, atlases = scene?.Atlases.Count ?? 0, texturesLoaded = scene?.TexturesLoaded ?? 0, texturesFailed = scene?.TexturesFailed ?? 0, objectTerrains = scene?.ObjectTerrains.Count ?? 0, objectTerrainsRefused = scene?.ObjectTerrainsRefused ?? 0, textureErrors = scene?.TextureErrors.Take(8).ToArray(), cameraSet, clock = pendingClock, exposure = pendingExposure, ablate = AblateMask, profileExposure = post.Exposure, reflectionCubes = scene?.ReflectionCubes.Count ?? 0, terrainMaterials = scene?.Materials.Count(m => m.HasTerrain) ?? 0, probes = scene?.Probes.Count ?? 0, probeParts = scene?.Parts.Count(p => p.SingleProbe >= 0) ?? 0, transparents = new { entries = TransparentEntriesLast, runs = TransparentRunsLast, nativeSortParts = scene?.NativeSortParts ?? 0, objectNative = TransparentObjectNativeLast }, tangents = scene?.Tangents != null, normalMaps = scene?.Materials.Count(m => m.Normal != null) ?? 0, environmentMaterials = scene?.Materials.Count(m => m.HasEnvironment) ?? 0, meter = meterResults.ToArray(), hud = new { layers = hud.Current.LayerCount, runs = hud.Current.RunCount, textures = hud.Textures.Count, drawn = HudLayersDrawn, packets = hud.Packets, missing = hud.MissingCount }, pageHud = new { layers = pageHud.Current.LayerCount, runs = pageHud.Current.RunCount, textures = pageHud.Textures.Count, drawn = PageHudLayersDrawn, packets = pageHud.Packets, missing = pageHud.MissingCount }, exposureWeight = scene?.ExposureWeight != null, bridge = BridgeSnapshot(), objects = ObjectsSnapshot(), particles = ParticleSystemsDrawn, particleRows = ParticleRowsDrawn, distortionRows = DistortionRowsDrawn, spriteDistortionRows = SpriteDistortionRows, distortionApplied = DistortionApplied, simpleLights = SimpleLightsPerFrame, shadowJobs = ShadowJobsDrawn, shadowCasters = ShadowCasterDraws, shadows = shadowStatus };
         }
     }
     // Diagnostics (renderer-memory, 11-28 VRAM/RAM session): where the host's private bytes are. The managed heap
@@ -1358,13 +1420,15 @@ internal sealed class NativeRenderer : IDisposable
     {
         lock (gate)
         {
-            if (loading != null && loadingDirectory == directory) return loading;
-            loadingDirectory = directory; Status = "loading";
-            lighting = null; lightingResources = null; lightingLoad = null; lightingDirectory = null; LightingState = "idle"; lightingError = null;
+            if (!sceneClaimed) pagePictureTaken = false;
+            sceneClaimed = true;
+            // The same map again joins its load, or keeps its scene; a failed load is tried again.
+            if (loading != null && loadingDirectory == directory && !Status.StartsWith("scene error", StringComparison.Ordinal)) return loading;
+            DropScene(); loadingDirectory = directory; Status = "loading"; int load = sceneLoad;
             return loading = Task.Run(() =>
             {
-                try { var loaded = ReadScene(directory); textureFileBuffer = null; lock (gate) { if (scene != null) retiredScenes.Add(scene); scene = loaded; Status = "ready"; } EnsureLightingLoaded(false); }
-                catch (Exception e) { lock (gate) Status = "scene error: " + e.Message; }
+                try { var loaded = ReadScene(directory); textureFileBuffer = null; lock (gate) { if (load != sceneLoad) { retiredScenes.Add(loaded); return; } scene = loaded; Status = "ready"; } EnsureLightingLoaded(false); }
+                catch (Exception e) { lock (gate) if (load == sceneLoad) Status = "scene error: " + e.Message; }
                 Invalidate();
             });
         }
@@ -2223,7 +2287,7 @@ internal sealed class NativeRenderer : IDisposable
         // weaponLensFlares: weapon attachment and effect-part lens tags, 11-28), so a page draw's flare index is
         // static count + dynamic definition index (slice/lens-flares.js dynamic submissions).
         var lists = new List<JsonElement>();
-        if (root.TryGetProperty("effects", out var fx) && fx.ValueKind == JsonValueKind.Object && fx.TryGetProperty("lensFlares", out var list) && list.ValueKind == JsonValueKind.Array) lists.Add(list);
+        if (root.TryGetProperty("effects", out var fx) && fx.ValueKind == JsonValueKind.Object && fx.TryGetProperty("lensFlares", out var list) && list.ValueKind == JsonValueKind.Array) { lists.Add(list); result.StaticLensFlares = list.EnumerateArray().Count(); }
         try
         {
             var dispatchPath = Path.Combine(directory, "impact-dispatch.json");
@@ -3396,7 +3460,7 @@ float4 Fxaa(VSOut i) : SV_Target {
     {
         if (frame.DrawMaterial.Length < frame.DrawCount) frame.DrawMaterial = new float[]?[Math.Max(frame.DrawCount, frame.DrawMaterial.Length * 2)];
         Array.Clear(frame.DrawMaterial, 0, frame.DrawMaterial.Length); frame.LitDraws = 0; frame.OverriddenDraws = 0;
-        if (frame.View == null) return;
+        if (frame.View == null || !sceneClaimed) return;
         if (lighting == null) { EnsureLightingLoaded(store.EldoLike); return; }
         if (lightingResources != null) lightingResources.Query.EldoLike = store.EldoLike;
         var started = System.Diagnostics.Stopwatch.StartNew(); var L = lighting;
@@ -3790,7 +3854,7 @@ float4 Fxaa(VSOut i) : SV_Target {
                 list.Add(new TransparentEntry { Depth = DepthOf(new Vector3(BitConverter.ToSingle(d, at + 80), BitConverter.ToSingle(d, at + 84), BitConverter.ToSingle(d, at + 88))), Kind = 1, Index = i });
             }
         }
-        if ((SkipMask & 8) == 0)
+        if ((SkipMask & 8) == 0 && !steadyDraw)
             for (int i = 0; i < frame.Effects.Count; i++)
             {
                 var e = frame.Effects[i]; if (e.Header[23] < 0 || e.Count == 0) continue;
@@ -4077,7 +4141,7 @@ float4 Fxaa(VSOut i) : SV_Target {
         ctx.InputAssembler.SetIndexBuffer(particleQuadIndex, Format.R16_UInt, 0);
         ctx.VertexShader.Set(particleVertexShader); ctx.PixelShader.Set(particlePixelShader);
         ctx.VertexShader.SetConstantBuffer(0, frameConstants); ctx.PixelShader.SetConstantBuffer(0, frameConstants); ctx.VertexShader.SetConstantBuffer(1, particleConstants); ctx.PixelShader.SetConstantBuffer(1, particleConstants);
-        ctx.PixelShader.SetSampler(0, linearClamp); ctx.PixelShader.SetShaderResource(3, depthResource);
+        ctx.PixelShader.SetSampler(0, linearClamp); ctx.PixelShader.SetSampler(1, effectWrap); ctx.PixelShader.SetShaderResource(3, depthResource);
         ctx.Rasterizer.State = cullNone; ctx.OutputMerger.SetDepthStencilState(depthReadOnly);
         var constants = new float[72]; int boundCamera = 0; bool modelBound = false, particleDepthWrites = false;
         foreach (var o in order)
@@ -4085,6 +4149,7 @@ float4 Fxaa(VSOut i) : SV_Target {
             var rec = frame.Particles[o.index]; var h = rec.Header; if (rec.Count == 0) continue;
             // Distortion rows (flag 4096) write the distortion buffer instead (DrawDistortion), never colour.
             if (((int)h[6] & 4096) != 0) continue;
+            if (steadyDraw && ((int)h[6] & 131072) == 0) continue;
             // First-person systems (header word 27: the packet's foreground camera slot, native-view-objects.js setParticleSystems cameraFor):
             // the main view only, under that camera (the browser draws them in its foreground pass with the squished projection).
             int cam = (int)h[27]; if ((cam > 0) != (phase == 1) || (cam > 0 && (!vp.Main || cam >= frame.CameraCount))) continue;
@@ -4225,7 +4290,7 @@ float4 Fxaa(VSOut i) : SV_Target {
         ctx.InputAssembler.InputLayout = particleModelLayout; ctx.InputAssembler.PrimitiveTopology = PrimitiveTopology.TriangleList;
         ctx.VertexShader.Set(distortVertexShader); ctx.PixelShader.Set(distortPixelShader);
         ctx.VertexShader.SetConstantBuffer(0, frameConstants); ctx.PixelShader.SetConstantBuffer(0, frameConstants); ctx.VertexShader.SetConstantBuffer(1, particleConstants); ctx.PixelShader.SetConstantBuffer(1, particleConstants);
-        ctx.PixelShader.SetSampler(0, linearClamp); ctx.PixelShader.SetShaderResource(3, depthResource);
+        ctx.PixelShader.SetSampler(0, linearClamp); ctx.PixelShader.SetSampler(1, effectWrap); ctx.PixelShader.SetShaderResource(3, depthResource);
         var constants = new float[72]; int rows = 0;
         for (int i = 0, first = 0; i < frame.ParticleCount; first += frame.Particles[i].Count, i++)
         {
@@ -4325,6 +4390,7 @@ float4 Fxaa(VSOut i) : SV_Target {
             for (int at = 0; at + 22 <= d.Length; at += 22)
             {
                 int fi = (int)d[at], ri = (int)d[at + 1];
+                if (steadyDraw && fi >= s.StaticLensFlares) continue;
                 if (fi < 0 || fi >= s.LensFlareTextures.Length || ri < 0 || ri >= s.LensFlareTextures[fi].Length) continue;
                 var srv = s.LensFlareTextures[fi][ri]; if (srv == null) continue;
                 // The browser's uniforms: centerRotation, flareScale, originAndOffsetBounds, tintColor (a = 1), modulationFactor
@@ -4715,11 +4781,11 @@ cbuffer Frame : register(b0) { float4x4 view; float4x4 projection; float4 eyeExp
 // view H, 0} (the ___screen_constants extern 44 of halo3.dll 0x1802890CF is (1 / W, 1 / H, H / (2 tan(fovY / 2)))).
 cbuffer ParticleSystem : register(b1) { float4 baseT; float4 alphaT; float4 colorAddFade; float4 options; float4 cameraRange; float4 sh[10]; float4 modelFade; float4 distort; float4 distortView; }
 Texture2D baseMap : register(t0); Texture2D alphaMap : register(t1); Texture2D paletteMap : register(t2); Texture2D<float> sceneDepth : register(t3);
-SamplerState linearClamp : register(s0);
+SamplerState linearClamp : register(s0); SamplerState linearWrap : register(s1);
 // One row (particle-row-layout.js rowFields, 36 floats): view 0-2 (unused), column 0 + rotation 3-6, column 1 7-9, centre 10-11, colour 12-15,
 // frame 16-19, next frame 20-23, uv scales 24-25, mirror 26-27, scroll 28-29, palette v 30, black point 31, frame blend 32, world point 33-35.
 struct VSIn { float3 position : POSITION; float2 uv : TEXCOORD0; float4 r0 : TEXCOORD1; float4 r1 : TEXCOORD2; float4 r2 : TEXCOORD3; float4 r3 : TEXCOORD4; float4 r4 : TEXCOORD5; float4 r5 : TEXCOORD6; float4 r6 : TEXCOORD7; float4 r7 : TEXCOORD8; float4 r8 : TEXCOORD9; };
-struct VSOut { float4 position : SV_Position; float2 uv : TEXCOORD0; float viewDepth : TEXCOORD1; nointerpolation float4 color : TEXCOORD2; nointerpolation float4 frame : TEXCOORD3; nointerpolation float4 next : TEXCOORD4; nointerpolation float4 scalesMirror : TEXCOORD5; nointerpolation float4 scrollProps : TEXCOORD6; nointerpolation float frameBlend : TEXCOORD7; float fade : TEXCOORD8; };
+struct VSOut { float4 position : SV_Position; float2 uv : TEXCOORD0; float viewDepth : TEXCOORD1; nointerpolation float4 color : TEXCOORD2; nointerpolation float4 frame : TEXCOORD3; nointerpolation float4 next : TEXCOORD4; nointerpolation float4 scalesMirror : TEXCOORD5; nointerpolation float4 scrollProps : TEXCOORD6; nointerpolation float frameBlend : TEXCOORD7; float fade : TEXCOORD8; float3 normal : TEXCOORD9; };
 // The plane of a sprite row (H3EK particle_render_hlsl billboard_basis) for billboard type modelFade.x: 2 x = the axis (velocity), y =
 // normalize(cross(x, position - camera)); 3 the plane across the axis; 4 x = world up, y as 2; else the screen's axes. n = cross(x, y).
 float3 eyePoint() { return -mul(float3(view[0][3], view[1][3], view[2][3]), (float3x3)view); }
@@ -4734,14 +4800,18 @@ void spritePlane(float3 col0, float3 world, out float3 x, out float3 y) {
 // object columns' lengths about the centre, rotated, in view space; size attenuation on (no perspective scaling of the offset).
 VSOut VS(VSIn i) {
   float edge = 1.0; VSOut o; float3 col0 = float3(i.r0.w, i.r1.x, i.r1.y); float rotation = i.r1.z; float3 col1 = float3(i.r1.w, i.r2.x, i.r2.y); float2 center = i.r2.zw; float3 world = i.r8.yzw;
-  float4 mv;
+  // normal: the per-pixel lighting normal (particle_render_hlsl surface_basis): the plane's cross(x, y); curved particles (flag 8192) add
+  // the unit direction from the centre to the corner (any curvature above 0: the shader normalizes tan(curvature) away).
+  float4 mv; float3 nrm;
   // Oriented rows (flag 256, mesh particles: grenade-effects.js Vertical / ParallelToDirection quads): the columns are the quad's world
   // axes, the vertex = world + col0 (uv.x - centre.x) + col1 (uv.y - centre.y), as three draws the oriented PlaneGeometry.
-  if (((int)options.y & 256) != 0) { float2 q = i.position.xy + 0.5 - center; mv = mul(view, float4(world + col0 * q.x + col1 * q.y, 1.0)); }
+  if (((int)options.y & 256) != 0) { float2 q = i.position.xy + 0.5 - center; mv = mul(view, float4(world + col0 * q.x + col1 * q.y, 1.0)); nrm = normalize(cross(col0, col1)); if (((int)options.y & 8192) != 0) { float3 r = col0 * q.x + col1 * q.y; float rl = length(r); if (rl > 1e-9) nrm += r / rl; } }
   else {
   mv = mul(view, float4(world, 1.0)); float2 scale = float2(length(col0), length(col1));
   float2 aligned = (i.position.xy - (center - 0.5)) * scale; float c = cos(rotation), s = sin(rotation);
   float2 planar = float2(c * aligned.x - s * aligned.y, s * aligned.x + c * aligned.y);
+  float3 nx, ny; spritePlane(col0, world, nx, ny); nrm = cross(nx, ny);
+  if (((int)options.y & 8192) != 0) { float pl = length(planar); if (pl > 1e-9) nrm += (nx * planar.x + ny * planar.y) / pl; }
   bool edged = ((int)options.y & 1024) != 0;
   if ((int)modelFade.x == 0 && !edged) mv.xy += planar;
   else {
@@ -4752,7 +4822,7 @@ VSOut VS(VSIn i) {
   // particle_render_hlsl: alpha *= saturate(near_range * (depth - near_cutoff)) for every particle that is not first person; row fields
   // 0-1 = {1 / near range, near cutoff} (0 = none: first-person systems, rows with no fade data).
   // cameraRange.z = 1: this view is in first person on the actor the system sits on (header word 79 >= 1e6).
-  o.fade = edge * (i.r0.x > 0.0 && cameraRange.z == 0.0 ? saturate(i.r0.x * (o.viewDepth - i.r0.y)) : 1.0); return o;
+  o.fade = edge * (i.r0.x > 0.0 && cameraRange.z == 0.0 ? saturate(i.r0.x * (o.viewDepth - i.r0.y)) : 1.0); o.normal = nrm; return o;
 }
 // Model rows (flag 512: equipment mesh particles, equipment-scene.js nativeEquipmentParticle with a model): the particle model's own
 // geometry, placed by the row's three object columns (fields 3-5, 7-9 and 0-2: the particle mesh's matrixWorld, rotation and size
@@ -4766,19 +4836,21 @@ VSOut ModelVS(ModelIn i) {
   o.position = mul(projection, mv); o.position.z = (o.position.z + o.position.w) * 0.5; o.viewDepth = -mv.z; o.uv = i.uv;
   float fade = modelFade.x > 0.0 ? saturate(modelFade.x * (o.viewDepth - modelFade.y)) : 1.0;
   if (((int)options.y & 1024) != 0) { float3 nv = normalize(mul(view, float4(n, 0.0)).xyz); float angle = asin(saturate(abs(dot(nv, normalize(-mv.xyz))))); fade *= saturate(modelFade.z * (angle - modelFade.w)); }
-  o.color = i.r3; o.frame = i.r4; o.next = i.r5; o.scalesMirror = i.r6; o.scrollProps = i.r7; o.frameBlend = i.r8.x; o.fade = fade; return o;
+  o.color = i.r3; o.frame = i.r4; o.next = i.r5; o.scalesMirror = i.r6; o.scrollProps = i.r7; o.frameBlend = i.r8.x; o.fade = fade; o.normal = n; return o;
 }
 // H3EK spherical_harmonics_fx ravi_order_0 / ravi_order_3 on the packed lighting constants (native-particle-material.js).
 float3 ravi0() { return 0.886227 * sh[0].rgb / 3.1415926535; }
 float3 ravi3(float3 n) { float3 x1 = float3(dot(n, sh[1].rgb), dot(n, sh[2].rgb), dot(n, sh[3].rgb)); float3 a = n.xyz * n.yzx; float3 x2 = float3(dot(a, sh[4].rgb), dot(a, sh[5].rgb), dot(a, sh[6].rgb)); float4 b = float4(n * n, 1.0 / 3.0); float3 x3 = float3(dot(b, sh[7]), dot(b, sh[8]), dot(b, sh[9])); return (0.886227 * sh[0].rgb - 1.023328 * x1 - 0.858086 * x2 - 0.429043 * x3) / 3.1415926535; }
 // Textures three loaded with flipY (TextureLoader images) are stored top-down here: their v is mirrored (flags 32 base, 64 alpha, 128 palette).
 float2 flipUv(float2 uv, int bit) { return ((int)options.y & bit) != 0 ? float2(uv.x, 1.0 - uv.y) : uv; }
+// Address modes of the particle tag's textures (flags 16384 base, 32768 alpha, 65536 palette wrap; particle-rows.js particleWrap), else clamp.
+float4 sampleAddressed(Texture2D map, float2 uv, int bit) { float4 s; if (((int)options.y & bit) != 0) s = map.Sample(linearWrap, uv); else s = map.Sample(linearClamp, uv); return s; }
 float4 sampleParticle(float2 billboard, float4 frame, float scale, float2 scroll, float paletteV) {
   int albedo = (int)options.x;
   float2 sprite = billboard * frame.zw * scale + frame.xy + 0.5 * (1.0 - scale) * frame.zw + scroll * abs(frame.zw);
-  float4 s = baseMap.Sample(linearClamp, flipUv(sprite * baseT.xy + baseT.zw, 32));
-  if (albedo == 2 || albedo == 3 || albedo == 5) s = paletteMap.Sample(linearClamp, flipUv(float2(s.r, paletteV), 128));
-  if (albedo == 1 || albedo == 3 || albedo == 4 || albedo == 5) s.a = alphaMap.Sample(linearClamp, flipUv((albedo == 1 || albedo == 3 ? billboard : sprite) * alphaT.xy + alphaT.zw, 64)).a;
+  float4 s = sampleAddressed(baseMap, flipUv(sprite * baseT.xy + baseT.zw, 32), 16384);
+  if (albedo == 2 || albedo == 3 || albedo == 5) s = sampleAddressed(paletteMap, flipUv(float2(s.r, paletteV), 128), 65536);
+  if (albedo == 1 || albedo == 3 || albedo == 4 || albedo == 5) s.a = sampleAddressed(alphaMap, flipUv((albedo == 1 || albedo == 3 ? billboard : sprite) * alphaT.xy + alphaT.zw, 64), 32768).a;
   return s;
 }
 // Distortion model rows (flag 4096 | 512; particle_templates _0_1_2_0_0_1_0_0_0_0 with particle_shared_vertex_shaders mesh_vertices,
@@ -4834,8 +4906,8 @@ PSOut PS(VSOut i) {
   if ((flags & 1) != 0) { float sceneZ = sceneDepthAt(i.position.xy); texel.a *=saturate((sceneZ - i.viewDepth) / max(colorAddFade.w, 0.00001)); }
   if ((flags & 2) != 0) { float bp = min(0.99999, max(0.0, i.scrollProps.w)); float midpoint = (bp + 1.0) * 0.5; texel.a = midpoint * saturate((texel.a - bp) / (midpoint - bp)) + saturate(texel.a - midpoint); }
   float4 diffuse = i.color * texel; diffuse.a *= i.fade;
-  // Lighting: per-pixel ravi (screen-facing normal = camera backward, lerp by alpha) or per-vertex ravi order 0.
-  if ((flags & 4) != 0) { if (lightingMode == 1) { float3 nN = normalize(float3(view[2][0], view[2][1], view[2][2])); diffuse.rgb *= lerp(ravi0(), ravi3(nN), diffuse.a); } else if (lightingMode == 2) diffuse.rgb *= ravi0(); }
+  // Lighting: per-pixel ravi (the vertex normal, lerp by alpha) or per-vertex ravi order 0.
+  if ((flags & 4) != 0) { if (lightingMode == 1) { float3 nN = normalize(i.normal); diffuse.rgb *= lerp(ravi0(), ravi3(nN), diffuse.a); } else if (lightingMode == 2) diffuse.rgb *= ravi0(); }
   // particle_render_hlsl BLEND_MODE_SELF_ILLUM: only additive and add_src_times_srcalpha particles take the self-illumination exposure
   // (lighting.w, relative to the frame's); other blends (smoke, dust) take the frame exposure alone. The constant colour always takes it.
   float illum = blend == 1 || blend == 9 ? lighting.w : 1.0;
@@ -5897,7 +5969,7 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
         // Measured only once the scene is drawn (its textures load inside ReadScene): a seed measured on an empty frame would converge the exposure to black.
         // The requests taken at the intakes so far (meterBatch): the UI thread enqueues under the state lock, which the draw no longer
         // holds; they wait here until a scene is drawn (a seed measured on an empty frame would converge the exposure to black).
-        if (meterBatch.Count == 0 || scene == null || scene.Parts.Length == 0) return;
+        if (meterBatch.Count == 0 || drawnScene == null || drawnScene.Parts.Length == 0) return;
         var ctx = context!; var dev = device!;
         foreach (var request in meterBatch) {
         // (cleared after the loop)
@@ -5922,7 +5994,7 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
             local = new Vector4((rect.X * width - cell.X) / cell.W, (rect.Y * height - cell.Y) / cell.H, rect.Z * width / cell.W, rect.W * height / cell.H); cLow = cell.Low; cMid = cell.Mid; cHigh = cell.High;
         }
         var src = cLow; if (local.Z * src.Width < 4 || local.W * src.Height < 8) src = cMid; if (local.Z * src.Width < 4 || local.W * src.Height < 8) src = cHigh;
-        RunPass(8, src.Resource, src.Width, src.Height, scene?.ExposureWeight ?? white, meterTarget, new Vector4(request.Sensitivity, 1, 1, 1), post.HdrScale, new Vector2(1f / Math.Max(4, local.Z * src.Width), 1f / Math.Max(8, local.W * src.Height)), local);
+        RunPass(8, src.Resource, src.Width, src.Height, drawnScene?.ExposureWeight ?? white, meterTarget, new Vector4(request.Sensitivity, 1, 1, 1), post.HdrScale, new Vector2(1f / Math.Max(4, local.Z * src.Width), 1f / Math.Max(8, local.W * src.Height)), local);
         var staging = meterStagingPool.Count > 0 ? meterStagingPool.Pop() : new Texture2D(dev, new Texture2DDescription { Width = 1, Height = 1, MipLevels = 1, ArraySize = 1, Format = Format.R16G16B16A16_Float, SampleDescription = new SampleDescription(1, 0), Usage = ResourceUsage.Staging, BindFlags = BindFlags.None, CpuAccessFlags = CpuAccessFlags.Read });
         ctx.CopyResource(meterTarget.Texture, staging);
         meterPending.Enqueue(new MeterPending { Request = request, Staging = staging, Frame = Frames, Src = src == cLow ? "low" : src == cMid ? "mid" : "high", Rect = rect });
@@ -6597,7 +6669,14 @@ float4 PremultiplyPS(VSOut i) : SV_Target { int2 p = int2(i.position.xy) - 1; if
     public volatile bool Suspended;
     private void Frame()
     {
-        if (Suspended) { FramePhase = "suspended"; wasSuspended = true; Thread.Sleep(16); return; }
+        if (Suspended)
+        {
+            FramePhase = "suspended"; wasSuspended = true;
+            // No intake runs while the view is paused: a map dropped meanwhile gives its memory back here.
+            bool retired; lock (gate) retired = retiredScenes.Count > 0 || retiredStores.Count > 0;
+            if (retired) lock (gpuGate) lock (gate) { drawnScene = null; DisposeRetired(); }
+            Thread.Sleep(16); return;
+        }
         // The last intake met an open present message: wait outside the locks (its end invalidates, which sets the wake event).
         if (heldForPresent) { heldForPresent = false; wake.WaitOne(1); }
         var started = System.Diagnostics.Stopwatch.GetTimestamp(); SwapChain presenting = null!;
@@ -6627,12 +6706,16 @@ float4 PremultiplyPS(VSOut i) : SV_Target { int2 p = int2(i.position.xy) - 1; if
                 if (views != null && width > 1 && height > 1 && (pendingWidth != width || pendingHeight != height)) { float rx = pendingWidth / (float)width, ry = pendingHeight / (float)height; foreach (var rv in views) { int x1 = (int)Math.Round((rv.X + rv.W) * rx), y1 = (int)Math.Round((rv.Y + rv.H) * ry); rv.X = (int)Math.Round(rv.X * rx); rv.Y = (int)Math.Round(rv.Y * ry); rv.W = Math.Max(1, x1 - rv.X); rv.H = Math.Max(1, y1 - rv.Y); } }
                 width = pendingWidth; height = pendingHeight; ReleaseTargets(); swapChain.ResizeBuffers(2, width, height, Format.B8G8R8A8_UNorm, SwapChainFlags.None); CreateTargets(); }
             ctx = context;
-            CollectMeter(); while (meterRequests.Count > 0) meterBatch.Add(meterRequests.Dequeue());
+            var cells = cellsPending; cellsPending = null;
+            CollectMeter(); if (cells != null) { meterBatch.AddRange(cellMeters); cellMeters.Clear(); CellDraws++; } else while (meterRequests.Count > 0) meterBatch.Add(meterRequests.Dequeue());
             held = holdUntil != 0 && started < holdUntil; if (!held) holdUntil = 0;
-            hidden = provisionalPending; provisionalPending = false; mixed = normalSinceIntake; normalSinceIntake = false; shownView = view; shownProjection = projection; shownEye = eye; shownClock = clock; shownExposure = exposure; shownViews = views; shownViewsLayout = viewsLayout; shownAnchorPoints = anchorPoints; shownPost = post;
-            if (cameraPending) { cameraPending = false; view = pendingView; projection = pendingProjection; eye = pendingEye; clock = pendingClock; exposure = pendingExposure; }
-            if (viewsPending) { viewsPending = false; views = pendingViews; viewsLayout = pendingViewsLayout; anchorPoints = pendingAnchorPoints;if (pendingOverlayItems != null && viewsLayout == pendingOverlayLayout) { overlay.Items = pendingOverlayItems; overlay.Sequence = ++packetSequence; pendingOverlayItems = null; } }
-            if (postPending != null) { post = postPending; postPending = null; if (post.MapHidden != null) mapHidden = post.MapHidden; }
+            if (cells != null) { hidden = true; steadyDraw = true; mixed = false; }
+            else { hidden = provisionalPending; provisionalPending = false; provisionalTaken.Set(); steadyDraw = hidden && steadyPending; steadyPending = false; mixed = normalSinceIntake; normalSinceIntake = false; }
+            if (mixed && sceneClaimed) pagePictureTaken = true; shownView = view; shownProjection = projection; shownEye = eye; shownClock = clock; shownExposure = exposure; shownViews = views; shownViewsLayout = viewsLayout; shownAnchorPoints = anchorPoints; shownPost = post;
+            if (cells != null) { views = cells; viewsLayout = null; anchorPoints = null; view = cells[0].View; projection = cells[0].Projection; eye = cells[0].Eye; clock = cellsClock; }
+            if (cells == null && cameraPending) { cameraPending = false; view = pendingView; projection = pendingProjection; eye = pendingEye; clock = pendingClock; exposure = pendingExposure; }
+            if (cells == null && viewsPending) { viewsPending = false; views = pendingViews; viewsLayout = pendingViewsLayout; anchorPoints = pendingAnchorPoints;if (pendingOverlayItems != null && viewsLayout == pendingOverlayLayout) { overlay.Items = pendingOverlayItems; overlay.Sequence = ++packetSequence; pendingOverlayItems = null; } }
+            if (cells == null && postPending != null) { post = postPending; postPending = null; if (post.MapHidden != null) mapHidden = post.MapHidden; }
             if (scenarioProbesPending != null) { scenarioProbes = scenarioProbesPending; scenarioProbesPending = null; scenarioProbesScene = null; }
             // Machines: a registration with another key replaces the set (the old one's posed ranges go back to the baked values in
             // UpdateMachines); poses apply only to the set they were made for (a wrong-length pose is ignored, the page resends).
@@ -6643,7 +6726,7 @@ float4 PremultiplyPS(VSOut i) : SV_Target { int2 p = int2(i.position.xy) - 1; if
                 machinePosesPending = null;
             }
             DisposeRetired();
-            s = scene; if (s != null && !ReferenceEquals(scenarioProbesScene, s)) ApplyScenarioProbes(s); store = objects; ApplyGeometryUpdates(store); frame = store.Current; hudStore = hud; hudFrame = hudStore.Current; hudUploadLimit = packetSequence; pageStore = pageHud; pageFrame = pageStore.Current;
+            s = drawnScene = sceneClaimed ? scene : null; if (s != null && !ReferenceEquals(scenarioProbesScene, s)) ApplyScenarioProbes(s); store = objects; ApplyGeometryUpdates(store); frame = store.Current; hudStore = hud; hudFrame = hudStore.Current; hudUploadLimit = packetSequence; pageStore = pageHud; pageFrame = pageStore.Current;
             if (drawingFrame != null) drawingFrame.InUse = false; drawingFrame = frame; frame.InUse = true;
             foreach (var f in drawingFp) f.InUse = false; drawingFp.Clear(); fpDraw.Clear(); foreach (var kv in fpFrames) { kv.Value.InUse = true; drawingFp.Add(kv.Value); fpDraw[kv.Key] = kv.Value; } fpDrawStore = fpStores.TryGetValue("fp", out var fpStoreNow) ? fpStoreNow : null; fpDrawCurrent = fpDrawStore?.Current; if (fpDrawCurrent != null && !fpDrawCurrent.InUse) { fpDrawCurrent.InUse = true; drawingFp.Add(fpDrawCurrent); }
             if (drawingHud != null) drawingHud.InUse = false; drawingHud = hudFrame; hudFrame.InUse = true;
@@ -6664,7 +6747,7 @@ float4 PremultiplyPS(VSOut i) : SV_Target { int2 p = int2(i.position.xy) - 1; if
             FramePhase = "draw.map";
             if (s != null) try { UpdateMachines(ctx, s); } catch (Exception ex) { MachineError = ex.Message; }
             // The tick's simple light list for every view's map and object draws (an unset list clears to none).
-            if (simpleLightConstants != null) { if (frame.SimpleLightsSet) ctx.UpdateSubresource(frame.SimpleLights, simpleLightConstants); else ctx.UpdateSubresource(new float[164], simpleLightConstants); SimpleLightsPerFrame = frame.SimpleLightsSet ? BitConverter.ToInt32(BitConverter.GetBytes(frame.SimpleLights[0]), 0) : 0; }
+            if (simpleLightConstants != null) { if (frame.SimpleLightsSet && !steadyDraw) ctx.UpdateSubresource(frame.SimpleLights, simpleLightConstants); else ctx.UpdateSubresource(new float[164], simpleLightConstants); SimpleLightsPerFrame = frame.SimpleLightsSet ? BitConverter.ToInt32(BitConverter.GetBytes(frame.SimpleLights[0]), 0) : 0; }
             ctx.OutputMerger.SetRenderTargets(depthView, sceneLdrView, sceneHdrView, normalView);
             ctx.Rasterizer.SetViewport(0, 0, width, height, 0, 1);
             ctx.ClearRenderTargetView(sceneLdrView, new Color4(0, 0, 0, 1)); ctx.ClearRenderTargetView(sceneHdrView, new Color4(0, 0, 0, 1)); if (normalView != null) ctx.ClearRenderTargetView(normalView, new Color4(128 / 255f, 128 / 255f, 1, 0));
@@ -6684,7 +6767,7 @@ float4 PremultiplyPS(VSOut i) : SV_Target { int2 p = int2(i.position.xy) - 1; if
             view = vp.View; projection = vp.Projection; eye = vp.Eye; exposure = float.IsNaN(vp.Exposure) ? savedExposure : vp.Exposure;
             // This view's own dynamic lights (12-08): selected from the frame's candidates with this view's eye, field of view and
             // first-person track. Before, every tile drew the main camera's selection.
-            if (simpleLightConstants != null && frame.SimpleLightsSet && frame.LightCandidateCount >= 0) { PackViewLights(frame, vp); ctx.UpdateSubresource(viewLights, simpleLightConstants); }
+            if (simpleLightConstants != null && !steadyDraw && frame.SimpleLightsSet && frame.LightCandidateCount >= 0) { PackViewLights(frame, vp); ctx.UpdateSubresource(viewLights, simpleLightConstants); }
             ctx.Rasterizer.SetViewport(vp.X, vp.Y, vp.W, vp.H, 0, 1);
             ctx.ClearDepthStencilView(depthView, DepthStencilClearFlags.Depth | DepthStencilClearFlags.Stencil, 1, 0);
             if (s != null && cameraSet) draws += DrawMap(ctx, s, vp, false);
@@ -6819,7 +6902,7 @@ float4 PremultiplyPS(VSOut i) : SV_Target { int2 p = int2(i.position.xy) - 1; if
         }
         // Present (the vsync wait) outside the lock: holding it through the wait starved the UI thread's handlers (8 camera
         // messages a second in the first native-only run). Detach joins this thread before it disposes the swap chain.
-        if (!skip && !hidden && !held) { try { presenting.Present(1, PresentFlags.None); } catch (SharpDXException) { /* device removed or resized: the next frame reports it */ } NotePresented(frame); }
+        if (!skip && !hidden && !held) { try { presenting.Present(1, PresentFlags.None); lock (gate) if (sceneClaimed && pagePictureTaken && s != null && ReferenceEquals(s, scene)) presentedScene = s; } catch (SharpDXException) { /* device removed or resized: the next frame reports it */ } NotePresented(frame); }
         }
         // Frames counts every tick of the loop, drawn or not (the reveal after a navigation, the meter readbacks and the texture
         // ages count in it); Drawn / Skipped split it. An idle tick waits for the next change, at most about a refresh.

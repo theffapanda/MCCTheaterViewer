@@ -45,6 +45,8 @@ const retiredWebAssets = [
   'vehicle-shader-source.js', 'vehicle-submission.js', 'vehicle-render-inputs.js', 'vehicle-instances.js',
   'slice/object-pass-replay.js', 'slice/frame-pixel-beacon.mjs', 'slice/retained-traversal.js',
   'slice/lighting-frame-identity.js', 'slice/recorded-scoreboard-emblems.js',
+  // 2026-12-14 audit group B, browser projected shadows: the WebGL caster / volume / receiver passes, drawn only by the removed browser renderer path.
+  'halo3-shadow-caster-pass.js', 'halo3-projected-shadows.js', 'halo3-shadow-receiver-pass.js', 'halo3-shadow-volume-pass.js', 'halo3-shadow-receiver.js', 'halo3-caster-vertices.js', 'slice/native-shadow-casters.js',
   // 2026-12-14: Cyberdyne / Sidewinder vehicle meshes and textures, read only by the removed vehicle-instances.js.
   ...require('./retired-vehicle-assets.json'),
 ];

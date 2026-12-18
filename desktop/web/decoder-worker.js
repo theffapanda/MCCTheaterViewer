@@ -198,7 +198,7 @@ function float32FromBits(value){const bytes=Buffer.alloc(4);bytes.writeUInt32BE(
 function decode(b){let p=0,stage='actor updates';const get=n=>{try{let v=bits(b,p,n);p+=n;return v;}catch(error){error.bitOffset=p;error.fieldStage=stage;error.bitWidth=n;error.partial=o;throw error;}};const unsupported=message=>{const error=Error(message);error.bitOffset=p;error.fieldStage=stage;error.partial=o;throw error;};const o={};
 if(get(1))unsupported('actor data');
 stage='machine updates';o.machines=[];if(get(1)){let m=get(17);o.machineMask=m;for(let i=0;i<17;i++)if(m&(2**i)){const startBit=p;o.machines.push({slot:i,raw:get(48),startBit,endBit:p});}}
-stage='player predictions';if(get(1))unsupported('prediction data');
+stage='player predictions';o.predictions=[];if(get(1)){const m=get(16);o.predictionMask=m;for(let i=0;i<16;i++)if(m&(1<<i)){const startBit=p,q={player:i};/* halo3.dll 7E470 (mode 0): optional object datum 52160 = 16+11 bits, 4-bit channel, position 4E8D8 3x16 bits, facing 11091C (default flag, else 19-bit direction; then 8-bit angle), velocity 110818 (zero flag, else 19-bit direction + 10-bit magnitude, max 350), angular velocity 110818 (zero flag, else 19 + 8 bits, max 30). Raw quantized values kept. */if(get(1)){const hi=get(16),lo=get(11);q.objectDatum=((hi<<16)|lo)>>>0;}else q.objectDatum=0xffffffff;q.channel=get(4);q.positionBits=[get(16),get(16),get(16)];q.facing=get(1)?null:get(19);q.facingAngle=get(8);q.velocity=get(1)?null:{direction:get(19),magnitude:get(10)};q.angularVelocity=get(1)?null:{direction:get(19),magnitude:get(8)};q.startBit=startBit;q.endBit=p;o.predictions.push(q);}}
 stage='camera updates';o.camera=null;if(get(1)){const startBit=p,kind=get(2),camera={kind};if(kind!==0)camera.playerIndex=get(5)-1;if(kind===2){camera.positionBits=[get(32),get(32),get(32)];camera.forwardBits=[get(32),get(32),get(32)];camera.position=camera.positionBits.map(float32FromBits);camera.forward=camera.forwardBits.map(float32FromBits);camera.zoomed=!!get(1);}camera.startBit=startBit;camera.endBit=p;o.camera=camera;}
 stage='optional payloads';o.extensions=[];for(let i=0;i<4;i++){if(get(1)){const identifier=get(32),size=get(32),startBit=p;if(p+size>b.length*8){const error=Error('optional payload outside record');error.bitOffset=p;error.fieldStage=`optional payload ${i}`;error.partial=o;throw error;}const raw=Buffer.alloc(Math.ceil(size/8));for(let j=0;j<size;j++){raw[j>>3]|=get(1)<<(7-(j&7));}o.extensions.push({slot:i,identifier,sizeBits:size,startBit,endBit:p,hex:raw.toString('hex')});}}
 stage='simulation update header';o.update=get(32);o.flags=get(4);o.players=get(1)?get(16):0;o.actions=[];o.actionOffsets=[];
@@ -1043,6 +1043,7 @@ async function buildReplay(manifest, records) {
     uiEvidence:{schema:'halo3-replay-ui-evidence/v1',filmHash:manifest.film.sha256,mapHash:manifest.map.sha256,globals:[],partialCount:0,limits:'Native-offset fields and raw global payloads; continuous objective semantics remain unverified.'},
   };
   const roster = new Map(), units = new Map(), identities = new Map();
+  const predictionRows = new Map();
   // Queue configuration updates are sparse: a player can be swapped before
   // their first configuration queue. Seed identities from the native header.
   for(const player of manifest.initialRoster??[]){
@@ -1315,8 +1316,47 @@ async function buildReplay(manifest, records) {
         replay.events.push({ clock: r.clock, order, update: r.update, name: c.event.name, type: c.event.type, sourceBit: c.sourceBit, participants, payload: c.event.payload ?? c.event.fire ?? null });
       }
     }
+    if(r.predictions?.length){for(const q of r.predictions){if(!predictionRows.has(q.player))predictionRows.set(q.player,[]);predictionRows.get(q.player).push({clock:r.clock,order,update:r.update,...q});}}
     nativeFilmAdapter.endUpdate(key(r,order));
     replay.records.push([r.clock, r.update, order]);
+  }
+  // Films without replicated object updates (no unit creations/positions) still carry a per-player
+  // prediction record. Only a slot that never had a replicated unit uses it; replicated data always wins.
+  {
+    const replicatedSlots=new Set();for(const t of replay.tracks){if(t.slot>=0)replicatedSlots.add(t.slot);if(t.originSlot>=0)replicatedSlots.add(t.originSlot);}
+    const inputs=new Map();for(const f of replay.playerInputFrames)for(const a of f.actions){if(!inputs.has(a.player))inputs.set(a.player,[]);inputs.get(a.player).push({key:f.key,update:f.update,action:a});}
+    const before=(a,b)=>a[0]<b[0]||a[0]===b[0]&&a[1]<=b[1];
+    const Q=require('./halo3-quantization.cjs'),TAU=Math.fround(2*Math.PI),PI=Math.fround(Math.PI);
+    const used=[];
+    for(const [slot,rows] of [...predictionRows].sort((a,b)=>a[0]-b[0])){
+      if(replicatedSlots.has(slot)||!rows.length)continue;
+      const owner=identity(slot),input=inputs.get(slot)||[];let t=null,k=-1,lastAim=null;used.push(owner.gamertag||('slot '+slot));
+      for(const row of rows){
+        const rowKey=[row.clock,row.order],datum=(row.objectDatum>>>0).toString(16).padStart(8,'0');
+        if(!t||t.datum!==datum){
+          if(t){t.end=rowKey;t.endReason='prediction-datum-change';}
+          const appearance=owner.appearance?.channels?appearanceState(owner.appearance,rowKey,'roster-configuration',owner.appearanceSourceBit):null;
+          t={id:replay.tracks.length,datum,lifetime:datum+'@'+row.update+':'+row.order,slot,originSlot:slot,playerId:owner.identifier,name:owner.gamertag,serviceTag:owner.serviceTag,
+            team:null,teamSource:null,start:rowKey,end:null,startReason:'player-prediction',positionSource:'player-prediction',
+            positions:[],aims:[],motion:[],spin:[],objectOrientations:[],vitality:[],inventory:[],attachments:[],appearance:appearance?[appearance]:[]};
+          replay.tracks.push(t);lastAim=null;
+        }
+        t.positions.push([row.clock,row.order,row.update,...row.position,row.sourceBit,row.saturated?1:0]);
+        replay.counts.explicitPositions++;replay.counts.ownedPositions++;if(row.saturated)replay.counts.saturatedPositions++;
+        t.motion.push({key:rowKey,velocity:row.velocity,sourceBit:row.sourceBit});
+        t.spin.push({key:rowKey,angularVelocity:row.angularVelocity,sourceBit:row.sourceBit});
+        t.objectOrientations.push({key:rowKey,update:row.update,sourceBit:row.sourceBit,...row.orientation});
+        // Aim from the player's recorded input: action decoder 4F160 reads yaw as 13 bits over 0..2pi and pitch as 12 bits over -pi..pi (A35F8).
+        while(k+1<input.length&&before(input[k+1].key,rowKey))k++;
+        const a=input[k]?.action;
+        if(a&&(!lastAim||lastAim.yaw!==a.yaw||lastAim.pitch!==a.pitch)){
+          const yaw=Q.scalar(a.yaw,0,TAU,13),pitch=Q.scalar(a.pitch,-PI,PI,12),c=Math.cos(pitch);
+          const aim=[row.clock,row.order,row.update,Math.cos(yaw)*c,Math.sin(yaw)*c,Math.sin(pitch),a.sourceBit??null];
+          t.aims.push(aim);replay.counts.aims++;lastAim={yaw:a.yaw,pitch:a.pitch};
+        }
+      }
+    }
+    if(used.length)replay.warnings.push('This film has no replicated object updates. Positions for '+used.join(', ')+' come from the film\'s player prediction records and aim from recorded input; players without prediction records are not shown, and projectiles, pickups and deaths are not recorded.');
   }
   replay.players = [...identities.values()].sort((a, b) => a.slot - b.slot);
   replay.combat = scoreboard.data;
@@ -2725,6 +2765,15 @@ self.onmessage = async ({ data }) => {
       }
     }
     async function* records() {
+      // Player prediction records (halo3.dll 7E470). Same readers as replicated objects:
+      // position 4E8D8 (16-bit BSP bounds), facing 11091C, velocity/angular velocity 110818 (0.03..350, 0.03..30).
+      const Q=requireModule('playback/halo3-quantization.js');
+      const predictionSamples=(r,frame)=>(r.predictions||[]).map(q=>({player:q.player,objectDatum:q.objectDatum,channel:q.channel,
+        position:Q.point(q.positionBits,map.bsps[0].bounds),saturated:q.positionBits.some(v=>v===0||v===65535),
+        orientation:Q.orientation({defaultUp:q.facing===null,upPacked:q.facing,angle:q.facingAngle}),
+        velocity:Q.vector(q.velocity?{zero:false,...q.velocity}:{zero:true},10,Math.fround(0.03),350).xyz,
+        angularVelocity:Q.vector(q.angularVelocity?{zero:false,...q.angularVelocity}:{zero:true},8,Math.fround(0.03),30).xyz,
+        sourceBit:(frame.offset+4)*8+q.startBit}));
       for (let index = 0; index < frames.length; index++) {
         const frame = frames[index];
         if (frame.type !== 0) throw Error(`Unsupported saved-state frame type ${frame.type}`);
@@ -2779,7 +2828,7 @@ self.onmessage = async ({ data }) => {
         }
         nativeDevices.endRecord(r, nativeDeviceOrder);
         if (index % 250 === 0) progress('Decoding recorded state', Math.round(5 + index / frames.length * 85));
-        yield { clock: r.clock, gameClock: r.gameClock, update: r.update, flags:r.flags, machines:r.machines, camera:r.camera, recordOffset:frame.offset, changes, playerInputs:r.actions.map((action,i)=>({...action,sourceBit:(frame.offset+4)*8+r.actionOffsets[i].startBit})), simulationRandom:r.random };
+        yield { clock: r.clock, gameClock: r.gameClock, update: r.update, flags:r.flags, machines:r.machines, camera:r.camera, recordOffset:frame.offset, predictions:predictionSamples(r,frame), changes, playerInputs:r.actions.map((action,i)=>({...action,sourceBit:(frame.offset+4)*8+r.actionOffsets[i].startBit})), simulationRandom:r.random };
       }
     }
     const replay = await buildReplay(manifest, records());

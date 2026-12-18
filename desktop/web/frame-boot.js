@@ -12,16 +12,6 @@
 (async function () {
   'use strict';
   const $ = id => document.getElementById(id), stage = $('stage');
-  // Multi-view tile frame (animated-beta-client.js `tiles`): ?tile=N is this same document on its own host
-  // (mcc-theater-3d-N.local, its own renderer process) showing one other player's first-person view. A tile
-  // frame composes on its own thread (no sim worker), keeps no replay cache on its origin, posts no audio
-  // schedule and a slim state, and applies controls at most HaloPrototype.multiViewTileHz times a second
-  // (default 36; 0 = unlimited) so eight tiles leave the GPU process room for the main view.
-  const tileIndex = Number(new URLSearchParams(location.search).get('tile')) || 0, tile = tileIndex > 0;
-  // The tile signal the scene loader reads (slice/local-world.js passes it to LocalScene.load as `tile`):
-  // the slot index and this frame's device size at load time, which set the tile texture diet
-  // (local-scene.js tileTextureDiet: top mip levels a tile of this size never samples are not uploaded).
-  window.HaloFrameTile = tile ? {index: tileIndex, get width() { return Math.round(innerWidth * devicePixelRatio); }, get height() { return Math.round(innerHeight * devicePixelRatio); }} : null;
   const PAGE_ORIGIN = /^https:\/\/mcc-theater(-3d)?\.local$/;
   const parentWindow = window.parent !== window ? window.parent : null;
   let pageOrigin = null;
@@ -56,18 +46,14 @@
   const status = (stageName, extra = {}) => post({type: 'boot', stage: stageName, ...extra});
   // Controls and requests can arrive while the film decodes: keep the newest controls for the first
   // update and answer requests with "booting" until animated-beta.js is attached (booted).
-  let booted = false, controls = null, latest = null;
+  let booted = false, controls = null, latest = null, controlsAt = 0;
   // Loop accounting (window.HaloFrameBoot.timing): controls received vs applied, update() and state-post cost.
   const timing = {received: 0, applied: 0, updateMs: 0, stateMs: 0, maxUpdateMs: 0, maxStateMs: 0, lastUpdateMs: 0, lastStateMs: 0, stateBytes: 0, statePosts: 0, cloneFallbacks: 0, stateThrottled: 0, stateIntervalMs: 0};
   const channel = new MessageChannel(); let scheduled = false, applying = false;
   channel.port1.onmessage = () => { scheduled = false; if (booted) applyLatest(); };
-  let lastAppliedAt = -Infinity;
-  // The page sends the rate for the number of tiles it serves (animated-beta-client.js tileRate); the flag is the fallback.
-  const tileIntervalMs = () => { const hz = Number.isFinite(latest?.tileHz) ? latest.tileHz : window.HaloPrototype?.multiViewTileHz; return hz === 0 || hz === false ? 0 : 1000 / (Number.isFinite(hz) && hz > 0 ? hz : 30); };
   const scheduleApply = () => {
     if (scheduled) return; scheduled = true;
-    const wait = tile ? lastAppliedAt + tileIntervalMs() - performance.now() : 0;
-    if (wait > 0) setTimeout(() => channel.port2.postMessage(0), wait); else channel.port2.postMessage(0);
+    channel.port2.postMessage(0);
   };
   let applyLatest = () => {}, handleRequest = async m => post({type: 'response', id: m.id, ok: false, error: '3D frame is still booting'}), handleCommand = () => {};
   // Stage 2 (docs/threading-plan.md): the sim worker (frame-sim-worker.js) and this thread's side of its
@@ -119,7 +105,7 @@
       if (m.type === 'error') { if (m.where === 'pose-world') stats.poses.error = m.message; else if (m.where === 'scene-collision') stats.poses.lastError = m.message; else stats.error = m.message; console.error('Sim worker (' + (m.where || 'worker') + '): ' + m.message, m.stack ?? ''); return; }
       if (m.type !== 'tick') return;
       // The watched lives' native motion rows are independent of whether this answer's packet is drawn.
-      if (m.motion) { stats.motion.shipments++; stats.motion.lastMs = m.timing?.motionMs ?? null; try { embedApi()?.acceptNativeMotion?.(m.motion); } catch (error) { stats.motion.error = String(error?.message ?? error); } }
+      if (m.motion) { m.motion.supportKey = m.supportKey ?? null; stats.motion.shipments++; stats.motion.lastMs = m.timing?.motionMs ?? null; try { embedApi()?.acceptNativeMotion?.(m.motion); } catch (error) { stats.motion.error = String(error?.message ?? error); } }
       if (m.motionError) { stats.motion.lastError = m.motionError; console.error('Sim worker motion: ' + m.motionError, m.motionStack ?? ''); }
       if (m.oneShot) { const resolve = oneShots.get(m.seq); if (resolve) { oneShots.delete(m.seq); resolve(m); } return; }
       stats.answered++;
@@ -166,7 +152,7 @@
         worker.postMessage({type: 'machines', rows});
       },
       // The worker's tick for these controls when it matches them; otherwise null, with the reason counted.
-      take(c, scopeValue, now, tile = false) {
+      take(c, scopeValue, now, tile = false, clock = c.clock) {
         if (!beta) return null;
         if (!stats.ready) return miss(stats.error ? 'error' : 'not-ready');
         if (tile) return miss('tile');
@@ -179,7 +165,9 @@
         if (r.key !== key) { stats.lastKeyMiss = {expected: r.key, actual: key}; return miss('key'); }
         if (r.readiness !== beta.composerReadiness) { stats.lastReadinessMiss = {worker: r.readiness, main: beta.composerReadiness}; return miss('readiness'); }
         if (r.assetsSerial !== stats.assetsSerial) return miss('assets');
-        const deviation = c.clock - r.clock, tolerance = window.HaloPrototype?.simWorkerToleranceTicks ?? 1;
+        // A quarter tick (4.2 ms): with a whole tick the picture after a long frame was drawn up to 6-10 ms of film time
+        // old; measured 12-15 in orbit, film step against wall step p99 7.4 -> 4.1 ms with 4 % of frames composed here.
+        const deviation = clock - r.clock, tolerance = window.HaloPrototype?.simWorkerToleranceTicks ?? 0.25;
         if (!(Math.abs(deviation) <= tolerance)) return miss(deviation > 0 ? 'late' : 'early');
         stats.hits++;
         stats.deviation.last = deviation; stats.deviation.max = Math.max(stats.deviation.max, Math.abs(deviation)); stats.deviation.sum += Math.abs(deviation); stats.deviation.count++;
@@ -190,29 +178,29 @@
       },
       // Before this application draws: update the clock model from the page's clocks and ask for the tick the
       // next application will want, so the worker composes it while this one draws.
-      schedule(c, scopeValue, appliedAt, tile = false, api = null) {
+      schedule(c, scopeValue, appliedAt, tile = false, api = null, now = c.clock) {
         if (!beta) return;
         if (prev && c.playing && prev.playing) {
-          const dt = appliedAt - prev.at, dc = c.clock - prev.clock;
+          const dt = appliedAt - prev.at, dc = now - prev.clock;
           if (dt > 0 && dc >= 0 && dc <= 20) { stats.clock.ticksPerMs = ema(stats.clock.ticksPerMs, dc / dt); stats.clock.intervalMs = ema(stats.clock.intervalMs, Math.min(100, dt)); }
           else { stats.clock.ticksPerMs = null; stats.clock.intervalMs = null; }
         }
-        prev = {clock: c.clock, at: appliedAt, playing: !!c.playing};
+        prev = {clock: now, at: appliedAt, playing: !!c.playing};
         if (!tile) prime(c, scopeValue);
         // An answer that did not arrive within three intervals is not waited for any longer.
         if (pending && appliedAt - pending.at > Math.max(50, 3 * (stats.clock.intervalMs ?? 20))) { pending = null; stats.timeouts++; }
         if (!stats.ready || tile || !c.playing || (c.mode ?? 'off') === 'off' || Number.isFinite(c.order) || pending || stats.clock.ticksPerMs == null) return;
         const step = stats.clock.ticksPerMs * stats.clock.intervalMs;
         if (!(step > 0 && step <= 8)) return;
-        const clock = Math.min(replay.lastClock ?? Infinity, c.clock + step);
+        const clock = Math.min(replay.lastClock ?? Infinity, now + step);
         stats.clock.lastPredictedStep = step;
         result = null;
         pending = {seq: ++seq, clock, at: performance.now()};
-        stats.requested++;
+        stats.requested++; stats.lastRequestAt = pending.at;
         // The lives the embed wants simulated in the worker (presented view + multi-view tiles; actor-pose.js).
         let watch = null; if (window.HaloPrototype?.simWorkerMotion !== false) { try { watch = api?.nativeMotionTracks?.() ?? null; } catch { watch = null; } }
         if (watch?.ids?.length) { stats.motion.requested++; stats.motion.tracks = watch.ids.length; }
-        worker.postMessage({type: 'tick', seq: pending.seq, clock, order: Infinity, controls: c, scopeValue, key: keyOf(c, scopeValue), motionTracks: watch?.ids?.length ? watch.ids : null, motionResend: watch?.resend && Object.keys(watch.resend).length ? watch.resend : null});
+        worker.postMessage({type: 'tick', seq: pending.seq, clock, order: Infinity, controls: c, scopeValue, key: keyOf(c, scopeValue), motionTracks: watch?.ids?.length ? watch.ids : null, motionResend: watch?.resend && Object.keys(watch.resend).length ? watch.resend : null, motionHandover: watch?.handover?.length ? watch.handover : null});
       },
       request
     };
@@ -221,7 +209,7 @@
     if (event.source !== parentWindow || !PAGE_ORIGIN.test(event.origin)) return;
     pageOrigin = event.origin;
     const m = event.data; if (!m || typeof m !== 'object') return;
-    if (m.type === 'controls') { timing.received++; latest = m; if (booted) scheduleApply(); }
+    if (m.type === 'controls') { timing.received++; latest = m; controlsAt = performance.now(); if (booted) scheduleApply(); }
     else if (m.type === 'request') handleRequest(m);
     else if (m.type === 'command') handleCommand(m);
   });
@@ -230,7 +218,7 @@
     if (!filmId) throw Error('frame.html needs ?film=<id>');
     // The embed page opens now, next to the film read, so its modules and assets arrive meanwhile (slice/embed-preload.js);
     // preview.js itself runs once animated-beta.js has the first frame (embedGo). HaloPrototype.embedEarly=false opens it then.
-    if (!tile && window.HaloPrototype?.embedEarly !== false) {
+    if (window.HaloPrototype?.embedEarly !== false) {
       const early = window.HaloEmbedEarly = document.createElement('iframe');
       early.title = 'First Person playback'; early.className = 'animated-beta-frame'; early.style.visibility = 'hidden'; early.hidden = true;
       early.src = 'slice/embed.html'; stage.append(early);
@@ -246,7 +234,7 @@
     const namePreload = () => window.HaloEmbedEarly?.contentWindow?.HaloEmbedPreload?.map(film.map);
     namePreload(); window.HaloEmbedEarly?.addEventListener('load', namePreload);
     status('decoding', {text: 'Reading this recording'});
-    const result = await window.HaloLibrary.openReplay({...film, ...(tile ? {cache: false} : {sharedDecode: port => post({type: 'share-decode', cacheKey: film.cacheKey}, [port])}), filmUrl: toFrameOrigin(film.filmUrl), mapUrl: toFrameOrigin(film.mapUrl), mapMetadataUrl: toFrameOrigin(film.mapMetadataUrl), geometryUrl: film.geometryUrl ? toFrameOrigin(film.geometryUrl) : null}, text => status('decoding', {text}));
+    const result = await window.HaloLibrary.openReplay({...film, sharedDecode: port => post({type: 'share-decode', cacheKey: film.cacheKey}, [port]), filmUrl: toFrameOrigin(film.filmUrl), mapUrl: toFrameOrigin(film.mapUrl), mapMetadataUrl: toFrameOrigin(film.mapMetadataUrl), geometryUrl: film.geometryUrl ? toFrameOrigin(film.geometryUrl) : null}, text => status('decoding', {text}));
     const replay = window.HALO_REPLAY = result.replay, map = window.HALO_MAP = result.map;
     // Native film input records before the frame drops the unit-physics-input ones (frame-services.js): the sim worker gate below.
     // A copy stored without them (library.js leanReplay) carries their count.
@@ -266,7 +254,7 @@
     // Above it every tick stays on this thread (HaloPrototype.simWorkerMaxRecords overrides; Infinity disables the gate).
     const simRecords = filmRecords, simMaxRecords = Number(window.HaloPrototype?.simWorkerMaxRecords ?? 350000);
     if (simRecords > simMaxRecords) console.info(`[frame] sim worker off: ${simRecords} native film input records > ${simMaxRecords} (shared V8 heap cage)`);
-    const sim = !tile && window.HaloPrototype?.simWorker !== false && simRecords <= simMaxRecords && typeof Worker === 'function' ? createSimWorker(replay, {cacheKey: film.cacheKey, filmSha256: replay.film?.sha256 ?? null, mapSha256: replay.map?.sha256 ?? null, geometryUrl: film.geometryUrl ? toFrameOrigin(film.geometryUrl) : null}, {sourceMapHash: map.sourceMapHash, scenario: map.scenario, hasGeometry: !!map.hasGeometry}) : null;
+    const sim = window.HaloPrototype?.simWorker !== false && simRecords <= simMaxRecords && typeof Worker === 'function' ? createSimWorker(replay, {cacheKey: film.cacheKey, filmSha256: replay.film?.sha256 ?? null, mapSha256: replay.map?.sha256 ?? null, geometryUrl: film.geometryUrl ? toFrameOrigin(film.geometryUrl) : null}, {sourceMapHash: map.sourceMapHash, scenario: map.scenario, hasGeometry: !!map.hasGeometry}) : null;
     replay.rate.value = 60;
     status('services');
     // Replay services app.js builds for the composer (app.js, after HaloLibrary.load()); frame-services.js, shared with the sim worker.
@@ -310,55 +298,19 @@
     const presentation = {cleanFeed: false, playerInfo: true, revision: 0};
     window.HaloPresentation = {get cleanFeed() { return presentation.cleanFeed; }, get playerInfo() { return presentation.playerInfo; }, get revision() { return presentation.revision; }};
     window.HaloTransport = {running: false};
-    let tileCanvas = null;
     const multiView = window.HaloMultiView = {
       forced: null,
-      // Tiles drawn for the controls being applied (animated-beta.js asks for the next until null).
-      drawn: new Set(),
       get active() { return !!controls?.multiView?.active || multiView.forced != null; },
-      nextTile() {
-        if (multiView.forced != null && !multiView.drawn.has(multiView.forced.id)) return multiView.forced.id;
-        const pending = controls?.multiView?.pending ?? [], first = controls?.multiView?.nextTile;
-        for (const id of [first, ...pending]) if (id != null && !multiView.drawn.has(id)) return id;
-        return null;
-      },
-      stale() { return !!controls?.multiView?.stale; },
-      // Tiles the page wants drawn for the tick being applied (preview.js decides from it whether recording the tick's
-      // object draws for the tiles pays for its completion pass).
-      pendingCount() { return controls?.multiView?.pending?.length ?? 0; },
       // The grid's layout for host-drawn tiles (animated-beta-client.js nativeTilesMode): {main: rect, tiles: [{playerId, rect}]}.
       nativeViews() { return controls?.multiView?.native ?? null; },
-      // The widest shown cell in device pixels (animated-beta-client.js): the embed renders a tile at that width.
-      get tileWidth() { return Math.max(0, Math.round(controls?.multiView?.tileWidth || 0)); },
-      // The picture of a tile, copied here (the canvas is redrawn right after) and sent as an ImageBitmap.
-      copyStats: {count: 0, ms: 0, mainCount: 0, mainMs: 0},
+      // The presented player's label state for the page (dead, weapon). The host draws every tile, so no picture is copied.
       tileDrawn(id, source, info = {}) {
-        let bitmap = null;
-        multiView.drawn.add(id);
-        const copyStart = performance.now();
-        // Host-drawn grid (native tiles, animated-beta-client.js layout): every cell is the host's, the page drops the
-        // bitmap on arrival (multi-view.js tileDrawn, external tiles) and the WebGL canvas holds no picture. tileWidth is 0
-        // there, so the copy was a full-stage drawImage + transfer every presented frame; skip it, keep the info.
-        if (controls?.multiView?.native) source = null;
-        try {
-          const layers = source?.surfaceLayers?.() || [], base = layers[0];
-          if (base?.width > 0 && base.height > 0) {
-            const w = Math.max(1, Math.min(base.width, Math.round(controls?.multiView?.tileWidth || base.width))), h = Math.max(1, Math.round(w * base.height / base.width));
-            if (!tileCanvas) tileCanvas = new OffscreenCanvas(w, h);
-            if (tileCanvas.width !== w || tileCanvas.height !== h) { tileCanvas.width = w; tileCanvas.height = h; }
-            const context = tileCanvas.getContext('2d', {alpha: false});
-            for (const layer of layers) context.drawImage(layer, 0, 0, w, h);
-            bitmap = tileCanvas.transferToImageBitmap();
-          }
-        } catch (error) { info = {...info, error: error.message}; }
-        const copyMs = performance.now() - copyStart, cs = multiView.copyStats;
-        if (info.main) { cs.mainCount++; cs.mainMs += copyMs; } else { cs.count++; cs.ms += copyMs; }
         const forced = multiView.forced?.id === id ? multiView.forced : null;
-        if (forced) { multiView.forced = null; post({type: 'response', id: forced.requestId, ok: true, value: {bitmap, info}}, bitmap ? [bitmap] : undefined); }
-        else post({type: 'tile', id, bitmap, info}, bitmap ? [bitmap] : undefined);
+        if (forced) { multiView.forced = null; post({type: 'response', id: forced.requestId, ok: true, value: {bitmap: null, info}}); }
+        else post({type: 'tile', id, bitmap: null, info});
       }
     };
-    window.HaloReplayAudio = {setEffectSounds(schedule) { if (!tile) post({type: 'effect-sounds', schedule}); return true; }, setDeviceEffects() { return false; }};
+    window.HaloReplayAudio = {setEffectSounds(schedule) { post({type: 'effect-sounds', schedule}); return true; }, setDeviceEffects() { return false; }};
     // The last composed tick's identity for the tile's label (dead, weapon); the page reads it from the slim tile state.
     let lastComposed = null;
     const invalidate = () => post({type: 'invalidate'});
@@ -404,7 +356,7 @@
     }
     function applyMode(c) {
       const mode = c.mode ?? 'off';
-      if (mode === 'first') { if (!beta.enabled || beta.following || beta.orbiting) beta.enable(); }
+      if (mode === 'first') { if (!beta.enabled || beta.following || beta.orbiting) beta.enable(true); }
       else if (mode === 'follow') { if (!beta.following) beta.enableFollow(() => controls?.follow ?? null); }
       else if (mode === 'orbit') { if (!beta.orbiting) beta.enableOrbit(() => controls?.orbit ?? null); }
       else if (beta.enabled) beta.disable();
@@ -420,10 +372,87 @@
     // the tick it composed ahead is drawn when the page's clock reached it and nothing else changed;
     // otherwise this thread composes the page's tick itself. Either way the next tick is predicted and
     // handed to the worker before this one draws, so the worker runs while the render thread is busy.
+    // The film time of this application. The page samples its clock once per display frame and this thread applies the
+    // newest controls when it is free, so the clock in them is 0 to one display frame old (plus whatever this thread was
+    // busy for) and, drawn as it is, the film time of successive pictures advanced unevenly (measured 12-14 on a 240 Hz
+    // display with the view at 146 pictures a second: 0.21 and 0.53 ticks in turn, each picture up to 4 ms off).
+    // The controls carry when the clock was sampled and its rate (transport), so the clock is run on to now. The two
+    // threads' time origins are not compared: the smallest age seen in the last 2 to 4 s counts as no delay.
+    // HaloPrototype.liveClock=false applies the page's clock as it is. window.HaloFrameClock has the last values.
+    const clockAge = {min: Infinity, previous: Infinity, since: 0}, clockStats = window.HaloFrameClock = {applied: 0, lastAgeMs: null, skewMs: null, maxAgeMs: 0, capped: 0};
+    function liveClock(c, now) {
+      const t = c.transport;
+      if (!t || !c.playing || !(t.ticksPerMs > 0) || Number.isFinite(c.order) || (c.mode ?? 'off') === 'off' || multiView.forced != null || window.HaloPrototype?.liveClock === false) return c.clock;
+      const raw = performance.timeOrigin + now - t.at; if (!Number.isFinite(raw)) return c.clock;
+      if (now - clockAge.since > 2000) { clockAge.previous = clockAge.min; clockAge.min = Infinity; clockAge.since = now; }
+      if (raw < clockAge.min) clockAge.min = raw;
+      const skew = Math.min(clockAge.min, clockAge.previous), age = raw - skew, used = Math.min(50, age);
+      clockStats.applied++; clockStats.lastAgeMs = age; clockStats.skewMs = skew; clockStats.maxAgeMs = Math.max(clockStats.maxAgeMs, age); if (age > 50) clockStats.capped++;
+      return Math.min(replay.lastClock ?? Infinity, c.clock + used * t.ticksPerMs);
+    }
+    // First-person rehearsal (12-17). The first first-person picture of a film took ~200 ms, of which ~150 were things made on
+    // first use before the picture could be drawn: the first-person view's materials and shader variants, its effect resources,
+    // the HUD, the watched life's movement and first-person motion. While the film is stopped in the orbit view (or a view this
+    // frame does not draw) and the controls have been quiet, one first-person update is applied in idle time and repeated until
+    // the embed has those ready; the embed stops such a draw after its resource gates (window.HaloFrameRehearsal, preview.js),
+    // before the exposure seed and before anything goes to the host, and no state is posted to the page meanwhile, so nothing of
+    // it is shown or heard. Then the page's own controls apply again. Any other controls (a mode, playback, another tick, player
+    // or orbit camera) end it at once and apply as always.
+    // HaloPrototype.firstPersonRehearsal=false: no rehearsal. Status: HaloFrameBoot.rehearsal.
+    const rehearsal = {key: null, active: null, timer: 0, runs: 0, passes: 0, ms: 0, maxMs: 0, last: null, error: null};
+    const REHEARSAL_QUIET_MS = 300, REHEARSAL_LIMIT_MS = 4000;
+    const rehearsalKey = c => (c.selectedPlayer ?? '') + '|' + (c.visuals?.revision ?? '') + '|' + (c.visuals?.url ?? '');
+    const rehearsalView = c => c.clock + '|' + (c.mode ?? 'off') + '|' + JSON.stringify(c.orbit ?? null);
+    const rehearsalWanted = c => !!c && ['off', 'orbit'].includes(c.mode ?? 'off') && !c.playing && !c.transportRunning && !multiView.forced && !c.multiView && !c.visuals?.pending
+      && window.HaloPrototype?.firstPersonRehearsal !== false && typeof requestIdleCallback === 'function' && embedApi()?.ready === true && !embedApi()?.pending;
+    const rehearsalHolds = c => !!rehearsal.active && !!c && rehearsalKey(c) === rehearsal.active.key && rehearsalView(c) === rehearsal.active.view && !c.playing && !c.transportRunning;
+    function endRehearsal(outcome) {
+      const a = rehearsal.active; if (!a) return;
+      rehearsal.active = null; window.HaloFrameRehearsal = false;
+      if (outcome === 'superseded') rehearsal.key = null;
+      rehearsal.last = {outcome, passes: a.passes, ms: +a.ms.toFixed(1), wallMs: Math.round(performance.now() - a.since), pending: a.pending ?? null, log: a.log ?? null};
+    }
+    function scheduleRehearsal(waitMs = 0) {
+      if (rehearsal.timer) return;
+      if (waitMs > 0) { rehearsal.timer = setTimeout(() => { rehearsal.timer = 0; scheduleRehearsal(); }, waitMs); return; }
+      const run = () => {
+        rehearsal.timer = 0;
+        const c = latest, a = rehearsal.active;
+        if (applying) { scheduleRehearsal(25); return; }
+        if (a && !rehearsalHolds(c)) { endRehearsal('superseded'); applyLatest(); return; }
+        if (!a) {
+          if (!rehearsalWanted(c) || rehearsal.key === rehearsalKey(c)) return;
+          const quiet = performance.now() - controlsAt; if (quiet < REHEARSAL_QUIET_MS) { scheduleRehearsal(REHEARSAL_QUIET_MS - quiet + 5); return; }
+        }
+        const state = a ?? (rehearsal.active = {key: rehearsalKey(c), view: rehearsalView(c), since: performance.now(), passes: 0, ms: 0, pending: null});
+        if (!a) { rehearsal.key = state.key; rehearsal.runs++; }
+        const fake = {...c, mode: 'first', orbit: null, follow: null}, startedAt = performance.now();
+        applying = true; window.HaloFrameRehearsal = true;
+        try {
+          controls = fake; applyMode(fake);
+          // The first pass composes the first-person frame; the later ones have the embed draw that frame again (its resize handler).
+          if (state.passes === 0) beta.update(c.clock, c.order ?? Infinity, null, c.samplingOptions || {}, computeOverlays(fake, c.clock));
+          else embedWindow()?.dispatchEvent(new Event('resize'));
+          state.pending = embedApi()?.pending?.reason ?? null;
+        } catch (error) { rehearsal.error = String(error?.message ?? error); state.failed = true; }
+        finally { applying = false; controls = c; const ms = performance.now() - startedAt; state.passes++; state.ms += ms; rehearsal.passes++; rehearsal.ms += ms; rehearsal.maxMs = Math.max(rehearsal.maxMs, ms); }
+        // Still making its materials or effect resources: again shortly. A pass that got through registers what it drew for the
+        // first time, and effect sources it asked for arrive a moment later; the gates of a later pass then have those to prepare.
+        // Done once three passes in a row got through, the later ones after a settling time.
+        state.through = state.pending === 'rehearsal' ? (state.through ?? 0) + 1 : 0;
+        (state.log ??= []).push([Math.round(performance.now() - state.since), state.pending]);
+        if (!state.failed && state.pending && state.through < 3 && performance.now() - state.since < REHEARSAL_LIMIT_MS) { scheduleRehearsal(state.through === 1 ? 150 : state.through === 2 ? 400 : 25); return; }
+        endRehearsal(state.failed ? 'error' : state.through >= 3 ? 'ready' : state.pending ? 'timeout' : 'drawn');
+        applyLatest();
+      };
+      rehearsal.timer = requestIdleCallback(run, {timeout: 400});
+    }
     applyLatest = function () {
       const c = latest; if (!c || applying) return;
-      applying = true; multiView.drawn.clear();
-      const startedAt = performance.now(); lastAppliedAt = startedAt;
+      // The page's unchanged controls wait while the rehearsal runs; anything else ends it.
+      if (rehearsal.active) { if (rehearsalHolds(c)) return; endRehearsal('superseded'); }
+      applying = true;
+      const startedAt = performance.now();
       let ahead = null;
       try {
         controls = c;
@@ -435,15 +464,16 @@
         syncScope(c.scopeReview); syncRenderScale(c.renderScale);
         followSceneSource(frameVisuals);
         applyMode(c);
-        ahead = sim?.take(c, scope.value, startedAt, !!multiView.forced) ?? null;
-        try { sim?.schedule(c, scope.value, startedAt, !!multiView.forced, embedApi()); } catch (error) { reportError('sim', error); }
+        const live = liveClock(c, startedAt);
+        ahead = sim?.take(c, scope.value, startedAt, !!multiView.forced, live) ?? null;
+        try { sim?.schedule(c, scope.value, startedAt, !!multiView.forced, embedApi(), live); } catch (error) { reportError('sim', error); }
         if (ahead) {
           precomposedRecord = ahead.record;
           // Verify mode composes on this thread too and compares; that compose needs the full sampled overlays
           // (the worker's packet carries its own), so they are sampled here only then.
           try { beta.update(ahead.clock, ahead.order, null, c.samplingOptions || {}, verifying() ? {...computeOverlays(c, ahead.clock, ahead.order), ...completeOverlays(c, ahead)} : completeOverlays(c, ahead)); }
           finally { precomposedRecord = null; }
-        } else beta.update(c.clock, c.order ?? Infinity, null, c.samplingOptions || {}, c.mode === 'off' ? {} : computeOverlays(c));
+        } else beta.update(live, c.order ?? Infinity, null, c.samplingOptions || {}, c.mode === 'off' ? {} : computeOverlays(c, live));
       } catch (error) { reportError('controls', error); }
       finally { applying = false; const ms = performance.now() - startedAt; timing.applied++; timing.updateMs += ms; timing.lastUpdateMs = ms; timing.maxUpdateMs = Math.max(timing.maxUpdateMs, ms); }
       // After the draw the embed's placed-object triangles are those of this tick's environment; the worker needs
@@ -451,6 +481,7 @@
       try { sim?.publishSupport(embedApi()); sim?.publishMachines(embedApi()); } catch (error) { reportError('support', error); }
       postNavpoints();
       postState();
+      if (rehearsalWanted(c) && rehearsal.key !== rehearsalKey(c)) scheduleRehearsal(REHEARSAL_QUIET_MS);
     };
     // The player name labels (navpoints) are drawn by the page from the frame's label packet, over the host's world. With the
     // state paced (native-only, 40 ms) the labels moved ~22 times a second while the world they sit on was presented ~115
@@ -458,7 +489,7 @@
     // every update that drew a new one, so the labels follow the presented tick.
     let lastNavpoints = null;
     function postNavpoints() {
-      if (tile || !(stateInterval() > 0)) return;
+      if (!(stateInterval() > 0) || rehearsal.active) return;
       let state = null; try { state = embedApi()?.state ?? null; } catch { state = null; }
       const navpoints = state?.playerNavpoints ?? null;
       if (navpoints === lastNavpoints) return; lastNavpoints = navpoints;
@@ -472,7 +503,7 @@
     // posted by a trailing timer; the other modes post after every update as before. Events still post at once.
     let stateTimer = 0, lastStateAt = -Infinity;
     const stateInterval = () => { const p = window.HaloPrototype; const v = p?.statePostIntervalMs; return Number.isFinite(v) ? v : (p?.nativeView === true && p?.nativeViewMirror !== true ? 40 : 0); };
-    function postState() { if (statePending) return; const interval = stateInterval(); timing.stateIntervalMs = interval; const wait = interval - (performance.now() - lastStateAt); if (wait > 0) { if (!stateTimer) stateTimer = setTimeout(() => { stateTimer = 0; postState(); }, wait); timing.stateThrottled++; return; } statePending = true; queueMicrotask(() => { statePending = false; lastStateAt = performance.now(); const startedAt = lastStateAt; try { sendState(); } catch (error) { reportError('state', error); } const ms = performance.now() - startedAt; timing.statePosts++; timing.stateMs += ms; timing.lastStateMs = ms; timing.maxStateMs = Math.max(timing.maxStateMs, ms); }); }
+    function postState() { if (statePending || rehearsal.active) return; const interval = stateInterval(); timing.stateIntervalMs = interval; const wait = interval - (performance.now() - lastStateAt); if (wait > 0) { if (!stateTimer) stateTimer = setTimeout(() => { stateTimer = 0; postState(); }, wait); timing.stateThrottled++; return; } statePending = true; queueMicrotask(() => { statePending = false; lastStateAt = performance.now(); const startedAt = lastStateAt; try { sendState(); } catch (error) { reportError('state', error); } const ms = performance.now() - startedAt; timing.statePosts++; timing.stateMs += ms; timing.lastStateMs = ms; timing.maxStateMs = Math.max(timing.maxStateMs, ms); }); }
     const stateForPage = state => {
       if (!state) return null;
       const copy = {...state};
@@ -481,20 +512,11 @@
       return copy;
     };
     function sendState() {
+      if (rehearsal.active) return;
       const iframe = embedFrame(), win = embedWindow(), api = embedApi();
       if (win && !watched.has(win)) { watched.add(win); try { win.addEventListener('error', e => post({type: 'frame-error', where: 'embed', message: String(e.message || e.error), stack: e.error?.stack ?? null})); win.addEventListener('unhandledrejection', e => post({type: 'frame-error', where: 'embed', message: String(e.reason?.message ?? e.reason), stack: e.reason?.stack ?? null})); } catch { /* not yet a document */ } }
       let canvas = null; try { canvas = win?.document?.querySelector('#stage canvas') ?? null; } catch { canvas = null; }
       const note = stage.querySelector('.animated-beta-note'), handoff = window.HaloFrameHandoff;
-      if (tile) {
-        // Slim state of a tile frame: what the grid's label and freshness need (the page never mirrors a tile).
-        let state = null; try { state = api?.state ?? null; } catch { state = null; }
-        post({type: 'state', tile: tileIndex, seq: ++stateSeq, ready: api?.ready === true, error: api?.error ?? null, pending: api?.pending ?? null, canRetainFrame: api?.canRetainFrame === true, visualsLoading: !!api?.visualsLoading,
-          clock: state?.clock ?? null, trackId: state?.camera?.trackId ?? null, mode: state?.camera?.mode ?? null, composed: lastComposed,
-          surface: canvas ? {width: canvas.width, height: canvas.height} : null, drawMs: api?.performance?.drawMs ?? null, applied: timing.applied, lastUpdateMs: timing.lastUpdateMs,
-          frame: iframe ? {hidden: iframe.hidden, visibility: iframe.style.visibility} : {hidden: true, visibility: 'hidden'},
-          note: note && !note.hidden ? note.textContent : null, loading: beta.loading, transportBlocked: beta.transportBlocked, asyncPresented});
-        asyncPresented = false; return;
-      }
       let handoffStatus = null; try { handoffStatus = handoff?.status ?? null; } catch (error) { handoffStatus = {error: error.message}; }
       const now = performance.now();
       if (now - lastPreparationSnapshotAt >= 200) {
@@ -579,9 +601,9 @@
     };
     handleCommand = function (m) { try { if (m.name === 'cancelPreparation') embedApi()?.cancelPreparation?.(...(m.args || [])); else if (m.name === 'resize') embedWindow()?.dispatchEvent(new Event('resize')); else if (m.name === 'prefetchFilm') prefetchFilm(m.args?.[0]); } catch (error) { reportError('command ' + m.name, error); } };
     // The page's film switcher asks for a background decode of the film under the pointer (library.js prefetch): this
-    // origin keeps its own decoded-film cache, which this frame reads when that film is opened. Never in a tile frame.
+    // origin keeps its own decoded-film cache, which this frame reads when that film is opened.
     async function prefetchFilm(id) {
-      if (tile || !id || id === filmId) return;
+      if (!id || id === filmId) return;
       const film = (await window.MCCDesktop.native('catalog')).films.find(f => f.id === id); if (!film) return;
       await window.HaloLibrary.prefetch({...film, filmUrl: toFrameOrigin(film.filmUrl), mapUrl: toFrameOrigin(film.mapUrl), mapMetadataUrl: toFrameOrigin(film.mapMetadataUrl), geometryUrl: film.geometryUrl ? toFrameOrigin(film.geometryUrl) : null});
     }
@@ -591,7 +613,7 @@
     // At most 4 per page update so a result that keeps changing cannot spin the paused frame.
     let represents = 0, representsAt = -1;
     const represent = () => { if (!latest || !booted || applying) return false; if (representsAt !== timing.received) { representsAt = timing.received; represents = 0; } if (represents >= 4) return false; represents++; scheduleApply(); return true; };
-    window.HaloFrameBoot = {beta, replay, map, timing, sim, get controls() { return controls; }, get embedWindow() { return embedWindow(); }, frameOp, represent};
+    window.HaloFrameBoot = {beta, replay, map, timing, sim, get rehearsal() { return {...rehearsal, timer: undefined, active: rehearsal.active ? {...rehearsal.active} : null}; }, get controls() { return controls; }, get embedWindow() { return embedWindow(); }, frameOp, represent};
     booted = true;
     status('ready', {players: replay.players.length, film: replay.film?.sha256 ?? null, map: replay.map?.sha256 ?? null});
     if (latest) scheduleApply(); else postState();

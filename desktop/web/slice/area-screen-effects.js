@@ -78,6 +78,13 @@ export function accumulateAreaScreenEffects(composite,datums,eye,forward,view={}
  }
  return {screen,applied,unsupported};
 }
+// The additional stops of the lasting screen effects only: the scenario's global one and those without a lifetime. A timed one (a
+// detonation's flash, lifetime ~1 s) is over before the native adaptation answers it (halo3.dll 287288 moves the stops only when
+// the targets of the whole delay window agree, then at most blendSpeed a step), so a seek's exposure seed must not adapt to it.
+export function lastingAdditionalStops(composite,datums,eye,forward,view={}){
+ const lasting=(datums||[]).map(datum=>({...datum,definitions:(datum.definitions||[]).filter(definition=>!(definition.lifetime>1e-4))}));
+ return accumulateAreaScreenEffects(composite,lasting,eye,forward,view).screen[0];
+}
 // Eye and forward of a three.js camera in world units (forward = -Z of its orientation).
 export function cameraEyeForward(camera){
  const q=camera.quaternion,x=q.x,y=q.y,z=q.z,w=q.w;

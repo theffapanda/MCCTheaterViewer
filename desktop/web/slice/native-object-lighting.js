@@ -66,38 +66,6 @@ export function nativePeriodicTable(){
  return periodicTable;
 }
 
-// P: DEPTH_FUNC is not client-cached by Chromium's WebGL; each getParameter is a
-// synchronous GPU-process round trip that waits for the frame's queued map
-// commands (~1 ms/frame in playback profiles). WebGL can change it only through
-// depthFunc() on the context (Three's state calls it too), so record valid calls
-// on this context from one initial query. Context loss/restore resets GL state,
-// so the next read queries again.
-const DEPTH_FUNCS=new Set([0x0200,0x0201,0x0202,0x0203,0x0204,0x0205,0x0206,0x0207]),depthFunctionTrackers=new WeakMap();
-export function trackedDepthFunction(gl){
- let t=depthFunctionTrackers.get(gl);
- if(!t){
-  const original=gl.depthFunc;if(typeof original!=='function')return (globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_FUNC);
-  t={value:null};depthFunctionTrackers.set(gl,t);
-  gl.depthFunc=function(func){const result=original.call(this===undefined||this===globalThis?gl:this,func);t.value=DEPTH_FUNCS.has(func)&&!gl.isContextLost?.()?func:null;return result;};
-  const invalidate=()=>{t.value=null;};gl.canvas?.addEventListener?.('webglcontextlost',invalidate);gl.canvas?.addEventListener?.('webglcontextrestored',invalidate);
- }
- if(t.value===null||gl.isContextLost?.())t.value=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_FUNC);
- return t.value;
-}
-// Same for DEPTH_RANGE (also a synchronous query). GL clamps both values to
-// [0,1] and stores GLfloat, which is what getParameter returns.
-const depthRangeTrackers=new WeakMap();
-function trackedDepthRange(gl){
- let t=depthRangeTrackers.get(gl);
- if(!t){
-  const original=gl.depthRange;if(typeof original!=='function')return (globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_RANGE);
-  t={value:null};depthRangeTrackers.set(gl,t);
-  gl.depthRange=function(near,far){const result=original.call(this===undefined||this===globalThis?gl:this,near,far);const n=Number(near),f=Number(far);t.value=Number.isFinite(n)&&Number.isFinite(f)&&Math.fround(n)<=Math.fround(f)&&!gl.isContextLost?.()?Float32Array.of(Math.min(1,Math.max(0,n)),Math.min(1,Math.max(0,f))):null;return result;};
-  const invalidate=()=>{t.value=null;};gl.canvas?.addEventListener?.('webglcontextlost',invalidate);gl.canvas?.addEventListener?.('webglcontextrestored',invalidate);
- }
- if(t.value===null||gl.isContextLost?.())t.value=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_RANGE);
- return t.value&&Float32Array.from(t.value);
-}
 // Projected-shadow caster eligibility of a world object (halo3.dll, retail):
 // 252AD2 adds the visible slot through 252540 with arg6 = slot flag bit 1, the
 // bit 2a05f4 requires. 252734 (252811..252831) sets it to
@@ -137,20 +105,6 @@ function horizontalFovScale(camera){
  // applied it, cause not isolated; without the flag the scale is the earlier hfov / 70 deg.
  const k=globalThis.window?.HaloPrototype?.renderCameraFovScale===true?RENDER_CAMERA_FOV_SCALE:1;
  return Math.fround(Math.fround(Math.fround(horizontal)/Math.fround(1.2217304706573486))*k);
-}
-// P-14: DEPTH_WRITEMASK, same tracking contract. depthMask(flag) stores
-// GLboolean(flag) (WebIDL ToBoolean), which getParameter(DEPTH_WRITEMASK) returns.
-const depthMaskTrackers=new WeakMap();
-function trackedDepthMask(gl){
- let t=depthMaskTrackers.get(gl);
- if(!t){
-  const original=gl.depthMask;if(typeof original!=='function')return (globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_WRITEMASK);
-  t={value:null};depthMaskTrackers.set(gl,t);
-  gl.depthMask=function(flag){const result=original.call(this===undefined||this===globalThis?gl:this,flag);t.value=!gl.isContextLost?.()?!!flag:null;return result;};
-  const invalidate=()=>{t.value=null;};gl.canvas?.addEventListener?.('webglcontextlost',invalidate);gl.canvas?.addEventListener?.('webglcontextrestored',invalidate);
- }
- if(t.value===null||gl.isContextLost?.())t.value=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_WRITEMASK);
- return t.value;
 }
 
 // The recovered probe cache has an exact same-pose shortcut for specialized and
@@ -263,7 +217,6 @@ export function prefetchLightingQueries(api,scene){
 export class NativeObjectLighting {
  constructor(local){
   // Opt-in shadow casters load lazily so a missing module never breaks lighting.
-  import('./native-shadow-casters.js').then(m=>{this.poseCasterModule=m;},e=>{this.poseCasterError=e.message;});
   this.local=local;this.api=(window.HaloHost||window.parent);this.entries=new Map();this.rejected=new WeakMap();this.pendingBindings=new Map();this.cache=new Map();this.status={state:'loading',nativeFrameParity:false};this.disposed=false;
   this.subjectInputs=new Map();this.activeSubjects=new Set();this.reasons=new Set();this.minimumBindings=new Map();
   // LocalScene.disabledAtmosphere layout: atmosphere[1].w < 0 disables scattering.
@@ -294,7 +247,9 @@ export class NativeObjectLighting {
    this.status.queryResources=this.queries.resourceLoad;
    // Particle tint from lightmap (native-particle-tint.js): the parent object's lighting record, taken as the
    // object probe query at the effect point (projectile type 5: one downward ray, radius clamped to 0.05).
-   {const queries=this.queries;setParticleLightingSource(position=>queries.sampleAt(position.map(Math.fround),[0,0,1],0.05,5));}
+   {const queries=this.queries;const object=position=>queries.sampleAt(position.map(Math.fround),[0,0,1],0.05,5);
+    // An effect on a surface (direction: the surface normal) has no parent object: its own lightprobe, else as an object there.
+    setParticleLightingSource((position,direction)=>(direction?queries.effectProbe(position,direction):null)??object(position),this.api.Halo3ActorLighting.pack);}
    // Replay meshes preserve Halo's top-origin UVs, as does preview.modelTexture.
    // Both original DDS rows and decoded normal-map PNGs must use that origin.
    t0=performance.now();this.resources=await loadMaterialResources(local,this.queries.materials,{topOriginUv:true});
@@ -1140,14 +1095,6 @@ export class NativeObjectLighting {
   });
   return nodes;
  }
- // shadow_generate alpha test of a bound object material (H3EK alpha_test_fx: always clips at
- // 0.5, whatever the material model): the alpha_test_map's GL texture and sample transform.
- casterAlphaTest(material){
-  const e=this.entries?.get(material);if(!e?.alphaTest)return null;
-  const texture=e.uniforms.objectAlphaTestMap.value,handle=texture&&this.renderer?.properties?.get(texture)?.__webglTexture;
-  if(!handle)return{unavailable:'alpha_test_map not uploaded yet'};
-  const t=e.uniforms.objectAlphaTestTransform.value;return{texture:handle,transform:new Float32Array([t.x,t.y,t.z,t.w])};
- }
  // The followed unit's game-state model: the subject's root outside the foreground view models.
  // The viewer hides it in first person; it stays posed and keeps its lighting subject.
  thirdPersonRoot(id,scene,fpRoots){
@@ -1172,239 +1119,7 @@ export class NativeObjectLighting {
   memo?.set(id,amount);
   return amount;
  }
- // C-3 submission (default on; HaloPrototype.nativeShadows=false opts out). Builds this frame's
- // complete 29e848 jobs from projectedShadowJobs' inputs and returns the
- // LocalScene.drawNative `nativeShadows` contract plus beginWorld(frame,post),
- // which the caller runs inside drawWorld before objects/actors draw: it
- // copies the structure depth (receiver exclusion) and fills the late inputs
- // (c3/c4 need the map pass's frame atmosphere, g_exposure the frame profile).
- // Jobs are published only after beginWorld, so a frame never draws partial jobs.
- shadowSubmission({gl,worldCamera,width,height,depthFunction}){
-  const J=this.api?.Halo3ShadowJobs??globalThis.Halo3ShadowJobs,Shadows=this.api?.Halo3ProjectedShadows??globalThis.Halo3ProjectedShadows,status=this.status.projectedShadows??={};
-  const fail=reason=>{status.submission={state:'unavailable',reason,submitted:0};return null;};
-  const PoseCasters=this.poseCasterModule?.ViewerPoseCasters,POSE_PROVENANCE=this.poseCasterModule?.POSE_PROVENANCE;
-  if(!J?.completeReceiver||!Shadows)return fail('Halo3ShadowJobs/Halo3ProjectedShadows modules not loaded');
-  if(!PoseCasters)return fail('native-shadow-casters.js not loaded'+(this.poseCasterError?': '+this.poseCasterError:''));
-  if(status.state!=='constructed'||!Array.isArray(this.shadowJobInputs))return fail('projected shadow jobs not constructed this frame');
-  // Encoding = depth ordering of the scene buffer (nearer smaller vs reversed).
-  // Ordinary playback draws the map with GL LESS after Three's resetState: same
-  // ordering as LEQUAL. Native surface 3 is reversed (GEQUAL).
-  const encoding=depthFunction===gl.LEQUAL||depthFunction===gl.LESS?'LEQUAL':depthFunction===gl.GEQUAL||depthFunction===gl.GREATER?'GEQUAL':null;if(!encoding)return fail('scene depth comparison has no nearer/farther ordering');
-  if(!worldCamera?.isPerspectiveCamera)return fail('perspective world camera required for c8/main record');
-  if(!this.shadowRenderer||this.shadowRendererKey!==encoding||this.shadowRendererGL!==gl){this.disposeShadows();this.shadowRenderer=new Shadows(gl,{textureYDown:false,depthFunction:encoding});this.shadowCasters=new PoseCasters(this.shadowRenderer.casters,{alphaTest:material=>this.casterAlphaTest(material)});this.shadowRendererKey=encoding;this.shadowRendererGL=gl;}
-  worldCamera.updateMatrixWorld();
-  const W=worldCamera.matrixWorld.elements,P=worldCamera.projectionMatrix.elements,main=J.mainRecordFromGL(W,P),mainViewRows=J.d3dViewRows(J.viewProjection(W,P)),depthLinearization=J.viewDepthLinearization(P);
-  const pending=[],dropped=[],excluded=[];
-  for(const input of this.shadowJobInputs){
-   const root=input.root??this.subjectRoots?.get(input.id);if(!root){dropped.push({subject:input.id,reason:'no rendered root'});continue;}
-   // 2A0504 casts the first-person unit's game-state model, which the viewer hides (posed) in
-   // first person: plan below its root and refresh its world matrices for this frame.
-   if(input.firstPerson)root.updateMatrixWorld(true);
-   const plan=this.shadowCasters.plan(root,worldCamera.layers,{hiddenRoot:!!input.firstPerson});
-   if(plan.unsupported.length){dropped.push({subject:input.id,reason:plan.unsupported.join('; ')});continue;}
-   if(plan.excluded.length)excluded.push({subject:input.id,parts:plan.excluded});
-   if(!plan.parts.length){dropped.push({subject:input.id,reason:'no casting parts'});continue;}
-   const job=J.buildJob({objectId:input.id,alpha:input.alpha??1,size:input.size,special:input.special,direction:input.direction,bounds:input.bounds,mainViewRows,main,depthLinearization,viewport:[0,0,width,height],screenHeight:height,caster:J.nativeCaster([])});
-   if(!job.receiver?.filter){dropped.push({subject:input.id,reason:job.shader.name+' not decoded'});continue;}
-   job.actors=[{inputs:this.shadowCasters,track:{plan,viewRows:job.casterViewRows},seconds:0,frame:0}];pending.push(job);
-  }
-  const jobs=[],renderer=this.shadowRenderer,state={structure:null};
-  // Native now: MCC-scaled budget/size (1800D862C), 2A0504 first-person rule, 28B2C0 fade alpha
-  // (with the hlmt LOD export), 2a05f4 roots/threshold, 29dd68 child spheres. Remaining:
-  const fadeAlpha=this.status.projectedShadows?.unresolved?.find(u=>/fade alpha 1|28B2C0/.test(u));
-  const approximate=[...(fadeAlpha?['receiver alpha 1: '+fadeAlpha]:[]),
-   'visible list: viewer frustum subjects for the portal frusta; no shadow-only (3x radius) casters; seated riders cast separately',
-   '2a704c pixels per unit from the viewer canvas height (native: the MCC window resolution)',
-   'caster geometry: '+POSE_PROVENANCE+'; transparent parts never cast (no shadow_generate); alpha-tested parts clip at 0.5 when bound natively (older prepared scenes export them without alpha_test_map: their generic fallback parts are dropped)','main record, c8 and View_Projection: viewer camera in native form (derived)','scene depth encoding '+encoding+' (volume test mapped)','receiver gamma2 flags false (untraced)',
-   'object/actor receivers: normals redrawn after the world pass (native 180278e54 precedes it); unbound or blended object materials stay excluded',
-   'receivers run after world transparents/effects; native 284638 precedes them (and the first-person lighting pass 1802859AB): needs a world-pass hook between opaque and transparent submission',
-   'ordinary playback: albedo/normal pass runs after the map radiance pass against its depth (native order: before)'];
-  status.submission={state:'pending-world',pending:pending.length,dropped,excluded,submitted:0,poseProvenance:POSE_PROVENANCE,receivers:window.HaloPrototype?.objectShadowReceivers===false?'structure pixels only (HaloPrototype.objectShadowReceivers=false)':'structure pixels + world-opaque object/actor normals (first-person models excluded, as natively)',approximate};
-  return{
-   jobs,encoding,pending:pending.length,volumes:pending.map(job=>job.volume.packet),
-   renderer:{draw:args=>{this.shadowCasters.beginFrame();try{const result=renderer.draw({...args,structureDepth:state.structure,savedDepthRange:args.resetState?trackedDepthRange(gl):undefined});Object.assign(status.submission,{state:'submitted',submitted:result.jobs,draws:result.draws});status.submitted=result.jobs;return result;}finally{this.shadowCasters.endFrame();}}},
-   beginWorld:(frame,post)=>{
-    const profile=frame?.profile;if(!Number.isFinite(profile?.exposure))throw Error('Frame exposure required for shadow receivers');
-    if(profile.bloom?.hdrScale!==J.RECEIVER_DARK_MULTIPLIER)throw Error('Frame HDR scale differs from native 2^[8ac5c0]');
-    state.structure=this.copyStructureDepth(gl,post);jobs.length=0; // a prepared context may render twice (provisional + final)
-    for(const job of pending)jobs.push(J.completeReceiver(job,{atmosphere:this.frameAtmosphere,eye:main.frame.position,exposure:profile.exposure}));
-    status.submission.state='ready';
-   }
-  };
- }
- copyStructureDepth(gl,post){
-  const source=post.depthTargets?.get('scene');if(!source)throw Error('Native scene depth has not been allocated');
-  const read=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.READ_FRAMEBUFFER_BINDING),draw=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DRAW_FRAMEBUFFER_BINDING),scissor=(globalThis.HaloLocalScene?.glIsEnabled??((g,c)=>g.isEnabled(c)))(gl,gl.SCISSOR_TEST);
-  try{const copy=post.sceneDepthTarget('shadowStructure',source.width,source.height);gl.disable(gl.SCISSOR_TEST);gl.bindFramebuffer(gl.READ_FRAMEBUFFER,source.framebuffer);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,copy.framebuffer);gl.blitFramebuffer(0,0,source.width,source.height,0,0,source.width,source.height,gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT,gl.NEAREST);return copy.texture;}
-  finally{gl.bindFramebuffer(gl.READ_FRAMEBUFFER,read);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,draw);if(scissor)gl.enable(gl.SCISSOR_TEST);}
- }
- // C-3 ordinary playback (AuthoredLightingPlayback drawWorld). The map radiance
- // pass has already drawn; objects/actors have not. begin: jobs for this frame,
- // the native albedo/normal pass (180278e54) for the map's opaque parts through
- // LocalScene.drawNativeGeometry, then the structure-depth copy and late
- // receiver inputs. end (after the world pass, where LocalScene.drawNative puts
- // nativeShadows): caster -> volume -> receiver per job. Any failure is reported
- // in status and the frame continues without shadows. Viewer ordering: the
- // geometry pass follows the map radiance pass instead of preceding it, so it
- // depth-tests (nearer-or-equal, same program and transform) against the map's
- // finished depth; depth-writing map effects therefore hide structure normals.
- beginPlaybackShadows({gl,post,frame,mapCamera,bounds,mapOptions,worldCamera,resetState=null}){
-  const now=globalThis.performance?.now?.bind(globalThis.performance)??Date.now,start=now();
-  if(window.HaloPrototype?.nativeShadows===false){const s=this.status.projectedShadows;if(s)s.submission={state:'disabled',reason:'HaloPrototype.nativeShadows=false',submitted:0};return null;}
-  try{
-   const ldr=frame?.buffers?.ldr;if(!ldr?.framebuffer||!post)throw Error('Native scene buffers and postprocess required');
-   const depthFunction=trackedDepthFunction(gl),contract=this.shadowSubmission({gl,worldCamera,width:ldr.width,height:ldr.height,depthFunction});
-   if(!contract)return null;
-   const submission=this.status.projectedShadows.submission;
-   if(contract.pending===0){submission.state='idle';submission.cpuMs=now()-start;return null;}
-   const t1=now(),geometry=this.shadowGeometry(gl,post,mapCamera,bounds,mapOptions,contract.encoding,contract.volumes),t2=now();
-   contract.beginWorld(frame,post);const t3=now();
-   submission.geometry=this.shadowGeometryStatus;submission.cpuMs=t3-start;submission.cpuStages={jobs:t1-start,geometry:t2-t1,structure:t3-t2,draw:0};
-   return{contract,geometry,start,resetState,gl,worldCamera};
-  }catch(error){const s=this.status.projectedShadows??={};s.submission={state:'error',stage:'begin',reason:error.message,submitted:0};s.submitted=0;return null;}
- }
- endPlaybackShadows(handle,frame,post){
-  const now=globalThis.performance?.now?.bind(globalThis.performance)??Date.now,start=now();
-  const submission=this.status.projectedShadows?.submission;
-  // Object/actor receivers (default on; HaloPrototype.objectShadowReceivers=false keeps
-  // structure-only receivers). A failure is reported and leaves structure-only receivers.
-  let objectCoverage=false;
-  if(window.HaloPrototype?.objectShadowReceivers!==false&&handle.gl){
-   try{const pass=this.drawObjectNormals(handle.gl,post,handle.geometry,handle.worldCamera);objectCoverage=pass.meshes>0;if(submission)submission.objectReceivers=pass;}
-   catch(error){if(submission)submission.objectReceivers={state:'error',reason:error.message};}
-   finally{handle.resetState?.();}
-  }else if(submission)submission.objectReceivers={state:'disabled'};
-  try{handle.contract.renderer.draw({post,buffers:frame.buffers,geometry:handle.geometry,jobs:handle.contract.jobs,resetState:handle.resetState,objectCoverage});}
-  catch(error){if(submission)Object.assign(submission,{state:'error',stage:'draw',reason:error.message,submitted:0});if(this.status.projectedShadows)this.status.projectedShadows.submitted=0;}
-  if(submission){const draw=now()-start;submission.cpuMs=(submission.cpuMs||0)+draw;if(submission.cpuStages)submission.cpuStages.draw=draw;}
- }
- // Receiver normals of world-opaque objects and actors (native 180278e54 draws them into surface
- // 20 before 284638). Every visible mesh whose materials are all bound, opaque native object
- // materials is redrawn with objectGeometryPass (bumped world normal) where it is the visible
- // surface (depth EQUAL against the finished scene depth, no depth writes). The normal alpha is
- // cleared first so alpha 1 marks exactly these pixels. First-person view models are left out:
- // natively their lighting pass (1802859AB) follows the shadow pass and overwrites them.
- drawObjectNormals(gl,post,geometry,worldCamera){
-  const renderer=this.renderer,scene=this.lastScene,depth=post.depthTargets?.get('scene'),normal=geometry?.normal;
-  if(!renderer||!scene||!worldCamera)throw Error('Object normal pass needs the prepared renderer, scene and camera');
-  if(!depth||!normal?.texture)throw Error('Native scene depth and normal target required');
-  if(typeof renderer.setRenderTargetFramebuffer!=='function')throw Error('Renderer cannot target a native framebuffer');
-  let fb=this.normalPassFramebuffer;
-  if(!fb||this.normalPassKey?.normal!==normal.texture||this.normalPassKey?.depth!==depth.texture){
-   fb??=this.normalPassFramebuffer=gl.createFramebuffer();
-   const previous=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.FRAMEBUFFER_BINDING);
-   try{gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,normal.texture,0);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_STENCIL_ATTACHMENT,gl.TEXTURE_2D,depth.texture,0);gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-    const status=gl.checkFramebufferStatus(gl.FRAMEBUFFER);if(status!==gl.FRAMEBUFFER_COMPLETE){this.normalPassKey=null;throw Error('Object normal framebuffer incomplete: 0x'+Number(status).toString(16));}}
-   finally{gl.bindFramebuffer(gl.FRAMEBUFFER,previous);}
-   this.normalPassKey={normal:normal.texture,depth:depth.texture};
-  }
-  // Clear only the alpha channel (glClearBuffer honours the colour mask).
-  const previous=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.FRAMEBUFFER_BINDING);
-  gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.disable(gl.SCISSOR_TEST);gl.colorMask(false,false,false,true);gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);gl.colorMask(true,true,true,true);gl.bindFramebuffer(gl.FRAMEBUFFER,previous);
-  const fpRoots=this.lastForegroundRoots||new Set(),opaque=material=>{const e=this.entries.get(material);return !!e&&material.visible!==false&&!material.transparent&&material.depthWrite!==false&&material.colorWrite!==false&&(!e.blendMode||e.blendMode==='opaque')&&!e.sourceDecal;};
-  const hidden=[],kept=[],materials=new Map();
-  // R-2: Three draws nothing below a hidden node, so its subtree (bone chains of hidden rigs,
-  // pooled effects, first-person roots) is neither kept nor hidden: the same pixels as the full
-  // traversal, whose kept meshes below hidden ancestors were never drawn. Single materials are
-  // tested without a per-node array. HaloPrototype.objectNormalsVisibleWalk=false restores it.
-  const classify=node=>{
-   if(!node.isMesh&&!node.isPoints&&!node.isLine&&!node.isSprite)return;
-   const material=node.material,array=Array.isArray(material);
-   if(node.isMesh&&!node.isInstancedMesh&&(array?material.length>0&&material.every(opaque):opaque(material))){kept.push(node);if(array)for(const m of material)materials.set(m,null);else materials.set(material,null);}
-   else{hidden.push(node);node.visible=false;}
-  };
-  if(window.HaloPrototype?.objectNormalsVisibleWalk!==false){
-   const visit=node=>{
-    if(node.visible===false)return;
-    if(fpRoots.has(node)){hidden.push(node);node.visible=false;return;}
-    // Children first: classify can hide this node, which must not prune its subtree here.
-    const children=node.children;for(let i=0;i<children.length;i++)visit(children[i]);
-    classify(node);
-   };
-   const children=scene.children;for(let i=0;i<children.length;i++)visit(children[i]);
-  }else scene.traverse(node=>{
-   if(node===scene||node.visible===false)return;
-   if(fpRoots.has(node)){hidden.push(node);node.visible=false;return;}
-   classify(node);
-  });
-  const target=this.normalPassTarget??=new T.WebGLRenderTarget(1,1,{depthBuffer:false,stencilBuffer:false});
-  const previousTarget=renderer.getRenderTarget(),autoClear=renderer.autoClear;
-  try{
-   if(!kept.length)return{state:'empty',meshes:0};
-   for(const m of materials.keys()){materials.set(m,{depthFunc:m.depthFunc,depthWrite:m.depthWrite,depthTest:m.depthTest,blending:m.blending});m.depthFunc=T.EqualDepth;m.depthWrite=false;m.depthTest=true;m.blending=T.NoBlending;this.entries.get(m).uniforms.objectGeometryPass.value=true;}
-   // Assign the size directly (as NativeWorldPass does): setSize would dispose the target and
-   // with it the attached native framebuffer.
-   target.width=depth.width;target.height=depth.height;target.viewport.set(0,0,depth.width,depth.height);target.scissor.set(0,0,depth.width,depth.height);
-   renderer.setRenderTargetFramebuffer(target,fb);renderer.resetState();renderer.setRenderTarget(target);renderer.autoClear=false;
-   // M5 (11-20): the kept opaque meshes draw through the object pass's tables (phase 'normals': the rows carry
-   // objectGeometryPass on and the EqualDepth/no-blend state); three draws what the pass leaves.
-   if(this.bindlessRender&&window.HaloPrototype?.objectBindlessNormals!==false)this.bindlessRender(scene,worldCamera,{phase:'normals',after:()=>renderer.setRenderTarget(target)});
-   else renderer.render(scene,worldCamera);
-   return{state:'drawn',meshes:kept.length,materials:materials.size,coverage:'surface 20 alpha (receiver reads rgb only)'};
-  }finally{
-   for(const [m,s]of materials){if(!s)continue;Object.assign(m,s);this.entries.get(m).uniforms.objectGeometryPass.value=false;}
-   for(const node of hidden)node.visible=true;
-   renderer.setRenderTarget(previousTarget);renderer.autoClear=autoClear;
-  }
- }
- // Native 180278e54 targets: MRT0 surface 18 (RGBA8, sRGB view) never colour-
- // cleared ([846bb724] only written 0), MRT1 surface 20 (R10G10B10A2) cleared to
- // 0x008080ff, scene depth attached. Same surfaces as Halo3Postprocess
- // beginGeometry, whose validation rejects the native null albedo clear.
- // Only receivers read surface 20, and a receiver shades only pixels the
- // z-fail volume stencils, i.e. whose visible point lies inside that job's
- // volume. The pass therefore draws just the opaque parts whose bounds meet
- // some volume's bounds: the normal at every receiver-shaded pixel is the
- // same as with the whole map; elsewhere surface 20 keeps its native clear.
- // Volume bounds: the packed 801310 mesh lies in the [-1,1]^3 cube, decoded
- // by compression scale then the three node rows (caster vertex shader).
- shadowGeometryCull(parts,volumes){
-  const local=this.local,boxes=this.shadowVolumeBoxes?.length>=volumes.length*6?this.shadowVolumeBoxes:(this.shadowVolumeBoxes=new Float64Array(Math.max(36,volumes.length*12))),union=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
-  volumes.forEach((packet,v)=>{const n=packet.nodeRows,s=packet.compression;for(let i=0;i<3;i++){const c=n[i*4+3]+n[i*4]*s[4]+n[i*4+1]*s[5]+n[i*4+2]*s[6],e=Math.abs(n[i*4]*s[0])+Math.abs(n[i*4+1]*s[1])+Math.abs(n[i*4+2]*s[2]),pad=1e-4*Math.max(1,Math.abs(c)+e);boxes[v*6+i]=c;boxes[v*6+3+i]=e+pad;union[i]=Math.min(union[i],c-e-pad);union[3+i]=Math.max(union[3+i],c+e+pad);}});
-  const out=this.shadowGeometryCulled??=[];out.length=0;
-  for(const part of parts){
-   const b=local.partBounds.get(part),c=b?.center,r=b?.radius;
-   if(!c||!r||!c.every(Number.isFinite)||!r.every(Number.isFinite)){out.push(part);continue;} // unknown bounds: keep
-   if(c[0]+r[0]<union[0]||c[0]-r[0]>union[3]||c[1]+r[1]<union[1]||c[1]-r[1]>union[4]||c[2]+r[2]<union[2]||c[2]-r[2]>union[5])continue;
-   for(let v=0;v<volumes.length;v++){const o=v*6;if(Math.abs(c[0]-boxes[o])<=r[0]+boxes[o+3]&&Math.abs(c[1]-boxes[o+1])<=r[1]+boxes[o+4]&&Math.abs(c[2]-boxes[o+2])<=r[2]+boxes[o+5]){out.push(part);break;}}
-  }
-  return out;
- }
- shadowGeometry(gl,post,camera,bounds,options,encoding,volumes=null){
-  const J=this.api?.Halo3ShadowJobs??globalThis.Halo3ShadowJobs,local=this.local,depth=post.depthTargets?.get('scene');
-  if(!depth)throw Error('Native scene depth has not been allocated');
-  if(typeof local?.drawNativeGeometry!=='function'||!Array.isArray(local.drawParts)||!local.partBounds)throw Error('LocalScene native geometry pass unavailable');
-  const source=local.drawParts;
-  if(this.shadowGeometryParts?.source!==source||this.shadowGeometryParts.materials!==local.scene.materials){
-   const materials=local.scene.materials,parts=[];let transparent=0,unbounded=0;
-   for(const part of source){if(part.sky)continue;if(['blend','pre_multiplied','additive'].includes(materials[part.material]?.alphaMode)){transparent++;continue;}if(!local.partBounds.has(part)){unbounded++;continue;}parts.push(part);}
-   this.shadowGeometryParts={source,materials,parts};
-   this.shadowGeometryStatus={pass:'180278e54 albedo/normal (map opaque parts meeting a receiver volume)',opaqueParts:parts.length,parts:parts.length,transparentSkipped:transparent,unboundedSkipped:unbounded,order:'after map radiance (viewer); native precedes it',objectNormals:'objects/actors write no albedo-entry normal; receivers exclude their pixels'};
-  }
-  const drawn=Array.isArray(volumes)?this.shadowGeometryCull(this.shadowGeometryParts.parts,volumes):this.shadowGeometryParts.parts;this.shadowGeometryStatus.parts=drawn.length;
-  const self=this,facade={beginGeometry({normalClear}){
-   const albedo=post.target('sceneAlbedo',depth.width,depth.height,gl.SRGB8_ALPHA8),normal=post.target('sceneNormal',depth.width,depth.height,gl.RGB10_A2);
-   gl.bindFramebuffer(gl.FRAMEBUFFER,albedo.framebuffer);
-   const key=self.shadowGeometryAttachments;
-   if(key?.albedo!==albedo||key.normal!==normal||key.depth!==depth.texture){
-    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT1,gl.TEXTURE_2D,normal.texture,0);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_STENCIL_ATTACHMENT,gl.TEXTURE_2D,depth.texture,0);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);
-    const status=gl.checkFramebufferStatus(gl.FRAMEBUFFER);if(status!==gl.FRAMEBUFFER_COMPLETE){self.shadowGeometryAttachments=null;throw Error('Native albedo/normal MRT incomplete: 0x'+Number(status).toString(16));}
-    self.shadowGeometryAttachments={albedo,normal,depth:depth.texture};
-   }else gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);
-   gl.viewport(0,0,depth.width,depth.height);gl.clearBufferfv(gl.COLOR,1,normalClear);
-   return{albedo,normal,depth};
-  }};
-  const func=trackedDepthFunction(gl),test=(globalThis.HaloLocalScene?.glIsEnabled??((g,c)=>g.isEnabled(c)))(gl,gl.DEPTH_TEST),mask=trackedDepthMask(gl);
-  try{
-   // 277f90 reversed key 0x1f = GREATER_EQUAL with writes: nearer-or-equal.
-   gl.enable(gl.DEPTH_TEST);gl.depthMask(true);gl.depthFunc(encoding==='GEQUAL'?gl.GEQUAL:gl.LEQUAL);
-   return local.drawNativeGeometry(camera,bounds,options,facade,{parts:drawn,albedoClear:J.GEOMETRY_PASS.albedoClear,normalClear:J.GEOMETRY_PASS.normalClear});
-  }finally{gl.depthFunc(func);gl.depthMask(mask);if(test)gl.enable(gl.DEPTH_TEST);else gl.disable(gl.DEPTH_TEST);}
- }
- disposeShadows(){this.shadowRenderer?.dispose();this.shadowRenderer=null;this.shadowCasters=null;this.shadowGeometryAttachments=null;
-  if(this.normalPassTarget){this.renderer?.setRenderTargetFramebuffer?.(this.normalPassTarget,undefined);this.normalPassTarget.dispose();this.normalPassTarget=null;}
-  if(this.normalPassFramebuffer){this.shadowRendererGL?.deleteFramebuffer(this.normalPassFramebuffer);this.normalPassFramebuffer=null;this.normalPassKey=null;}}
- dispose(){this.disposeShadows();this.disposed=true;for(const [m,e]of this.entries){m.removeEventListener('dispose',e.release);m.onBeforeCompile=e.previous;m.customProgramCacheKey=e.key;Object.assign(m,e.oldBlend);m.needsUpdate=true;}this.entries.clear();this.cache.clear();this.subjectInputs.clear();this.minimumBindings.clear();for(const t of this.lookups||[])t.dispose();this.resources?.dispose();}
+ dispose(){this.disposed=true;for(const [m,e]of this.entries){m.removeEventListener('dispose',e.release);m.onBeforeCompile=e.previous;m.customProgramCacheKey=e.key;Object.assign(m,e.oldBlend);m.needsUpdate=true;}this.entries.clear();this.cache.clear();this.subjectInputs.clear();this.minimumBindings.clear();for(const t of this.lookups||[])t.dispose();this.resources?.dispose();}
 }
 // H3EK albedo_fx. Albedo remains authored even when a spatial probe misses.
 const albedoShade=`if(objectSourceAlbedo){

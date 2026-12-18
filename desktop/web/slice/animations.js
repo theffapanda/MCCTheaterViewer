@@ -47,15 +47,11 @@ export function bodyActionLabel(action){return action.kind==='reload'?'reload_1'
 // Melee start fallback (halo3.dll 3B497C): when the unit refuses the chosen melee_strike_N (3B4BB6 returns 0) the engine
 // retries melee_strike_1 (3B4BF2), then the plain melee action, string id 0xA (3B4C92). Other labels have no retry.
 export function bodyActionLabels(action){const label=bodyActionLabel(action);return /^melee_strike_\d+$/.test(label)?[...new Set([label,'melee_strike_1','melee'])]:[label];}
-export function actionClipSeconds(action,duration,markers=action.markers){
- const marker=markers?.find(m=>m.type==='primary_keyframe');
- // Melee sets no playback rate: the unit goal (3b4c12) and first-person clip
- // both run at their authored rate from the melee start tick.
- if(action.kind==='grenade'&&action.releaseAge>0&&marker&&action.releaseAge<action.duration){
-  // First- and third-person native clips have different release frames.
-  // Both hands reach their own native keyframe at the recorded count decrement.
-  return action.age<=action.releaseAge?action.age*marker.seconds/action.releaseAge:marker.seconds+(action.age-action.releaseAge)*(duration-marker.seconds)/(action.duration-action.releaseAge);
- }
+// Clip time of an action. Melee and throws set no playback rate: the unit goal (3b4c12) and the first-person clip both run
+// at their authored rate from the start tick. A throw is not timed to the release of its grenade: own throw at 5722 on
+// Assembly (4127F544, MCC state stream FPML): the hand passes the camera at clip frame 5 on tick 5733 = start + 1 + 2 x 5,
+// and the grenade count drops at 5739, 8 ticks before the clip shows its primary_keyframe (frame 12).
+export function actionClipSeconds(action,duration){
  return action.poseDuration>0?action.age*duration/action.poseDuration:action.age;
 }
 // Native-route layer weight. Timing/weight carriers remain reconstruction until accepted native state exists.
@@ -181,7 +177,7 @@ export class OriginalAnimations {
    updateModelWorld(rig.root);
   }
  }
- actionSeconds(action,duration,markers=action.markers){return actionClipSeconds(action,duration,markers);}
+ actionSeconds(action,duration){return actionClipSeconds(action,duration);}
  firstPersonActionSeconds(action,duration){
   if(action.continuousFire)return ((action.age%duration)+duration)%duration;
   return this.actionSeconds(action,duration);
@@ -349,13 +345,13 @@ export class OriginalAnimations {
  }
  // The action as the unit plays it (unitActionPhase): the action it replaces until it shows, nothing once its unit
  // clip has shown its last frame, and in between the unit clip at half a frame per tick (the first-person time
- // warps, poseDuration and the grenade release remap, do not apply to the unit).
+ // warp, poseDuration, does not apply to the unit).
  unitBodyAction(action,rate=60){
   if(!action||!Number.isFinite(action.age)||globalThis.HaloPrototype?.nativeUnitArmTiming===false)return action??null;
   const library=this.libraries?.get(action.profileId)||this,clip=library.clips?.[action.bodyClip||bodyActionLabels(action).map(l=>library.profile?.thirdPersonAnimations?.[l]).find(Boolean)];
   const frames=clip?Math.round(clip.duration*clip.fps):0,{phase,shift}=unitActionPhase(action,rate,frames);
   if(phase<0)return action.blendFrom??null;if(phase>0)return null;
-  return frames>1?{...action,age:action.age-shift/rate,duration:(2*(frames-1)+1)/rate,poseDuration:0,releaseAge:0}:shift?{...action,age:action.age-shift/rate}:action;
+  return frames>1?{...action,age:action.age-shift/rate,duration:(2*(frames-1)+1)/rate,poseDuration:0}:shift?{...action,age:action.age-shift/rate}:action;
  }
  bodyActionPose(base,action){
   const library=this.libraries?.get(action?.profileId)||this,mapping=library.profile?.thirdPersonAnimations||{};
@@ -370,7 +366,7 @@ export class OriginalAnimations {
   // Some installed body actions have a native resource but no exported clip.
   // Their matching first-person clip supplies the playback duration.
   const duration=c?.duration||library.clips[action.clip]?.duration||action.duration;
-  const seconds=library.actionSeconds(action,duration,action.bodyMetadata?.markers);
+  const seconds=library.actionSeconds(action,duration);
   if(nativeRoute){
    // Resource flags preserve un-authored locomotion components.
    // A plain melee action can be a full-body Base clip: it replaces the whole pose instead of layering.

@@ -87,25 +87,27 @@ export class ProjectileLightVolumes{
     for(let i=0;i<count;i++){
      inputs[0]=i/(num-1);
      // Exported state is clamped to 8-bit color/alpha (s_gpu_storage_argb8).
-     const g=v.nativeGpu,color=Native.mapRange(g,COLOR,Native.evaluateProperty(g,COLOR,inputs)).map(Native.clamp),alpha=Native.clamp(Native.evaluateProperty(g,ALPHA,inputs));
+     const g=v.nativeGpu,color=Native.mapRange(g,COLOR,Native.evaluateProperty(g,COLOR,inputs)),alpha=Native.clamp(Native.evaluateProperty(g,ALPHA,inputs));
      const thickness=Native.evaluateProperty(g,THICKNESS,inputs),intensity=Native.evaluateProperty(g,INTENSITY,inputs);
      // Host mode (native-effect-meshes.js viewEffects): the host builds each profile's billboard, width and alpha from EACH view's eye
      // (flag viewVolume); the vertex carries the profile centre, the direction, thickness / profile count, and profile length /
      // brightness ratio / spacing. Its colour alpha is the profile alpha before the view terms. Before, the main camera's
      // billboards were drawn in every multi-view tile.
-     const p=origin.map((x,j)=>x+dir[j]*(offset+spacing*i)),c=p.map((x,j)=>x-eye[j]),cl=Math.hypot(...c);
-     const view=cl>0?c.map(x=>x/cl):[0,0,0],cross=[dir[1]*view[2]-dir[2]*view[1],dir[2]*view[0]-dir[0]*view[2],dir[0]*view[1]-dir[1]*view[0]],sinView=Math.hypot(...cross),seen=cl>0&&sinView>1e-6;
+     // Plain numbers, no arrays per profile (12-17: this loop was 20 MB/s of garbage in a fight); the arithmetic and its order are unchanged.
+     const along=offset+spacing*i,p0=origin[0]+dir[0]*along,p1=origin[1]+dir[1]*along,p2=origin[2]+dir[2]*along,c0=p0-eye[0],c1=p1-eye[1],c2=p2-eye[2],cl=Math.hypot(c0,c1,c2);
+     const v0=cl>0?c0/cl:0,v1=cl>0?c1/cl:0,v2=cl>0?c2/cl:0,sinView=Math.hypot(dir[1]*v2-dir[2]*v1,dir[2]*v0-dir[0]*v2,dir[0]*v1-dir[1]*v0),seen=cl>0&&sinView>1e-6;
      if(!seen&&!hostView)continue;
      const width=thickness+(profileLength-thickness)*sinView;
-     const b1=seen?[view[1]*dir[2]-view[2]*dir[1],view[2]*dir[0]-view[0]*dir[2],view[0]*dir[1]-view[1]*dir[0]].map(x=>x/sinView):[0,0,0];
-     const b0=[view[1]*b1[2]-view[2]*b1[1],view[2]*b1[0]-view[0]*b1[2],view[0]*b1[1]-view[1]*b1[0]];
+     const r0=seen?(v1*dir[2]-v2*dir[1])/sinView:0,r1=seen?(v2*dir[0]-v0*dir[2])/sinView:0,r2=seen?(v0*dir[1]-v1*dir[0])/sinView:0;
+     const q0=v1*r2-v2*r1,q1=v2*r0-v0*r2,q2=v0*r1-v1*r0;
      const overdraw=seen?Math.min(num,width/(spacing*sinView)):1,a=seen?alpha*(v.brightnessRatio+(1-v.brightnessRatio)*sinView)/overdraw:0;
-     for(const [sx,sy]of corners){const x=(sx-.5)*width,y=(sy-.5)*thickness;
-      item.positions.push(p[0]+x*b0[0]+y*b1[0],p[1]+x*b0[1]+y*b1[1],p[2]+x*b0[2]+y*b1[2]);
-      item.colors.push(color[0]*intensity,color[1]*intensity,color[2]*intensity,hostView?alpha:a);
+     const red=Native.clamp(color[0])*intensity,green=Native.clamp(color[1])*intensity,blue=Native.clamp(color[2])*intensity;
+     for(const corner of corners){const sx=corner[0],sy=corner[1],x=(sx-.5)*width,y=(sy-.5)*thickness;
+      item.positions.push(p0+x*q0+y*r0,p1+x*q1+y*r1,p2+x*q2+y*r2);
+      item.colors.push(red,green,blue,hostView?alpha:a);
       // HLSL texcoord origin is the image top; loaded textures are flipped.
       item.uvs.push(sx,1-sy);
-      if(hostView){item.centers.push(p[0],p[1],p[2]);item.dirs.push(dir[0],dir[1],dir[2]);item.ks.push(thickness,num);item.lengths.push(profileLength);item.ratios.push(v.brightnessRatio);item.spacings.push(spacing);}}
+      if(hostView){item.centers.push(p0,p1,p2);item.dirs.push(dir[0],dir[1],dir[2]);item.ks.push(thickness,num);item.lengths.push(profileLength);item.ratios.push(v.brightnessRatio);item.spacings.push(spacing);}}
      profiles++;
     }
    }

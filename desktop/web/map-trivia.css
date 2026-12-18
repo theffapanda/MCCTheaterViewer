@@ -1,0 +1,19 @@
+/* The opening panel (map-trivia.js): title, one status line, one fact. Anchored at its top so the title never moves with the fact. */
+#mapTrivia{position:absolute;left:50%;top:calc(50% - 76px);transform:translateX(-50%);z-index:4;width:min(560px,calc(100% - 48px));text-align:center;pointer-events:none}
+#mapTrivia[hidden]{display:none}
+#mapTrivia strong{display:block;color:var(--text);font-size:18px;font-weight:600}
+#mapTrivia .map-trivia-status{margin-top:8px;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+#mapTrivia p{margin:30px 0 0;color:var(--text);font-size:18px;line-height:1.5;text-wrap:balance}
+#mapTrivia[data-phase=map]{top:auto;bottom:64px;width:min(440px,calc(100% - 48px));padding:10px 16px;border-radius:10px;background:#0c131ce6;border:1px solid #ffffff24}
+#mapTrivia[data-phase=map] strong{display:none}
+#mapTrivia[data-phase=map] .map-trivia-status{margin:0;font-size:12px}
+#mapTrivia[data-phase=map] p{margin-top:5px;font-size:13px}
+#mapTrivia p.map-trivia-in{animation:map-trivia-in .35s ease-out}
+/* One loading text at a time. Errors and the 2D view have no panel, so their texts show as before. */
+html.map-opening .loading>*{visibility:hidden}
+html.map-opening .stage.detailed-view-loading::before,html.map-opening .stage.map-preparing::before{content:none}
+html.map-opening .stage .animated-beta-note{display:none}
+html.map-opening #playbackStatus{opacity:0}
+html.map-opening .stage:not(:has(>#mapTrivia[data-phase=map])) #killFeed{visibility:hidden}
+@keyframes map-trivia-in{from{opacity:0}}
+@media (prefers-reduced-motion:reduce){#mapTrivia p.map-trivia-in{animation:none}}

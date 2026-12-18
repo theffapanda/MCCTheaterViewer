@@ -4,6 +4,7 @@ import {AuthoredLightingPlayback} from './authored-lighting-playback.js';
 import {prefetchLightingQueries} from './native-object-lighting.js';
 import {PreparationScheduler} from './preparation-scheduler.js';
 import { gpuLog } from './gpu-log.js';
+import {textureWithoutPixels} from './effect-preparation.js';
 export class LocalWorld {
  constructor(renderer,hash,refresh){
   this.renderer=renderer;this.hash=hash;this.refresh=refresh;this.generation=0;
@@ -80,17 +81,14 @@ export class LocalWorld {
   if(!this.prepareContextPrograms())return;
   this.loadingAbort=new AbortController();
   const refreshLoading=()=>{Promise.resolve().then(()=>{if(generation===this.generation)this.refresh();});};
-  // A multi-view tile frame (frame-boot.js ?tile=N) names itself and its device size: the scene then
-  // uploads the tile texture diet (local-scene.js tileTextureDiet). The main frame and the page pass null.
-  const frameTile=(window.HaloHost||window.parent)?.HaloFrameTile??null;
   // Native-only main frame (preview.js nativeOnlyMode, host tiles): the host's NativeRenderer loads and draws the map from the same
   // scene files, so the scene keeps its CPU data (parts, bounds, atmosphere, probes) and skips the WebGL copies (local-scene.js hostDrawn).
   // Decided at load: a live nativeViewMirror toggle then mirrors without a browser map. Opt-out HaloPrototype.hostDrawnMap=false.
-  const p=window.HaloPrototype,hostDrawn=!frameTile&&p?.nativeView===true&&p?.nativeViewMirror!==true&&p?.nativeTiles!==false&&p?.hostDrawnMap!==false;
+  const p=window.HaloPrototype,hostDrawn=p?.nativeView===true&&p?.nativeViewMirror!==true&&p?.nativeTiles!==false&&p?.hostDrawnMap!==false;
   this.hostDrawn=hostDrawn;
   // The scene's lighting query files are read by the host while the scene itself loads (same cached source as Scene.load).
   if(window.HaloPrototype?.earlyObjectLighting!==false)Scene.loadSource(url,this.hash).then(source=>{if(generation===this.generation)prefetchLightingQueries(window.HaloHost||window.parent,source.scene);},()=>{});
-  this.loadingPromise=Scene.load(this.adapter,url,this.hash,{preparedPrograms:this.contextPrograms,signal:this.loadingAbort.signal,hostDrawn,tile:frameTile?{index:frameTile.index,width:frameTile.width,height:frameTile.height}:null,onProgress:progress=>{
+  this.loadingPromise=Scene.load(this.adapter,url,this.hash,{preparedPrograms:this.contextPrograms,signal:this.loadingAbort.signal,hostDrawn,onProgress:progress=>{
    if(generation!==this.generation)return;Object.assign(this.loadTimings,progress);refreshLoading();
   },onShaderProgress:shaderPreparation=>{if(generation===this.generation){this.loadTimings.shaderPreparation=shaderPreparation;refreshLoading();}}}).then(scene=>{
    if(generation!==this.generation){scene.dispose();return;}
@@ -143,6 +141,8 @@ export class LocalWorld {
       for(const value of Object.values(material))if(value?.isTexture)textures.add(value);
       for(const uniforms of [material.uniforms,material.userData?.nativeUniforms,material.userData?.nativeContrailUniforms])for(const uniform of Object.values(uniforms||{}))if(uniform.value?.isTexture)textures.add(uniform.value);
      }});
+     // Textures the host holds have nothing to upload (effect-texture-preparation.js textureWithoutPixels).
+     for(const texture of [...textures])if(textureWithoutPixels(texture))textures.delete(texture);
      const uploadStartedAt=performance.now();state.timings.phase='retained-textures';
      state.timings.retainedTextureUpload={total:textures.size,completed:0};
      // Yield on elapsed time through message tasks. A nested zero timeout is

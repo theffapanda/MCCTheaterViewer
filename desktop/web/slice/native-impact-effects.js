@@ -1,3 +1,4 @@
+import {eventParticleDelay} from './particle-resource-identity.js';
 // Native projectile impact effect dispatch (halo3.dll, MCC retail sha256 b209d845...).
 //
 // projectile_impact_effect (queue type 5, apply 0x8F454) and
@@ -141,6 +142,8 @@ export function effectEventSpan(definition,rngKey){
 }
 // Bind the same event draw to every emitter in that event. The source layer's
 // midpoint delay/duration must not silently replace the timeline's RNG draw.
+// record.lead: 1 when the record's key already is the engine tick that creates the effect (the recording player's simulated shots,
+// rebuilt flying rounds, shield breaks), 0 for a film event's clock, one tick before it.
 // Nested effects need their own creation time/scales; looping effects need the
 // native continuation state. Preserve their existing approximation and name it.
 export function effectParticlePlan(definition,record){
@@ -162,7 +165,7 @@ export function effectParticlePlan(definition,record){
   // event's duration with native effect deletion and kill surviving particles.
   if((layer.systemFlags&4096)||(event?.flags&2))unresolved.add('particles-die-with-effect-lifetime');
   if(event?.flags&4)unresolved.add('loop-event-age-duration-override');
-  layers.push({layer,delay,duration,effectInputs});
+  layers.push({layer,delay:eventParticleDelay(layer,delay)-(record.lead||0)/60,duration,effectInputs});
  }
  return {layers,schedule,unresolved:[...unresolved],retirement:'emission-window-and-particle-lifespan'};
 }
@@ -283,7 +286,7 @@ export function animationEffectCreations(blasts,dispatch){
   const first=blast.firstPerson===true;
   records.push({id:(first?'first-person-':'')+'animation-effect:'+blast.trackId+':'+blast.key[0]+':'+blast.frame,key:[blast.key[0],blast.key[1]??0],eventType:0,slot:first?'first-person-animation-effect':'animation-effect',effectTag:{id,group:'effe'},
    firstPersonMarker:first,markerTrackId:blast.trackId,markerName:blast.marker||null,position:[...blast.centre],positionSpace:'map',direction:[1,0,0],normal:[0,0,1],scaleA:null,scaleB:null,approximate:'unit-position-until-marker-posed',
-   rngKey:blast.key[0]+':'+blast.trackId+':animation-effect:'+blast.frame,...(Array.isArray(blast.excludeParts)?{excludeParts:[...blast.excludeParts]}:null)});
+   rngKey:blast.key[0]+':'+blast.trackId+':animation-effect:'+blast.frame,...(blast.lead?{lead:blast.lead}:null),...(Array.isArray(blast.excludeParts)?{excludeParts:[...blast.excludeParts]}:null)});
  }
  return {records,stats};
 }

@@ -33,7 +33,7 @@ export function shieldBreakBlasts(replay,dispatch,{timeline,sampleTrack,species}
   const track=family.find(t=>before(t.start,broke)<=0&&(!t.end||before(broke,t.end)<0))??family.filter(t=>before(t.start,broke)<=0).at(-1);if(!track)continue;
   const entry=effects[species(track,key)];if(!entry)continue;
   const centre=sampleTrack?.(track,key[0],{order:Infinity,interpolate:true,staleAfter:Infinity})?.position;if(!centre?.every(Number.isFinite))continue;
-  list.push({key,trackId:track.id,centre:[...centre],effect:entry.effect,marker:entry.marker,frame:'shield-depleted',excludeParts:entry.excludeParts});
+  list.push({key,lead:1,trackId:track.id,centre:[...centre],effect:entry.effect,marker:entry.marker,frame:'shield-depleted',excludeParts:entry.excludeParts});
  }
  return list.sort((a,b)=>a.key[0]-b.key[0]);
 }

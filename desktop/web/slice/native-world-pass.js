@@ -526,13 +526,9 @@ export class NativeWorldPass {
    gpuLog('success',`prepareVariants complete: ${objects.length} objects, ${batchTimings.length} batches`);
  }
  // viewHiddenRoots: world roots this view alone hides (its own third-person body in first person); sharedLighting: the view keeps the presented tick's object lighting (a multi-view tile).
- // tileCache (11-20): {record, tickKey, ownerRoots} on the presented draw while tiles are pending (its builds are
- // cached per phase, unculled so every tile's view is covered); {unculled} on the presented draw of native tile views (built
- // unculled for the host's tile views, nothing cached); {reuse, tickKey, hiddenOwners, ownerRoots} on a tile
- // of that tick (the cached groups are submitted with the tile's camera; only what the cache lacks is built).
- draw(scene,camera,{buffers,profile,patchyFog=null,motionBlurStatic=null,deferForeground=null,nativeOnly=false},{camoPass,particleBatches=true,drawPhaseTimings=null,foregroundPass=null,viewHiddenRoots=null,sharedLighting=false,replayTick=false,tickKey=null,tileCache=null}={}){
+  // tileCache: {unculled} on the presented draw of native tile views (the list is built unculled for the host's tile views).
+ draw(scene,camera,{buffers,profile,patchyFog=null,motionBlurStatic=null,deferForeground=null,nativeOnly=false},{camoPass,particleBatches=true,drawPhaseTimings=null,foregroundPass=null,viewHiddenRoots=null,sharedLighting=false,tickKey=null,tileCache=null}={}){
   if(this.disposed)throw Error('Disposed world pass cannot render');
-  this.currentTileCache=tileCache;
   // Native-only mode (local-scene.js drawNative): builds feed the capture, three's lists are emptied, nothing draws.
   this.nativeOnly=nativeOnly===true;
   // Native-only: the bindless pass packs its rows for the capture and uploads no table (HaloPrototype.nativeOnlyTableUploads=true keeps the uploads).
@@ -594,7 +590,7 @@ export class NativeWorldPass {
     // regions of their own ('' and 'wt'), so a tile can reuse either.
     const passPhase=passCamera===camera?(phase==='world-transparent'?'wt':''):'fp';
     const render=()=>renderVisibleWorld(r,scene,passCamera,this.updated,{radianceProfile:profile,particleBatches,drawPhaseTimings,renderList:bindless?list=>this.submitBindless(bindless,list,passCamera,{buffers,profile,drawPhaseTimings,phase:passPhase,restores,tickKey:rowsKey,tileCache:passCamera===camera?tileCache:null}):null});
-    try{return (tileCache?.record||tileCache?.unculled)&&passCamera===camera?withUnculled(render):render();}
+    try{return tileCache?.unculled&&passCamera===camera?withUnculled(render):render();}
     finally{for(const restore of restores)restore();}};
    const submit=(passCamera,phase)=>{const result=submitWorld(passCamera,phase);if(motionBlurStatic&&!staticCleared&&(phase===undefined||phase==='world'||phase==='world-opaque')){staticCleared=true;r.state.buffers.color.setMask(true);motionBlurStatic();}return result;};
    // Preserve the MRT color and shared depth across the native FOV/near-plane
@@ -656,18 +652,6 @@ export class NativeWorldPass {
   const lmark=k=>{if(!lt)return;const now=performance.now(),p=globalThis.__h3OverlayParts??(globalThis.__h3OverlayParts={}),e=p[lp+k]??(p[lp+k]=[0,0,0]);e[0]++;e[1]+=now-lT;if(now-lT>e[2])e[2]=now-lT;lT=now;};
   if(lt&&globalThis.__h3RenderStart){const keep=lT;lT=globalThis.__h3RenderStart;lmark('pre');lT=keep;globalThis.__h3RenderStart=0;}
   if(lt){const p=globalThis.__h3OverlayParts??(globalThis.__h3OverlayParts={}),e=p[lp+'items']??(p[lp+'items']=[0,0,0]);e[0]++;e[1]+=list.opaque.length+(list.transparent?.length||0);}
-  // A tile of the presented tick: submit the tick's cached build with this camera; drop the items it covers from
-  // three's list; build only what it lacks (phase 'tile-…', its own rows).
-  if(tileCache?.reuse){const cached=pass.reuse(phase,{tickKey:tileCache.tickKey,hiddenOwners:tileCache.hiddenOwners});
-   if(cached){const opaque=list.opaque;let w=0;for(let i=0;i<opaque.length;i++){const item=opaque[i];const set=cached.owned.get(item.object);if(set&&set.has(item.material))continue;opaque[w++]=item;}opaque.length=w;
-    try{pass.submit(cached.groups,camera,{profile,state:r.state});}catch(error){this.bindlessError='reuse submit: '+String(error?.message||error);}
-    let mini=null;
-    if(opaque.length){try{mini=pass.build(opaque,camera,{phase:'tile-'+phase,owners:tileCache.ownerRoots??null});}catch(error){this.bindlessError='tile build: '+String(error?.message||error);}
-     if(mini?.eligible.length){const keep=new Set(mini.rest);let w2=0;for(let i=0;i<opaque.length;i++){const item=opaque[i];if(keep.has(item))opaque[w2++]=item;}opaque.length=w2;try{pass.submit(mini.groups,camera,{profile,state:r.state});}catch(error){this.bindlessError='tile submit: '+String(error?.message||error);}}}
-    r.resetState();if(after)after();else{this.updateSceneBuffers(buffers);r.setRenderTarget(this.target);}
-    drawPhaseTimings?.worldPassMark('object-bindless'+(phase?'-'+phase:''),{reused:cached.groups.length,eligible:cached.eligible,miniEligible:mini?.eligible.length??0,miniRest:mini?.rest.length??0,rest:opaque.length,submitMs:+pass.stats.submitMs.toFixed(2)});
-    if(restores&&list.transparent?.length&&globalThis.window?.HaloPrototype?.objectBindlessTransparent!==false)this.submitBindlessTransparent(pass,list,camera,{profile,drawPhaseTimings,phase,restores});
-    return;}}
   // Stage 3c: the presented picture's retained static rows (native-view-objects.js retainFilter) leave the list; the host holds them.
   if(this.nativeOnly&&phase===''&&typeof pass.nativeCapture?.retainFilter==='function'){try{pass.nativeCapture.retainFilter(list.opaque);}catch(error){this.bindlessError='retain: '+String(error?.message||error);}}
   lmark('retain');
@@ -680,7 +664,7 @@ export class NativeWorldPass {
    this.orderProbe=cur;const p=globalThis.__h3OverlayParts??(globalThis.__h3OverlayParts={}),e=p['list:order:'+k]??(p['list:order:'+k]=[0,0,0]);e[0]++;e[1]+=1;}
   // One skeleton update per skeleton across this hook's opaque and transparent builds (object-bindless-pass.js updatedSkeletons).
   pass.updatedSkeletons=window.HaloPrototype?.nativeShareBoneUpdates!==false?((this.updatedSkeletonsSet??=new Set()).clear(),this.updatedSkeletonsSet):null;
-  try{built=pass.build(list.opaque,camera,{phase,tickKey,cache:tileCache?.record?tileCache.tickKey:null,owners:tileCache?.ownerRoots??null});}catch(error){pass.updatedSkeletons=null;this.bindlessError='build: '+String(error?.message||error);return;}
+  try{built=pass.build(list.opaque,camera,{phase,tickKey});}catch(error){pass.updatedSkeletons=null;this.bindlessError='build: '+String(error?.message||error);return;}
   lmark('opaque');
   // Native-only mode: the capture has this build; three's lists are emptied so its render issues no draw call, and the
   // transparent list is built for the capture here (picture order: after the opaque build).
@@ -716,16 +700,6 @@ export class NativeWorldPass {
    r.resetState();r.setRenderTarget(target);
   };
   restores.push(()=>{r.renderBufferDirect=original;drawPhaseTimings?.worldPassMark('object-bindless-transparent'+(phase?'-'+phase:''),{eligible:built.eligible.length,rest:built.rest.length,groups:built.groups.length,runs:runs.length,drawnRuns});});
- }
- // M5: a plain three render of the scene with the pass hooked into its render list (the object normals pass
- // calls renderer.render directly). after restores the caller's render target once the pass has drawn.
- renderBindless(scene,camera,{phase='normals',after=null}={}){
-  const r=this.renderer,bindless=this.objectBindless();
-  if(!bindless)return r.render(scene,camera);
-  const list=r.renderLists?r.renderLists.get(scene,0):null,listSort=list?list.sort:null;
-  const tileCache=this.currentTileCache??null,hook=(l,cam)=>this.submitBindless(bindless,l,cam,{phase,after,tileCache});
-  if(list)list.sort=function(...args){listSort.apply(this,args);hook(this,camera);};
-  try{return tileCache?.record||tileCache?.unculled?withUnculled(()=>r.render(scene,camera)):r.render(scene,camera);}finally{if(list)list.sort=listSort;}
  }
  // Deferred FP particles + transparents (native 1802835D4 sil=1 at 180285A93, after
  // distortion_apply 180285A63). Same radiance binding and MRT target as draw; no static clear.

@@ -1,4 +1,5 @@
 import {EquipmentScene} from './equipment-scene.js';
+import {applyEventParticleDelays} from './particle-resource-identity.js';
 
 // Reuse the native emitter evaluator/material pipeline with film-timed effect
 // instances. Particle RNG, light and decal composition remain reconstruction.
@@ -9,6 +10,7 @@ export class MissilePodEffects {
   const entry=index.maps[mapHash];if(!entry)return;
   const url=new URL('assets/'+entry.file,import.meta.url),profile=await fetch(url).then(r=>{if(!r.ok)throw Error('Missile pod effects unavailable');return r.json();});
   if(profile.sourceMapHash!==mapHash)throw Error('Missile pod effect map mismatch');
+  for(const d of profile.assets.definitions||[])applyEventParticleDelays(d.effects?.nativeParticles);
   this.profile=profile;this.routes=Object.fromEntries(profile.assets.definitions.map(d=>[d.kind,d.tagIndex]));
   await this.renderer.prepareResources({scene:{equipment:profile.assets},sourceUrl:url.href});
  }
@@ -24,7 +26,8 @@ export class MissilePodEffects {
    objects.push({lifetime:identity,start:key,end:[key[0]+600,0],tagIndex:this.routes[kind],positions:[[...key,0,...position,0,0]],orientations:[{key,forward,left,up}],attachments:[]});
   };
   for(const event of detonations||[])if(event.kind===profile.projectile||event.projectileTagIndex===profile.projectileTag)
-   add(event.key,event.variant,event.position,event.normal||event.direction,event.id||'detonation');
+   // Blast keys are the creation tick (decoder-worker.js: event clock + 1); the layers count from the event clock.
+   add([Math.ceil(event.key[0]-1e-6)-1,event.key[1]],event.variant,event.position,event.normal||event.direction,event.id||'detonation');
   const fire=(shot,track)=>{
    if(shot.clock>clock||clock-shot.clock>600)return;
    const sample=(!shot.origin||!shot.direction)&&track?(window.HaloHost||window.parent).HaloPlayback.sampleTrack(track,shot.clock,{order:shot.order??0,interpolate:true,interpolateAim:true,staleAfter:Infinity}):null;

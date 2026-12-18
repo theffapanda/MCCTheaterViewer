@@ -4,6 +4,8 @@ Windows desktop beta for exploring Halo 3 Theater recordings from Halo: The Mast
 
 Download the EXE from [GitHub Releases](https://github.com/theffapanda/MCCTheaterViewer/releases). It includes the packaged runtime resources. Requires Windows x64, .NET Framework 4.8, the Microsoft Edge WebView2 Runtime, matching map files from your local MCC installation, and your own films.
 
+At startup the viewer asks GitHub whether a newer release exists, and offers to install it. The request contains nothing about your films or your MCC account.
+
 Freecam uses WASD, Q/E or Page Up/Page Down for height, Shift for speed, drag to look, and the scroll wheel to move forward or back.
 
 Playback includes reconstructed behavior and is not guaranteed to reproduce MCC frame for frame.
@@ -12,7 +14,7 @@ Playback includes reconstructed behavior and is not guaranteed to reproduce MCC 
 
 ### Choose a map and recording
 
-Browse your local film library by map, select a recording, then choose **Open in viewer**. The library also shows which map visuals are prepared locally.
+Browse your local film library by map, select a recording, then choose **Open in viewer**. You can also drop `.mov` files on the library: one opens, several are added to the list. The library also shows which map visuals are prepared locally.
 
 ![Recording library with Ghost Town selected and recordings for Edge, Heretic, Guardian and Construct](docs/images/recording-library.png)
 

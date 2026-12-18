@@ -8,11 +8,11 @@
     const card = document.createElement('div'), number = document.createElement('strong'), caption = document.createElement('span');
     card.className = 'storage-metric'; number.textContent = value; caption.textContent = label; card.append(number, caption); return card;
   }
-  async function showLibrary() {
-    catalog = await native('catalog'); $('films').replaceChildren();
+  async function showLibrary(given, preferred) {
+    catalog = given || await native('catalog'); $('films').replaceChildren();
     $('coverage').textContent = `${catalog.embeddedMaps} multiplayer maps included. Ready offline.`;
     $('status').textContent = catalog.maps ? `${catalog.films.length} recordings found. Maps: ${catalog.maps}` : 'Choose your MCC halo3/maps folder to enable playback.';
-    window.TheaterLauncher.render(catalog);
+    window.TheaterLauncher.render(catalog, preferred);
   }
   async function showStorage() {
     if (measuring) { refreshAgain = true; return; }
@@ -94,5 +94,36 @@
       $('storage-status').textContent = `Removed ${result.removed} scene version${result.removed === 1 ? '' : 's'} (${size(result.removedBytes)}).${result.skipped ? ` ${result.skipped} in use by another viewer.` : ''}`;
     } catch (error) { $('storage-status').textContent = 'Unable to clear prepared maps: ' + error.message; $('clear-storage').disabled = false; }
   };
+  // Files dropped anywhere on the page: the host opens one recording, or adds several to the library.
+  const drop = $('drop-target'); let dropTimer = 0, dropBusy = false;
+  const hasFiles = event => !!event.dataTransfer && Array.from(event.dataTransfer.types).includes('Files');
+  function showDrop(state, title, detail, hideAfter) {
+    clearTimeout(dropTimer); drop.className = 'drop-target ' + state; $('drop-title').textContent = title; $('drop-detail').textContent = detail; drop.hidden = false;
+    if (hideAfter) dropTimer = setTimeout(() => { drop.hidden = true; }, hideAfter);
+  }
+  // A drag over the page repeats dragover even while the pointer rests, so silence means it ended without a leave event.
+  function dragging(event) {
+    if (!hasFiles(event)) return; event.preventDefault(); event.dataTransfer.dropEffect = dropBusy ? 'none' : 'copy';
+    if (!dropBusy) showDrop('ready', 'Drop to open', 'One .mov recording opens in the viewer. Several are added to your library.', 1000);
+  }
+  addEventListener('dragenter', dragging); addEventListener('dragover', dragging);
+  // No related target: the pointer left the page, not one element for another.
+  addEventListener('dragleave', event => { if (!dropBusy && hasFiles(event) && !event.relatedTarget) drop.hidden = true; });
+  addEventListener('drop', async event => {
+    if (!hasFiles(event)) return; event.preventDefault(); if (dropBusy) return;
+    const files = Array.from(event.dataTransfer.files); dropBusy = true;
+    showDrop('busy', files.length === 1 ? 'Opening…' : 'Reading recordings…', files.length === 1 ? files[0].name : `${files.length} files`);
+    try {
+      const result = await native('open-dropped', { __files: files });
+      if (!result) { drop.hidden = true; return; }
+      await showLibrary(result.catalog, result.selected); showStorage();
+      const plural = count => `${count} recording${count === 1 ? '' : 's'}`;
+      const problems = [result.rejected.length ? `Not Halo 3 recordings: ${result.rejected.join(', ')}.` : '', result.notKept ? `${plural(result.notKept)} left out: the library keeps ${result.limit} from outside your theater folder.` : ''].filter(Boolean).join(' ');
+      $('status').textContent = `Added ${plural(result.added)}. ${problems}`.trim();
+      if (problems) showDrop('error', `Added ${plural(result.added)}`, problems, 6000); else drop.hidden = true;
+      document.querySelector('.film[aria-pressed=true]')?.scrollIntoView({ block: 'center' });
+    } catch (error) { $('status').textContent = error.message; showDrop('error', 'Could not open that', error.message, 6000); }
+    finally { dropBusy = false; }
+  });
   try { await showLibrary(); showStorage(); } catch (error) { $('status').textContent = error.message; showStorage(); }
 })();

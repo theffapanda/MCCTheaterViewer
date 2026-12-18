@@ -30,6 +30,21 @@ export function chudMeterGradientPixels(source,width,height,{amount,gradientWidt
  }
  return out;
 }
+// chud_simple.hlsl pc path (H3EK tags\shaders\chud_simple_hlsl): colour = A x G + B x (1 - G), blended to D by scalar A
+// (flash, 0 here), plus C x bitmap B; alpha = bitmap A (x scalar F, 1 here). The widget's colors[0..2] name outputs A..C:
+// a skin colour, or LocalA, the widget's local colour (black in every scope widget). The laser's number_field bitmap is
+// a black plate (G 0.13), so it shows near black with the highlight colour only faintly, as MCC draws it.
+const SKIN_OUTPUT={HighlightForeground:'highlight',PrimaryBackground:'primaryBackground',SecondaryBackground:'secondaryBackground',WarningFlash:'flash',
+ CrosshairNormal:'crosshairNormal',CrosshairEnemy:'crosshairEnemy',CrosshairFriendly:'crosshairFriendly'};
+export function chudSimpleOutputs(widget,skin){
+ return [0,1,2].map(n=>{const name=widget.colors?.[n];if(name==='LocalA'){const c=widget.localColors?.[0];return c?[c.Red,c.Green,c.Blue].map(v=>v*255):null;}
+  const value=skin?.[SKIN_OUTPUT[name]];return Array.isArray(value)&&value.length>=3?value:null;});
+}
+export function chudSimplePixels(source,width,height,[a,b,c],out=new Uint8ClampedArray(width*height*4)){
+ for(let i=0;i<width*height*4;i+=4){const g=source[i+1]/255,h=source[i+2]/255;
+  for(let k=0;k<3;k++)out[i+k]=chudDisplayChannel((a[k]*g+b[k]*(1-g)+c[k]*h)/255);out[i+3]=source[i+3];}
+ return out;
+}
 // Share the camera's accepted-state carrier; recorded view controls only gate
 // first-person rendering and are deliberately not accepted by this adapter.
 export function scopeZoomFromNativeState(state){
@@ -76,7 +91,18 @@ export class ScopeHud{
   chudMeterGradientPixels(source.data,source.width,source.height,{amount,gradientWidth:meter.gradientWidth??amount,gradientAlphaScale:meter.gradientAlphaScale,emptyAlphaScale:meter.emptyAlphaScale,max:meter.max,primary:skin[meter.primary],secondary:skin[meter.secondary],empty:skin[meter.empty]},pixels.data);
   x.putImageData(pixels,0,0);canvas.chudVersion=(canvas.chudVersion|0)+1;this.meterCanvases[w.name]={key,canvas};return canvas;
  }
- draw(ctx,weaponId,zoom,viewport=null,laserCharge=null,ammo=null,skin=null){
+ // A chud_simple widget shaded with its colour outputs; null while a skin colour is unresolved.
+ simpleCanvas(w,skin){
+  const outputs=chudSimpleOutputs(w,skin),source=this.rawPixels[w.bitmap];if(!source||outputs.some(o=>!o))return null;
+  const key=w.bitmap+'|'+outputs.map(o=>o.slice(0,3).join(',')).join('|'),cache=this.simpleCanvases??=new Map(),hit=cache.get(key);if(hit)return hit;
+  const canvas=document.createElement('canvas');canvas.width=source.width;canvas.height=source.height;
+  const x=canvas.getContext('2d'),pixels=x.createImageData(source.width,source.height);chudSimplePixels(source.data,source.width,source.height,outputs,pixels.data);
+  x.putImageData(pixels,0,0);cache.set(key,canvas);return canvas;
+ }
+ // heat: the held weapon's WeaponHeatFraction, the charge_meter's tag input (spartan_laser.chud_definition). It is not the
+ // trigger's charge: MCC leaves the meter empty while charging and fills it at the discharge (heat 1.000 for the burst,
+ // then -0.4/s), Longshore 95A5D8E6 1650 / 4866 / 5160 empty, 5172 / 11618 full. Unknown heat draws it empty.
+ draw(ctx,weaponId,zoom,viewport=null,laserCharge=null,ammo=null,skin=null,heat=null){
   this.hide();const baseContext=ctx;
   const weapon=this.profile?.weapons[weaponId];
   if(!this.active(weaponId,zoom))return {visible:false};
@@ -96,15 +122,19 @@ export class ScopeHud{
     else{this.layer.hidden=false;ctx=this.layerProjection.begin(viewport.width,viewport.height,viewport.dpr,true,animation.depth);}
     ctx.globalAlpha=animation.alpha;
    }
-   const meterFraction=!meter?0:w.name==='battery_meter'?Math.max(0,Math.min(1,(ammo?.loaded??0)/(ammo?.capacity||100))):Math.max(0,Math.min(1,laserCharge?.fraction??0));
-   const image=meter?this.meterCanvas(w,meter,meterFraction,skin):laserLayer?this.tintedImages[w.bitmap]:this.images[w.bitmap],a=this.profile.assets[w.bitmap],s=a.sequences[w.sequence]||{Left:0,Top:0,Right:1,Bottom:1},p=w.placement;
+   const meterFraction=!meter?0:w.name==='battery_meter'?Math.max(0,Math.min(1,(ammo?.loaded??0)/(ammo?.capacity||100))):Math.max(0,Math.min(1,Number.isFinite(heat)?heat:0));
+   // Laser simple layers: the chud_simple shading (simpleCanvas); the flat cyan tint only while the skin is unresolved.
+   const image=meter?this.meterCanvas(w,meter,meterFraction,skin):laserLayer?(w.shader==='Simple'&&this.simpleCanvas(w,skin)||this.tintedImages[w.bitmap]):this.images[w.bitmap],a=this.profile.assets[w.bitmap],s=a.sequences[w.sequence]||{Left:0,Top:0,Right:1,Bottom:1},p=w.placement;
    const sx=s.Left*image.width,sy=s.Top*image.height,sw=(s.Right-s.Left)*image.width,sh=(s.Bottom-s.Top)*image.height;
    const width=sw*p.Scale.X,height=sh*p.Scale.Y,left=p.Offset.X-(p.Origin.X+1)*width/2,top=p.Offset.Y-(p.Origin.Y+1)*height/2;
    const mx=w.flags.includes('MirrorHorizontally')?[1,-1]:[1],my=w.flags.includes('MirrorVertically')?[1,-1]:[1];
    for(const fx of mx)for(const fy of my){ctx.save();ctx.translate(640,360);ctx.scale(fx,fy);
     // Widget rotation turns about the placement origin (the anchor offset): -90 degrees stands each
     // bar up inside its meter_backgrounds outline, empty end (u = 0) at the bottom.
-    if(meter){ctx.translate(p.Offset.X,p.Offset.Y);ctx.rotate(meter.rotationDegrees*Math.PI/180);ctx.translate(-p.Offset.X,-p.Offset.Y);}
+    // zoom_protratction's active animation ui\chud\animations\laser_zoom_level turns it 0 -> -90 degrees over 180 ms
+    // from the zoom (then holds): the arc settles top-left, as MCC shows (Longshore 95A5D8E6 1650 / 4866).
+    const turn=meter?meter.rotationDegrees:laser&&w.name==='zoom_protratction'?-90*(Number.isFinite(zoom.hudElapsedMs)?Math.max(0,Math.min(1,zoom.hudElapsedMs/180)):1):0;
+    if(turn){ctx.translate(p.Offset.X,p.Offset.Y);ctx.rotate(turn*Math.PI/180);ctx.translate(-p.Offset.X,-p.Offset.Y);}
     ctx.translate(left,top);ctx.scale(Math.sign(width),Math.sign(height));
     // 1409A3DA0 takes its "extend border" path (flag 0x4) instead of the 2-texel border.
     const extend=w.flags.includes('ExtendBorder'),primitive=ctx.chudPrimitive;if(extend)ctx.chudPrimitive='raw';

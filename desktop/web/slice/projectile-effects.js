@@ -54,7 +54,7 @@ export class ProjectileEffects extends GrenadeEffects {
      if(delay>duration||track.end&&delay>=duration)continue;
      const layers=[timedParticleLayer(layer,delay,layer.duration,Math.max(0,Math.min(layer.duration,duration-delay)))];
      const sampleOrder=t=>t===clock?order:Infinity;
-     events.push({id:'flight:'+track.datum+':'+track.start.join(':')+':'+index+':'+cycle,key:track.start,emissionEnd:track.end?duration:undefined,definition:{layers,lifetime},sampleBirthOrigin:(layer,born)=>this.origin(track,born,layer,sampleOrder(born)),sampleOrigin:(layer,born)=>{const t=layer.coordinateSystem==='Local'?Math.min(clock,track.end?.[0]??clock):born;return this.origin(track,t,layer,sampleOrder(t));},sampleBasis:(layer,born)=>this.basis(track,layer.coordinateSystem==='Local'?Math.min(clock,track.end?.[0]??clock):born,layer)});
+     events.push({id:'flight:'+track.datum+':'+track.start.join(':')+':'+index+':'+cycle,key:track.start,emissionEnd:track.end?duration:undefined,definition:{layers,lifetime},sampleBirthOrigin:(layer,born)=>this.origin(track,born,layer,sampleOrder(born)),sampleOrigin:(layer,born)=>{const t=layer.coordinateSystem==='Local'?Math.min(clock,track.end?.[0]??clock):born;return this.origin(track,t,layer,sampleOrder(t));},sampleSystemOrigin:layer=>{const t=Math.min(clock,track.end?.[0]??clock);return this.origin(track,t,layer,sampleOrder(t));},sampleBasis:(layer,born)=>this.basis(track,layer.coordinateSystem==='Local'?Math.min(clock,track.end?.[0]??clock):born,layer)});
     }
    }
   }

@@ -32,8 +32,6 @@
 <script defer src="halo3-object-lighting.js"></script>
 <script defer src="halo3-playback-probes.js"></script>
   <script defer src="halo3-postprocess.js"></script>
-  <script defer src="halo3-caster-vertices.js"></script>
-  <script defer src="halo3-shadow-caster-pass.js"></script>
     <script defer src="halo3-shadow-casters.js"></script>
     <script defer src="halo3-actor-lighting.js"></script>
     <script defer src="vehicle-camera.js"></script>
@@ -42,10 +40,6 @@
     <script defer src="game-mode-state.js"></script>
     <script defer src="interactions.js"></script>
   <script defer src="halo3-shadow-volume.js"></script>
-  <script defer src="halo3-shadow-volume-pass.js"></script>
-  <script defer src="halo3-shadow-receiver.js"></script>
-  <script defer src="halo3-shadow-receiver-pass.js"></script>
-  <script defer src="halo3-projected-shadows.js"></script>
   <script defer src="halo3-shadow-jobs.js"></script>
   <script defer src="roster.js"></script><script defer src="sentinel-input-state.js"></script><script defer src="frame-services.js"></script>
   <script defer src="halo3-player-navpoints.js"></script>
@@ -92,9 +86,9 @@
   <script defer src="scoreboard.js"></script>
 <script defer src="native-scoreboard.js"></script>
 <script defer src="native-scoreboard-font.js"></script>
-  <script defer src="weapon-actions.js"></script><script defer src="vehicle-weapon-audio.js"></script><script defer src="replay-audio.js"></script><script defer src="frame-windows.js"></script><script defer src="spartan-laser-state.js"></script><script defer src="plasma-pistol-state.js"></script><script defer src="animated-beta.js"></script><script defer src="vehicles.js"></script><script defer src="vehicle-animations.js"></script><script defer src="halo3-decorators.js"></script><script defer src="halo3-patchy-fog.js"></script><script defer src="local-scene.js"></script><script defer src="local-visuals.js"></script><script defer src="replay-overlay-sampling.js"></script><script defer src="animated-beta-client.js"></script><script defer src="auto-director.js"></script><script defer src="multi-view.js"></script><script defer src="app.js"></script>
+  <script defer src="weapon-actions.js"></script><script defer src="vehicle-weapon-audio.js"></script><script defer src="replay-audio.js"></script><script defer src="frame-windows.js"></script><script defer src="spartan-laser-state.js"></script><script defer src="plasma-pistol-state.js"></script><script defer src="animated-beta.js"></script><script defer src="vehicles.js"></script><script defer src="vehicle-animations.js"></script><script defer src="halo3-decorators.js"></script><script defer src="halo3-patchy-fog.js"></script><script defer src="local-scene.js"></script><script defer src="local-visuals.js"></script><script defer src="replay-overlay-sampling.js"></script><script defer src="animated-beta-client.js"></script><script defer src="auto-director.js"></script><script defer src="multi-view.js"></script><script defer src="map-trivia.js"></script><script defer src="app.js"></script>
 <style>.stage.animated-mode{background:#101b29}.stage.animated-mode>#geometry,.stage.animated-mode>#overlay,.stage.animated-mode>.stage-caption,.stage.animated-mode>.map-help,.stage.animated-mode>.legend,.stage.animated-mode>#heatLegend{visibility:hidden}.stage.animated-mode.animated-fallback>#geometry,.stage.animated-mode.animated-fallback>#overlay{visibility:visible}.stage.animated-mode.detailed-orbit>#overlay,.stage.animated-mode.free-camera>#overlay{visibility:visible;z-index:4}.stage.animated-mode.detailed-orbit>.map-help,.stage.animated-mode.free-camera>.map-help{visibility:visible;z-index:4}.animated-beta-frame{position:absolute;inset:0;width:100%;height:100%;border:0;z-index:3;pointer-events:auto}.animated-beta-frame[hidden]{display:none}.animated-beta-note{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);background:#102030dc;color:#a4e2d4;padding:8px 12px;z-index:5;max-width:70%;font-size:11px}#animatedBeta.active{background:#badd82;color:#172317}</style>
-<link rel="stylesheet" href="ui-modern.css"><link rel="stylesheet" href="multi-view.css"></head>
+<link rel="stylesheet" href="ui-modern.css"><link rel="stylesheet" href="multi-view.css"><link rel="stylesheet" href="map-trivia.css"></head>
 <body class="option-one-ui">
   <header class="option-one-header">
     <div class="brand"><details class="option-one-menu film-switcher" id="filmSwitcher">
@@ -244,7 +238,7 @@
         <small id="scoreboardStatus"></small>
       </section>
       <section id="matchAnalysis" class="match-analysis" aria-label="Match analysis" hidden></section>
-      <div class="loading" id="loading"><strong>Preparing map</strong><span>Loading recorded movement and map geometry&hellip;</span></div>
+      <div class="loading" id="loading"><strong>Opening film</strong><span>Reading this recording&hellip;</span></div>
       <div class="map-help" id="mapHelp">Drag to orbit &middot; Shift-drag to pan &middot; Scroll to zoom</div>
       <div id="heatLegend" class="heat-legend" hidden><strong>PLAYER PRESENCE</strong><div class="heat-gradient"></div><div class="heat-scale"><span>Less time</span><span>More time</span></div><p id="heatSummary"></p><small id="heatCoverage"></small></div>
       <div class="legend"><span><i class="solid"></i> Recorded / interpolated</span><span><i class="hollow"></i> Held / stale</span><span id="visibleCount"></span><span id="projectileCount" style="color:#ffca58" hidden></span><span id="tracerCount" style="color:#ade5ff" hidden></span><span id="combatOverlayStatus" hidden></span></div>

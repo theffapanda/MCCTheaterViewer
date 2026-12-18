@@ -1,10 +1,10 @@
 import {NativeObjectLighting,nativePeriodicTable,lightingViewKey} from './native-object-lighting.js';
 import {NativeFrameState} from './native-frame-state.js';
 import {NativeWorldPass} from './native-world-pass.js';
-import {ViewerExposureClock,seedViewerExposure,ViewerExposureHistory,replayViewerExposure} from './viewer-exposure-state.js';
+import {ViewerExposureClock,seedViewerExposure,ViewerExposureHistory,replayViewerExposure,estimatedExposureRun,PAST_STEP,PAST_VIEWS} from './viewer-exposure-state.js';
 import { gpuLog } from './gpu-log.js';
 import {motionBlurAvailability} from './motion-blur-history.mjs';
-import {accumulateAreaScreenEffects,cameraEyeForward} from './area-screen-effects.js';
+import {accumulateAreaScreenEffects,lastingAdditionalStops,cameraEyeForward} from './area-screen-effects.js';
 import {NativeDynamicLights,viewScaleFromCamera} from './native-dynamic-lights.js';
 // Production bridge for the recovered postprocess equations. The map supplies
 // camera tags, LUT payloads and the meter bitmap. A film does NOT carry the MCC
@@ -197,7 +197,8 @@ export class AuthoredLightingPlayback {
    this.lastAreaScreen=areaEnabled?{datums:world.areaScreenEffects,global:world.areaScreenView?.globalScreenEffect??null}:null;
    this.status.areaScreenEffects={enabled:areaEnabled,applied:areaScreen.applied,unsupported:areaScreen.unsupported,accumulator:screen,firstPersonTrackId:world.areaScreenView?.firstPersonTrackId??null,global:world.areaScreenView?.globalScreenEffect?.source??null};
    const inputs={scriptFlags:0,debugLock:false,tickRate:60,scriptMix:0,scriptStops:0,scriptOffset:0,scriptGain:1,brightnessStops:Math.log2(this.local.exposure||1),additionalStops:screen[0],globalGain:1,scaleOverrideEnabled:false,scaleOverride:1};this.lastInputs=inputs;
-  // FXAA: native rasterizer\shaders\fxaa (halo3-postprocess.js fxaaFragment) when the user's MCC
+   const seedAdditionalStops=fresh&&areaEnabled&&areaScreen.applied.length?lastingAdditionalStops(C,world.areaScreenEffects,eye,forward,world.areaScreenView):screen[0];
+  // FXAA: native rasterizer\shaders\fxaa (the host's copy, NativeRenderer.cs) when the user's MCC
   // Halo 3 AntiAliasing is on; HaloPrototype.fxaa overrides it.
   const mccSettings=globalThis.window?.HaloMccVideoSettings??((globalThis.HaloHost||globalThis.window?.parent)||globalThis.window?.parent)?.HaloMccVideoSettings??null;
   const fxaa=globalThis.window?.HaloPrototype?.fxaa??mccSettings?.antiAliasing===true;
@@ -218,21 +219,13 @@ export class AuthoredLightingPlayback {
     // objects and effects draw into it: the soft-particle depth input (NativeParticleDepth).
     world.adoptSceneDepth?.(frame);
     this.objects?.syncAtmosphere();this.objects?.syncMinimumLighting(frame.profile,world.minimumLighting);
-    // C-3 projected shadows: albedo/normal pass + structure depth before the
-    // world (objects/actors), caster/volume/receiver after it (LocalScene
-    // drawNative nativeShadows position; NativeWorldPass.draw ends in
-    // renderer.resetState(), which the shadow passes rely on instead of
-    // per-pass GL state queries). Shadow failures leave the frame
-    // unshadowed; a throwing world pass aborts the frame either way.
     // Native-only delta tick (preview.js nativeDeltaCapture): the retained picture refreshed in place; no world pass.
     if(frame.nativeOnly&&world.nativeDelta===true&&typeof world.nativeDeltaCapture==='function'){const delta=world.nativeDeltaCapture();mapOptions.drawPhaseTimings?.nativeMark('native-world-delta');return {delta};}
-    const shadows=frame.nativeOnly?null:this.objects?.beginPlaybackShadows?.({gl:frame.gl,post:this.post,frame,mapCamera:frame.camera,bounds:data.bounds,mapOptions,worldCamera,resetState:()=>this.renderer.resetState()})??null;
     mapOptions.drawPhaseTimings?.nativeMark('native-shadows-begin');
-    try{const result=this.world.draw(scene,worldCamera,frame,{camoPass,foregroundPass:world.foregroundPass,drawPhaseTimings:mapOptions.drawPhaseTimings,viewHiddenRoots:world.viewHiddenRoots??null,sharedLighting:world.sharedLighting===true,replayTick:world.replayTick===true,tickKey:clock+'|'+(seekEpoch??'')+'|'+(this.objects?.status?.frames??0),tileCache:world.tileCache??null});mapOptions.drawPhaseTimings?.nativeMark('native-world-pass');return result;}
-    finally{if(shadows){this.objects.bindlessRender??=(scene,camera,options)=>this.world.renderBindless(scene,camera,options);this.objects.endPlaybackShadows(shadows,frame,this.post);}}
+    const result=this.world.draw(scene,worldCamera,frame,{camoPass,foregroundPass:world.foregroundPass,drawPhaseTimings:mapOptions.drawPhaseTimings,viewHiddenRoots:world.viewHiddenRoots??null,sharedLighting:world.sharedLighting===true,tickKey:clock+'|'+(seekEpoch??'')+'|'+(this.objects?.status?.frames??0),tileCache:world.tileCache??null});mapOptions.drawPhaseTimings?.nativeMark('native-world-pass');return result;
    }};
   const render=(native,outputTarget=output)=>this.local.drawNativeCamera(camera,data.bounds,mapOptions,native,this.post,null,outputTarget);
-  return {data,spatial,location,view,frames,exposureClock,timing,fresh,input,output,mapOptions,render};
+  return {data,spatial,location,view,frames,exposureClock,timing,fresh,input,output,mapOptions,render,seedAdditionalStops};
  }
  ensureExposurePrepared(camera,effectTime,environment,world){
   const target=this.observeExposureTarget(camera,effectTime,environment,world),previous=this.exposurePreparation;
@@ -253,6 +246,8 @@ export class AuthoredLightingPlayback {
   // converged limit. HaloPrototype.exposureCarryFirstFrame=false restores the hold.
   const carry=!!this.view&&globalThis.window?.HaloPrototype?.exposureCarryFirstFrame!==false;
   const request={target,carry,exposureClock:clock,state:'preparing',abort:new AbortController(),timings:{startedAt:performance.now(),phase:'native-first-use',clock:world.clock,viewKey:world.viewKey??'viewer'}};this.exposurePreparation=request;
+  // Taken now, while the page's camera is this tick's: playback may move on before the seed is measured.
+  try{const at=Math.trunc(world.clock);request.pastViews=globalThis.window?.HaloPrototype?.exposurePastViews===false?null:world.exposurePastViews?.(Array.from({length:PAST_VIEWS},(_,i)=>at-(i+1)*PAST_STEP).filter(t=>t>=0))??null;}catch(error){request.timings.pastViewsError=String(error?.message||error);}
   // Held first picture (12-13): the carried frame differs from the seeded one by the exposure change between the two views
   // (measured up to 25%, shown 70-110 ms: one brightness step after each seek). While the film is stopped the host is asked
   // to keep the old picture until the seeded frame, for at most exposureHoldMs (preview.js sends presentationHoldMs with the
@@ -279,16 +274,22 @@ export class AuthoredLightingPlayback {
    // 2.81, its own frame then metered a further +0.17; 566 3.29 -> 3.49). So re-render at the seed and seed again
    // until it moves < 0.01 stop (2 passes reach that; at most 3). HaloPrototype.viewerSeedPasses overrides.
    const seedPasses=Math.max(1,Math.min(6,Math.trunc(globalThis.window?.HaloPrototype?.viewerSeedPasses??3)));let meter=null;request.timings.seedPasses=[];
+   // The seed's pictures are drawn and metered without the timed screen effects (a detonation's exposure boost): MCC's continuous
+   // stops do not answer them, and a seed that did was 0.3-0.8 stops too dark on a blast (Heretic 5736, 7165; Citadel 5822).
+   // The boost is put back on the seeded state below; the frames that follow add it as before.
+   const frameInputs=context.input.inputs;
+   {const checkpoint=context.frames.snapshot();checkpoint.views[0].cameraState.additionalStops=Math.fround(context.seedAdditionalStops);context.frames.restore(checkpoint);}
+   context.input.inputs={...frameInputs,additionalStops:context.seedAdditionalStops};
+   try{
    for(let pass=0;pass<seedPasses;pass++){
    request.timings.phase='provisional-submit';const provisionalStartedAt=performance.now();cleanup=null;
-   // Every provisional still draws the complete radiance scene and the exact
-   // six FP16 reductions. The verified warm path omits only downstream bloom
-   // finishing and the private composite, neither of which feeds the meter.
+   // The host measures the provisional (local-scene.js requestHostMeter). The viewerExposureMeterOnly key only marks the
+   // draw as a provisional there (its presence, not its value).
    const hadMeterOnly=Object.hasOwn(context.mapOptions,'viewerExposureMeterOnly'),previousMeterOnly=context.mapOptions.viewerExposureMeterOnly;
    try{cleanup=world.beforeProvisional?.();check();
    const output={...context.output,framebuffer:this.post.target('viewerExposureProvisional',context.output.width,context.output.height,context.output.internal).framebuffer};
-   context.mapOptions.viewerExposureMeterOnly=globalThis.window?.HaloPrototype?.provisionalMeterOnly!==false&&this.post.canPrepareExposureMeterOnly(output);
-   context.input.resourceId=31;const result=context.frames.submit(context.data.sourceMapHash,'viewer',context.input,native=>context.render(native,output));request.timings.meterOnly=result.viewerExposureMeterOnly===true;}
+   context.mapOptions.viewerExposureMeterOnly=false;
+   context.input.resourceId=31;context.frames.submit(context.data.sourceMapHash,'viewer',context.input,native=>context.render(native,output));request.timings.meterOnly=false;}
    finally{if(hadMeterOnly)context.mapOptions.viewerExposureMeterOnly=previousMeterOnly;else delete context.mapOptions.viewerExposureMeterOnly;try{if(typeof cleanup==='function')cleanup();}finally{this.renderer.resetState();}}
    request.token=this.post.exposureReadbackToken(31);request.timings.provisionalSubmitMs=performance.now()-provisionalStartedAt;request.timings.phase='meter-fence';
    const meterStartedAt=performance.now();meter=await this.post.waitExposureReadback(request.token,{signal:request.abort.signal,onProgress:progress=>Object.assign(request.timings,{meterPolls:progress.polls,meterWaitMs:progress.elapsedMs,meterPollMaxMs:Math.max(request.timings.meterPollMaxMs||0,progress.pollMs)})});check();
@@ -298,11 +299,20 @@ export class AuthoredLightingPlayback {
    request.timings.seedPasses.push({rendered:renderedStops,seeded:checkpoint.views[0].cameraState.stops,meter:meter.value});
    if(!(Math.abs(checkpoint.views[0].cameraState.stops-renderedStops)>=.01))break;
    }
+   }finally{context.input.inputs=frameInputs;}
+   {const checkpoint=context.frames.snapshot();checkpoint.views[0].cameraState.additionalStops=Math.fround(frameInputs.additionalStops);context.frames.restore(checkpoint);}
    // Seek replay: the continuous-playback state at this tick from the recorded targets of the ticks before it, when
    // they were played in this player window; the converged seed is the replay's last target.
    if(globalThis.window?.HaloPrototype?.exposureSeekReplay!==false){
-    const tick=Math.trunc(world.clock),history=this.exposureHistory,run=history.run(ViewerExposureHistory.key(world.exposureHistoryKey??world.viewKey??'viewer',this.local.exposure||1),tick);
+    const tick=Math.trunc(world.clock),history=this.exposureHistory;let run=history.run(ViewerExposureHistory.key(world.exposureHistoryKey??world.viewKey??'viewer',this.local.exposure||1),tick);
     request.timings.seekReplay={ticks:run.length,from:run[0]?.tick??null,key:ViewerExposureHistory.key(world.exposureHistoryKey??world.viewKey??'viewer',this.local.exposure||1),get history(){return history.summary();}};
+    if(run.length<PAST_STEP*PAST_VIEWS&&globalThis.window?.HaloPrototype?.exposurePastViews!==false&&request.pastViews?.length>1){
+     const pastStartedAt=performance.now(),past=request.timings.pastViews={};request.timings.phase='past-views';
+     try{const r=await this.pastExposureSamples(context,world,request.pastViews,tick,run,meter.value,context.frames.views.get('viewer').cameraState.stops,check);
+      if(r?.samples?.length>1)run=estimatedExposureRun(r.samples,run,tick);past.offset=r?.offset??null;past.samples=r?.samples?.map(s=>[s.tick,+s.target.toFixed(3)])??null;}
+     catch(error){check();past.error=String(error?.message||error);}
+     past.ms=+(performance.now()-pastStartedAt).toFixed(1);
+    }
     if(run.length){const checkpoint=context.frames.snapshot(),seeded=checkpoint.views[0].cameraState;checkpoint.views[0].cameraState=replayViewerExposure(this.api.Halo3Exposure,seeded,run,seeded.stops);context.frames.restore(checkpoint);request.timings.seekReplay.seeded=seeded.stops;request.timings.seekReplay.stops=checkpoint.views[0].cameraState.stops;}
    }
    request.state='ready';request.timings.phase='awaiting-presentation';request.timings.elapsedMs=performance.now()-request.timings.startedAt;this.refresh();
@@ -319,6 +329,33 @@ export class AuthoredLightingPlayback {
  }
  // Milliseconds the host may still keep the old picture in place of the carried frame being presented now (0: show it).
  presentationHoldMs(){const r=this.exposurePreparation;return r&&r.state!=='ready'&&r.carry===true&&r.holdUntil?Math.max(0,r.holdUntil-performance.now()):0;}
+ // The exposure targets of the ticks before `tick` that were never played (12-15). MCC's stops at a tick lag behind the view by seconds
+ // (30-entry delay window, then at most blendSpeed a step); the seed alone is the view's converged limit (0.4-0.5 stops off on Heretic
+ // 5736 and 7044). The player's own eye at PAST_VIEWS earlier ticks is drawn in one hidden host frame and metered per cell; each
+ // meter gives that tick's native target (autoBrightness + stops - meter, the map's limits at that place). The current view is metered
+ // in the same frame: its difference to the full-size seed meter (cell size, no first-person weapon) corrects the others.
+ async pastExposureSamples(context,world,pastViews,tick,recorded,seedMeter,seedStops,check){
+  // The played ticks keep their own targets: only the views older than them, and one inside for the line between, are needed.
+  const views=pastViews?.filter((v,i)=>i===0||recorded.length<tick-v.tick+PAST_STEP);
+  if(!views||views.length<2)return null;
+  const E=this.api.Halo3Exposure,state=context.frames.views.get('viewer').cameraState,inputs={...context.input.inputs,additionalStops:context.seedAdditionalStops};
+  const factors=E.frameFactors({...inputs,...state,additionalStops:Math.fround(context.seedAdditionalStops)}),sequences=views.map(()=>++this.local.constructor.hostMeterSequence);
+  const meters=await world.meterExposureViews(views,{sequences,sensitivity:state.autoExposureSensitivity,exposure:factors.exposure,alternate:factors.alternateExposure,trackId:pastViews.trackId});check();
+  if(!meters||!Number.isFinite(meters[0]))return null;
+  // A held weapon makes it 0.05-0.3; more is something in front of the eye at this tick only (a raised arm: Heretic 7044, 3.2), not in the others.
+  const measured=seedMeter-meters[0],offset=Math.abs(measured)<.5?measured:0;
+  const mask=context.spatial.bsps.reduce((m,b)=>m|(1<<b.index),0),samples=[];let location=context.location;
+  for(let i=0;i<views.length;i++){
+   if(!Number.isFinite(meters[i]))continue;
+   try{
+    location=this.api.Halo3Spatial.locate(context.spatial,views[i].position,mask,location);
+    const {layers,palette}=E.resolveLayers(context.data.cameraFx,context.spatial,location,context.view),past=structuredClone(state),index=past.writeIndex;
+    past.stops=past.previousStops=seedStops;E.updateCamera(past,layers,palette,{...inputs,scriptFlags:0,debugLock:true,meterLog:i===0?seedMeter:meters[i]+offset});
+    const tag=E.selectTag(layers,'exposure');samples.push({tick:views[i].tick,target:past.history[index],blendSpeed:tag.fields.exposure.blendSpeed,delay:tag.autoBrightnessDelay,tickRate:inputs.tickRate});
+   }catch{}// a view outside the map's clusters has no target
+  }
+  return {samples,offset:measured};
+ }
  collectExposureReadback(clock,seekEpoch=null){
   if(this.disposed||this.post.disposed||this.post.contextInvalidated||this.renderer.getContext?.()?.isContextLost?.()||!this.view||this.exposurePreparation||globalThis.window?.HaloPrototype?.asyncExposure===false)return;
   // Drain the committed queue before viewport changes, depth captures, shadow

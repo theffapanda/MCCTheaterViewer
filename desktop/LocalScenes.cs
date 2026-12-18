@@ -35,7 +35,12 @@ internal sealed class LocalScenes : IDisposable
     private readonly SemaphoreSlim serial = new(1, 1);
     private readonly ConcurrentDictionary<string, string> available = new();
     private readonly ConcurrentDictionary<string, (long Bytes, long ModifiedTicks, string Hash)> verifiedSources = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, ValidatedScene> validatedScenes = new(StringComparer.OrdinalIgnoreCase);
+    // Saved scene checks (validated-scenes.json). The file is read on a pool thread started by the constructor: on the window
+    // thread it held viewer startup 0.68 s (measured 12-14: 15 MB, 62 scenes, 170,000 file rows, about a dozen of the scenes
+    // still on disk). Every use waits for that read. Rows of scenes that are gone are not loaded, so the next save drops them.
+    private readonly ConcurrentDictionary<string, ValidatedScene> validatedSceneRows = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Task validatedScenesLoad; private int validatedScenesSkipped;
+    private ConcurrentDictionary<string, ValidatedScene> validatedScenes { get { validatedScenesLoad.Wait(); return validatedSceneRows; } }
     private readonly object validationGate = new();
     private readonly string validationPath;
     private sealed record ValidatedScene(string MapHash, string SharedHash, bool FirstFrame, long MarkerBytes, long MarkerTicks,
@@ -79,6 +84,12 @@ internal sealed class LocalScenes : IDisposable
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException or FormatException or OverflowException) { inventoryHashes.Clear(); }
+        validatedScenesLoad = Task.Run(LoadValidatedScenes);
+        // Rows were left out: write the shorter file now, so later starts do not read them again.
+        validatedScenesLoad.ContinueWith(_ => { if (validatedScenesSkipped > 0) SaveValidatedScenes(); }, TaskContinuationOptions.OnlyOnRanToCompletion);
+    }
+    private void LoadValidatedScenes()
+    {
         try
         {
             if (!File.Exists(validationPath)) return;
@@ -87,17 +98,18 @@ internal sealed class LocalScenes : IDisposable
             {
                 var key = item.GetProperty("key").GetString() ?? "";
                 if (!Regex.IsMatch(key, "^[a-f0-9]{64}$")) continue;
+                if (!Directory.Exists(Path.Combine(root, key))) { validatedScenesSkipped++; continue; }
                 var files = item.GetProperty("files").EnumerateArray().Select(file =>
                     (file.GetProperty("name").GetString() ?? "", (long)file.GetProperty("bytes").GetDouble(),
                         long.Parse(file.GetProperty("modifiedTicks").GetString() ?? "0", System.Globalization.CultureInfo.InvariantCulture))).ToArray();
                 if (files.Length == 0 || files.Any(file => !SafeAsset(file.Item1))) continue;
-                validatedScenes[Path.Combine(root, key)] = new ValidatedScene(
+                validatedSceneRows[Path.Combine(root, key)] = new ValidatedScene(
                     item.GetProperty("mapHash").GetString() ?? "", item.GetProperty("sharedHash").GetString() ?? "",
                     item.GetProperty("firstFrame").GetBoolean(), (long)item.GetProperty("markerBytes").GetDouble(),
                     long.Parse(item.GetProperty("markerTicks").GetString() ?? "0", System.Globalization.CultureInfo.InvariantCulture), files);
             }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException or FormatException or OverflowException or KeyNotFoundException) { validatedScenes.Clear(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException or FormatException or OverflowException or KeyNotFoundException) { validatedSceneRows.Clear(); }
     }
     public void SetCacheBudget(long bytes) => Interlocked.Exchange(ref cacheBudget, Math.Max(0, bytes));
     private long CacheBudget => Interlocked.Read(ref cacheBudget);
@@ -785,10 +797,10 @@ internal sealed class LocalScenes : IDisposable
                 {
                     using var stop = token.Register(() => { try { if (!process.HasExited) process.Kill(); } catch (InvalidOperationException) { } });
                     var errors = process.StandardError.ReadToEndAsync();
+                    var steps = new PreparationSteps(); if (foreground && !quiet) Update(name, token, "preparing", steps.Text); else progress?.Invoke(steps.Text);
                     string? line; while ((line = await process.StandardOutput.ReadLineAsync()) != null)
                     {
-                        if (foreground && !quiet) Update(name, token, "preparing", line);
-                        else if (progress != null && line.Length <= 140 && !Regex.IsMatch(line, @"^Preparing (texture \d+ /|authored object material \d+ /|source PNG fallback \d+)")) progress(line);
+                        if (steps.Advance(line)) { if (foreground && !quiet) Update(name, token, "preparing", steps.Text); else progress?.Invoke(steps.Text); }
                         if (diagnostics != null && !Regex.IsMatch(line, @"^Preparing (texture \d+ /|authored object material \d+ /|source PNG fallback \d+)"))
                             try { diagnostics("local-scenes-converter-output", new { map = name, elapsedSeconds = clock!.Elapsed.TotalSeconds, line }); }
                             catch (Exception diagnosticError) { Debug.WriteLine("Unable to record converter timing: " + diagnosticError.Message); }
@@ -805,7 +817,7 @@ internal sealed class LocalScenes : IDisposable
             {
                 if (scene.RootElement.GetProperty("schema").GetString() != "mcc-local-scene/v1" || scene.RootElement.GetProperty("sourceMapHash").GetString() != mapHash || scene.RootElement.GetProperty("triangleCount").GetInt32() < 1) throw new IOException("Converted scene failed validation.");
             }
-            if (foreground && !quiet) Update(name, token, "preparing", "Checking prepared map resources...");
+            if (foreground && !quiet) Update(name, token, "preparing", "Checking the finished map...");
             Trace("conversion-file-hash-start");
             // Thousands of freshly written files: one-at-a-time hashing waits on
             // each open and read in turn. Order is kept for complete.json.
@@ -821,7 +833,7 @@ internal sealed class LocalScenes : IDisposable
             // roles. Link byte-identical files inside this scene so retaining all
             // maps does not multiply their disk cost. If the volume does not
             // support hard links, the original files remain valid.
-            if (foreground && !quiet) Update(name, token, "preparing", "Optimizing prepared map resources...");
+            if (foreground && !quiet) Update(name, token, "preparing", "Saving the map...");
             Trace("deduplication-start");
             long linkedBytes = 0;
             foreach (var group in files.GroupBy(f => f.hash))
@@ -1122,10 +1134,37 @@ internal sealed class LocalScenes : IDisposable
     {
         var full = Path.GetFullPath(directory);
         if (!full.StartsWith(Path.GetFullPath(root) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || (File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0) throw new IOException("Unsafe local cache path.");
-        // Converter output is flat. Refuse unexpected directories rather than following them.
-        if (Directory.GetDirectories(full).Length != 0) throw new IOException("Unexpected local cache subdirectory.");
+        // Converter output is flat, apart from the converter's own stage work folder, which it removes when it ends
+        // by itself and leaves behind when the host stops it. Refuse any other directory rather than following it.
+        foreach (var child in Directory.GetDirectories(full))
+        {
+            if (Path.GetFileName(child) != ".stages") throw new IOException("Unexpected local cache subdirectory.");
+            CacheStorage.RemoveTree(root, child);
+        }
         foreach (var file in Directory.GetFiles(full)) File.Delete(file); Directory.Delete(full);
     }
     private static string Quote(string value) => "\"" + value.Replace("\"", "") + "\"";
     public void Dispose() { lock (gate) { disposed = true; cancellation?.Cancel(); prewarmCancellation?.Cancel(); sceneLease?.Dispose(); } }
+}
+// What a map preparation is doing, in a few plain steps for the viewer's badge and status lines. The converter's own output is a
+// diagnostic log (counts, timings as JSON, unreadable source bitmaps), written by stages that run side by side: a step only moves
+// forward, and a line that marks none changes nothing. The full lines stay in the diagnostics (local-scenes-converter-output).
+internal sealed class PreparationSteps
+{
+    private static readonly (string Starts, string Text)[] Steps =
+    {
+        ("", "Reading the map..."),
+        (@"^Preparing (\d+ scenario objects|weapon state|vehicle animations)", "Preparing objects and weapons..."),
+        (@"^Preparing (texture|authored object material) \d+ /", "Preparing textures..."),
+        (@"^Preparing original baked lighting atlas", "Preparing lighting..."),
+        (@"^(Preparing original surface queries|Scenario decals:|Map collision:|Writing prepared scene)", "Finishing map details...")
+    };
+    private int step;
+    public string Text => Steps[step].Text;
+    // True when the line starts a later step.
+    public bool Advance(string line)
+    {
+        for (int i = Steps.Length - 1; i > step; i--) if (Regex.IsMatch(line, Steps[i].Starts)) { step = i; return true; }
+        return false;
+    }
 }

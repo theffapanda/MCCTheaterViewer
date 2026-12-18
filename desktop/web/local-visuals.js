@@ -31,10 +31,12 @@
   // the detailed view cannot appear before it ends. A scene that is only being checked or loaded keeps the ordinary badge.
   const stage=document.getElementById('stage');let preparingSince=null,updatedReady=false;
   const mapNote=(state,message)=>{if(!stage)return;
-   if(state==='error'){preparingSince=null;stage.dataset.mapNote=/could not be prepared/.test(message)?message:'Map visuals could not be prepared: '+message;stage.classList.add('map-preparing');return;}
-   if(state!=='preparing'||!message||message.startsWith('Checking installed')){preparingSince=null;delete stage.dataset.mapNote;stage.classList.remove('map-preparing');return;}
+   if(state==='error'){preparingSince=null;delete stage.dataset.mapStep;stage.dataset.mapNote=/could not be prepared/.test(message)?message:'Map visuals could not be prepared: '+message;stage.classList.add('map-preparing');return;}
+   if(state!=='preparing'||!message||message.startsWith('Checking installed')){preparingSince=null;delete stage.dataset.mapNote;delete stage.dataset.mapStep;stage.classList.remove('map-preparing');return;}
    preparingSince??=performance.now();const s=Math.floor((performance.now()-preparingSince)/1000);
-   stage.dataset.mapNote='Preparing this map for the first time \u00b7 '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0')+' \u00b7 '+message.replace(/[.\u2026]+$/,'');stage.classList.add('map-preparing');
+   const step=message.replace(/[.\u2026]+$/,'')+' \u00b7 '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+   // The opening panel (map-trivia.js) shows the step; the badge says it when the panel is not up (2D view).
+   stage.dataset.mapStep=step;stage.dataset.mapNote='First time on this map \u00b7 '+step;stage.classList.add('map-preparing');
   };
   const say=text=>{if(note.textContent===text)return;note.textContent=text;note.title=text;refresh();};
   // Native view (12-12, frame retirement stage A): the host draws the 3D view, so the page's own textured map copy loads only

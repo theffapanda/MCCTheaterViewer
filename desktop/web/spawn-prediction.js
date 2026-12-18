@@ -11,8 +11,7 @@
   // Do not inspect the next unit's starting position or require a future respawn.
   for(const t of replay.tracks){
    if(t.slot<0||!at(t.start,clock,order))continue;
-   const health=(t.vitality||[]).find(v=>v.health?.value<=0&&at(v.key,clock,order));
-   const key=health?.key||(at(t.end,clock,order)&&['ownership-change','deletion'].includes(t.endReason)?t.end:null);
+   const key=(at(t.end,clock,order)&&['ownership-change','deletion'].includes(t.endReason)?t.end:null);
    if(!key||clock-key[0]>(profile?.deathDuration??0)*rate)continue;
    if(t.playerId!==selected&&(base.ffa||t.team!==base.focus.team))continue;
    const p=(t.positions||[]).filter(p=>!p[7]&&at(p,...key)).at(-1);

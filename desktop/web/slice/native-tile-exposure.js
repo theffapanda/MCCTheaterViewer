@@ -20,7 +20,7 @@ export class NativeTileExposure{
  // context: {api (Halo3Exposure), spatial, cameraFx, view, inputs, locate(position, previous)} (authored-lighting-playback.js
  // tileExposureContext). meterValueOf(sequence) -> the host's measurement or undefined. requests: the present's meter list
  // ({resourceId, sequence, sensitivity, rect}). Returns {exposure, alternateExposure, seeded}: null exposure until seeded.
- update(key,{position,clock,seekEpoch=null,rect,rendered=null},context,meterValueOf,requests){
+ update(key,{position,clock,seekEpoch=null,rect,rendered=null,awaitSteady=false},context,meterValueOf,requests){
   const E=context.api;let tile=this.tiles.get(key);
   if(!tile){tile={clock:new ViewerExposureClock(),state:null,seedState:null,location:null,pendingSeed:null};this.tiles.set(key,tile);}
   const timing=tile.clock.sample(clock,key,'',seekEpoch);
@@ -33,6 +33,8 @@ export class NativeTileExposure{
   const request=sensitivity=>{const sequence=++this.sequence;requests.push({resourceId:sequence,sequence,sensitivity,rect});this.stats.requests++;return sequence;};
   if(!tile.state){
    if(tile.pendingSeed===null){
+    // awaitSteady: the main view's seed frames are still to come; the request goes with one of them (preview.js nativeTileAwaitsSteady).
+    if(awaitSteady)return unseeded();
     // A fresh camera state (initialize): the map's own sensitivity for the first meter, never resetCamera's neutral default.
     const state={previousStops:0,writeIndex:0,meterResources:[-1,-1,-1],selfIllumPreferred:0,selfIllumScale:1,selfIlluminationStops:0,additionalStops:0};
     E.resetCamera({grading:{flags:1}},state);
@@ -69,6 +71,6 @@ export class NativeTileExposure{
    }else E.enqueueMeter(state,request(state.autoExposureSensitivity));
   }
   const factors=E.frameFactors({...context.inputs,...tile.state});
-  tile.hold=null;return tile.last={exposure:factors.exposure,alternateExposure:factors.alternateExposure,seeded:true,stops:tile.state.stops};
+  tile.hold=null;return tile.last={exposure:factors.exposure,alternateExposure:factors.alternateExposure,seeded:true,stops:tile.state.stops+(tile.state.additionalStops||0)}; // the stops of the drawn picture, screen effects included
  }
 }

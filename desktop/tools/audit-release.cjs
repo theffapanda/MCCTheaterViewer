@@ -56,6 +56,13 @@ if (exists(archive)) {
     else if (oid !== fileHash(archive) || Number(bytes) !== fs.statSync(path.join(root, archive)).size) errors.push('Staged archive identity differs from the local build input.');
   }
 }
+// The version resource follows the embedded assets, near the end of the file.
+function fileBuild(name) {
+  const fd = fs.openSync(path.join(root, name), 'r'), size = fs.fstatSync(fd).size, tail = Buffer.alloc(Math.min(size, 1 << 18));
+  try { fs.readSync(fd, tail, 0, tail.length, size - tail.length); } finally { fs.closeSync(fd); }
+  const at = tail.lastIndexOf(Buffer.from('FileVersion\0', 'utf16le'));
+  return at < 0 ? undefined : /^FileVersion\0+\d+\.\d+\.(\d+)\./.exec(tail.toString('utf16le', at, at + 80))?.[1];
+}
 function checkSums(checksumFile, expectedNames) {
   if (!exists(checksumFile)) { errors.push('Missing checksum file: ' + checksumFile); return; }
   const lines = fs.readFileSync(path.join(root, checksumFile), 'utf8').trim().split(/\r?\n/);
@@ -95,6 +102,13 @@ if (exists(archive) && !errors.some(error => error.startsWith('Hydrate Git LFS')
 if (checkRelease) {
   for (const name of policy.githubReleaseFiles) if (!exists(name)) errors.push('Missing release download: ' + name);
   checkSums('desktop/dist/SHA256SUMS.txt', ['MCCTheaterViewer.Beta.exe']);
+  // Installed viewers compare the EXE's build number with the release tag, so the two must agree.
+  const program = 'desktop/dist/MCCTheaterViewer.Beta.exe';
+  const wanted = /<ReleaseBuild>(\d+)<\/ReleaseBuild>/.exec(fs.readFileSync(path.join(root, 'desktop/framework/MCCTheaterViewer.Framework.csproj'), 'utf8'))?.[1];
+  const built = exists(program) ? fileBuild(program) : undefined, tag = 'Build-' + String(wanted).padStart(2, '0');
+  if (!wanted || built !== wanted) errors.push(`The EXE carries build number ${built ?? 'none'}, the project file ${wanted ?? 'none'}; rebuild it.`);
+  if (git(['tag', '--list', tag]).length) errors.push(`${tag} is already tagged; raise ReleaseBuild in the project file and rebuild.`);
+  else console.log('Publish this EXE under the tag ' + tag + '.');
 }
 const report = {project: policy.project, scope: stagedOnly ? 'Staged minimal source checkout; no publication.' : 'Minimal source candidates; no publication.',
   repositoryFileCount: candidates.length, releaseFiles: policy.githubReleaseFiles, releaseChecked: checkRelease,

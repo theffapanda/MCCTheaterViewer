@@ -13,7 +13,7 @@
     "desktop/App.cs", "desktop/CacheStorage.cs", "desktop/EmbeddedAssets.cs",
     "desktop/FilmMetadata.cs", "desktop/LocalBitmaps.cs", "desktop/LocalScenes.cs",
     "desktop/MapMetadata.cs", "desktop/MccEmblems.cs", "desktop/NativePhysicsBridge.cs",
-    "desktop/SharedRuntime.cs", "desktop/WindowPlacement.cs", "desktop/NativeRenderer.cs",
+    "desktop/SharedRuntime.cs", "desktop/Updater.cs", "desktop/WindowPlacement.cs", "desktop/NativeRenderer.cs",
     "desktop/native-lighting/HostObjectLighting.cs", "desktop/native-lighting/NlBspCollision.cs",
     "desktop/native-lighting/NlFunctions.cs", "desktop/native-lighting/NlMath.cs",
     "desktop/native-lighting/NlMoppRay.cs", "desktop/native-lighting/NlObjectLightingCache.cs",

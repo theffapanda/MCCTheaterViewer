@@ -4,10 +4,11 @@ import {registerLightingSubject} from './lighting-subject-registry.js';
 import { equipmentAt } from './equipment-state.js';
 import { equipmentParticles ,equipmentParticlesEmpty,emittedShare,particleLocationLod} from './equipment-particles.js';
 import { nativeParticleMaterial } from './native-particle-material.js';
-import {markEffectResourcesChanged} from './particle-resource-identity.js';
+import {markEffectResourcesChanged,particleCollides} from './particle-resource-identity.js';
 import {sourceRadiance} from './scene-radiance.js';
-import {poseModelParticle,particleRowsEnabled,ParticleRowSystem,ModelRowCollector,particleSortInputs,systemKey,loadParticleSortTable,hostParticlePrograms} from './particle-rows.js';
+import {poseModelParticle,particleRowsEnabled,ParticleRowSystem,ModelRowCollector,particleSortInputs,matchedEffectPath,systemKey,loadParticleSortTable,hostParticlePrograms} from './particle-rows.js';
 import {billboardStyle} from './particle-row-layout.js';
+import {effectLighting,litParticleLayer} from './native-particle-tint.js';
 import {loadDistortionParticles,spriteDistortion} from './sprite-distortion.js';
 import {lightColor} from './native-dynamic-lights.js';
 import {loadEquipmentPresentation,equipmentFunction,equipmentAge,shaderAnimation,prepareEquipmentAnimation,equipmentRoute,equipmentFrame,poseEquipmentParts} from './equipment-presentation.js';
@@ -322,7 +323,7 @@ export class EquipmentScene{
       continue;}
      if(e.model){modelRows=item.modelRows.get(layerIndex);
       if(!modelRows){const bounds=e.spriteBounds?.[0]||[-1,-1,2,2];modelRows=new ModelRowCollector(e,item.particleRoot,this.particleGeometry(e),{fade:equipmentModelFade(e),edgeFade:!!(e.appearanceFlags&128),doubleSided:!!(e.appearanceFlags&512),distortion:distortion?{scale:e.shaderConstants?.distortion_scale?.[0]??1,corner:[bounds[2],bounds[3]]}:null});item.modelRows.set(layerIndex,modelRows);}
-      const sort=particleSortInputs(e,d.effectPath??null);rowOrigin.setFromMatrixPosition(item.root.matrixWorld.clone().multiply(new T.Matrix4().fromArray(e.basis)));modelRows.begin(rowOrigin.toArray(),sort);}
+      const sort=particleSortInputs(e,d.effectPath??d.sourcePath??matchedEffectPath(d.effects.nativeParticles,e.effectTag));rowOrigin.setFromMatrixPosition(item.root.matrixWorld.clone().multiply(new T.Matrix4().fromArray(e.basis)));modelRows.begin(rowOrigin.toArray(),sort);}
      const basis=new T.Matrix4().fromArray(e.basis),transformAt=born=>{
       const tick=o.start[0]+60*(e.delay+born),key=layerIndex+':'+tick;let m=item.birthTransforms.get(key);if(m)return m;
       const s=equipmentAt(timeline,this.assets,tick,Infinity).find(s=>s.object.lifetime===o.lifetime);if(!s)return null;
@@ -335,15 +336,15 @@ export class EquipmentScene{
      const seed=(o.start[1]+Math.imul(layerIndex+1,1013904223))>>>0;
      // Effects move step 1 (12-11): a screen-facing layer of the native-only main view is stepped by the host (NlParticlePrograms.cs)
      // from its definition, seed, age and transform; world-space layers only for an owner that never moves (staticEquipmentObject).
-     const hosted=rows&&!e.model&&!warp&&hostParticlePrograms.on&&(!world||staticEquipmentObject(timeline,o));
+     const hosted=rows&&!e.model&&!warp&&!particleCollides(e)&&hostParticlePrograms.on&&(!world||staticEquipmentObject(timeline,o));
      let samples=[];if(!hosted||hostParticlePrograms.check){try{samples=equipmentParticles(e,age,seed,world,share);}catch(error){diagnostics.add(e.source+': '+error.message);continue;}}
      if(rows&&!e.model){
       // One row object per particle system (event, system) of this lifetime; its emitters append in
       // layer order. The sort point is the system's location in the world this tick.
       const key=systemKey(e);item.rowSystems??=new Map();let system=item.rowSystems.get(key);
-      if(!system){system=new ParticleRowSystem(e,this.particleTextures());item.rowSystems.set(key,system);item.particleRoot.add(system.mesh);if(warp){system.distortion=warp;system.material.visible=false;}}
-      if(!system.begun){const sort=particleSortInputs(e,d.effectPath??null);if(!sort.resolved)diagnostics.add('particle-sort-inputs-unresolved: '+e.source);
-       rowOrigin.setFromMatrixPosition(item.root.matrixWorld.clone().multiply(basis));system.begin(rowOrigin.toArray(),sort);system.begun=true;}
+      if(!system){system=new ParticleRowSystem(e,this.particleTextures(),{lit:litParticleLayer(e)});item.rowSystems.set(key,system);item.particleRoot.add(system.mesh);if(warp){system.distortion=warp;system.material.visible=false;}}
+      if(!system.begun){const sort=particleSortInputs(e,d.effectPath??d.sourcePath??matchedEffectPath(d.effects.nativeParticles,e.effectTag));if(!sort.resolved)diagnostics.add('particle-sort-inputs-unresolved: '+e.source);
+       rowOrigin.setFromMatrixPosition(item.root.matrixWorld.clone().multiply(basis));system.begin(rowOrigin.toArray(),sort);system.begun=true;if(system.lit)system.setLighting(effectLighting(rowOrigin.toArray()));}
       if(hosted){const matrix=world?transformAt(0)?.elements:item.root.matrixWorld.clone().multiply(basis).elements;
        if(matrix){system.programs.push({layer:e,seed,age,share,clock,start:o.start[0],end:world&&o.end?o.end[0]:Infinity,matrix});
         if(!hostParticlePrograms.check){if(e.appearanceFlags&4096&&!system.material.userData.nativeUniforms.nativeDepthAvailable.value)diagnostics.add('Native soft depth fade requires the shared depth capture');if(e.appearanceFlags&128)diagnostics.add('Native edge-fade CPU constant conversion is unresolved');if(e.movement.flags&256)diagnostics.add('Recorded native wind and particle RNG state unavailable');}}}
@@ -369,6 +370,7 @@ export class EquipmentScene{
       if(e.model){const at=sprite.position;sprite.matrixAutoUpdate=false;poseModelParticle(sprite,e,p,item.root.matrixWorld.clone().multiply(basis).elements,[at.x,at.y,at.z]);}
       else{const bounds=e.spriteBounds?.[0]||[-1,-1,2,2];sprite.center.set(-bounds[0]/bounds[2],-bounds[1]/bounds[3]);sprite.scale.set(p.size*bounds[2]*p.aspect,p.size*bounds[3],1);sprite.material.rotation=p.rotation;}
       sprite.material.color.setRGB(...p.color);sprite.material.opacity=Math.max(0,Math.min(1,p.alpha));particles++;
+      if(litParticleLayer(e)){const at=item.root.matrixWorld.clone().multiply(basis).elements,sh=effectLighting([at[12],at[13],at[14]]);uniforms.nativeLightingEnabled.value=sh?1:0;if(sh)uniforms.nativeLightingSH.value.set(sh);}
       if(modelRows){sprite.updateMatrixWorld(true);modelRows.push(sprite,sprite.material);}
       if(e.appearanceFlags&4096&&!uniforms.nativeDepthAvailable.value)diagnostics.add('Native soft depth fade requires the shared depth capture');
       if(e.appearanceFlags&128&&!e.model)diagnostics.add('Native edge-fade CPU constant conversion is unresolved');

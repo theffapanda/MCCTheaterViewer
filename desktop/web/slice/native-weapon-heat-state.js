@@ -64,7 +64,11 @@ export function updateWeaponHeat(s,def,secondsPerTick){
   // Weapon type 7 does not enter while a heat-generating barrel is firing (+0x1B1 == 1 or burst count +0x1B6 > 0).
   // s.barrelFiring is that state when the caller tracks it (createNativeWeaponHeatState, from the burst's events).
   if(def.weaponTypeValue===7&&s.barrelFiring===undefined)return 'weapon type 7 overheat exception needs barrel firing state';
-  if(!(def.weaponTypeValue===7&&s.barrelFiring)){s.overheated=true;s.entered=true;}
+  // While the exception holds the heat does not drop either (MEASURED, not traced: Longshore asq_docks_95A5D8E6
+  // Spartan Laser discharges 4872 and 9036 held heat at exactly 1.000 from the first round until overheat entry
+  // 11 ticks later, then lost 0.4/s). Losing heat here would leave it under the threshold, so it never overheats.
+  if(def.weaponTypeValue===7&&s.barrelFiring)return null;
+  s.overheated=true;s.entered=true;
  }
  let loss=f((s.overheated&&def.overheatedLossPerSecond>0?def.overheatedLossPerSecond:def.lossPerSecond)*f(secondsPerTick));
  if(def.ageHeatRecoveryPenalty>0)return 'AgeHeatRecoveryPenalty needs weapon age';

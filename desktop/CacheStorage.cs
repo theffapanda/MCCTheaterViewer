@@ -77,6 +77,14 @@ internal static class CacheStorage
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
     }
+    // Removes one owned work directory and everything under it, without a lease. The whole tree is checked first and
+    // junctions are never followed; a tree holding one is left untouched.
+    public static void RemoveTree(string root, string directory)
+    {
+        directory = CanonicalPath(directory);
+        if (!SafeTree(root, directory)) throw new IOException("Unsafe local cache path.");
+        RemoveContents(directory); Directory.Delete(IOPath(directory));
+    }
     private static bool SafeTree(string root, string directory) => IsOwned(root, directory) && Walk(directory, _ => { }, strict: true);
     // Top-down walk of a directory already checked with IsOwned. Each entry's
     // attributes and length come from its parent's enumeration, so descendants

@@ -64,7 +64,7 @@ export function firingEffectTimeline(events,shotAssets,recorderShots=null){
   if(r.status==='rejected')rejected.push({sourceBit:e.sourceBit,reason:r.reason});
   if(e.recorderShot)for(const record of r.records){
    const shot=e.recorderShot,id='recorder-fire:'+JSON.stringify([shot.lifetime,shot.clock,shot.order,shot.weaponSlot,shot.weaponTagIndex,shot.barrel??0]);
-   Object.assign(record,{id,rngKey:id,source:'recorder-fire-simulation',recorderFire:true,approximate:true});
+   Object.assign(record,{id,rngKey:id,source:'recorder-fire-simulation',recorderFire:true,lead:1,approximate:true});
    // Staggered markers: the simulated barrel state +0x1DE after this fire (recorder-fire-simulation.js newBarrel).
    if(record.attach.markerIndex!==null&&Number.isInteger(shot.markerCounter))record.markerCounter=shot.markerCounter;
   }

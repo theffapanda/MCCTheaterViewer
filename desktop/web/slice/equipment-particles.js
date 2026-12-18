@@ -272,23 +272,25 @@ export function particleLocationLod(layer,distance){
 // camera alone: an even, nested subset (a lower LOD only removes particles). Other uses of input 11 keep 1.
 const lodScalesRate=layer=>layer.properties.rate.modifier===2&&layer.properties.rate.modifierInput===11;
 export const emittedShare=(layer,lod)=>lodScalesRate(layer)?lod:1;
+// The CPU steps a colliding particle in the tick it is born: it is never drawn younger than one tick (particle-resource-identity.js).
+export const COLLIDING_FIRST_AGE=1/60-1e-7;
 const kept=(birth,share)=>share>=1||frac(birth.index*.6180339887498949)<share;
 export function equipmentParticles(layer,age,seed,transform,share=1){
  if(share<=0)return [];
  const p=equipmentLayer(layer),elapsed=age-layer.delay;if(elapsed<0)return [];
  const duration=layer.timed?layer.duration:Math.max(layer.duration,elapsed),births=particleBirths(p,seed,duration);
  if(elapsed>=births.end)return [];
- const systemAge=layer.loopingSystemAge===true?0:duration>0?Math.min(1,elapsed/duration):0;
+ const systemAge=layer.loopingSystemAge===true?0:duration>0?Math.min(1,elapsed/duration):0,youngest=p.collider?COLLIDING_FIRST_AGE:0;
  // An incremental history is in birth order: only its tail younger than the longest life can be alive, so a long-running
  // emitter (an attachment burning for a whole life) costs the same on its last frame as on its first.
  if(births.emission&&births.maxLife>=0){
   const from=elapsed-births.maxLife,out=[];let lo=0,hi=births.length;while(lo<hi){const mid=(lo+hi)>>1;if(births[mid].born<from)lo=mid+1;else hi=mid;}
   // The history can reach past this layer's emission end (a run found stopped after a seek ahead): those births are not its.
   const last=Math.min(elapsed,emissionWindow(layer)+1e-7);
-  for(let i=lo;i<births.length;i++){const b=births[i];if(b.born>last)break;if(elapsed-b.born<b.life&&kept(b,share))out.push(stateAt(p,b,elapsed-b.born,systemAge,transform));}
+  for(let i=lo;i<births.length;i++){const b=births[i];if(b.born>last)break;if(elapsed-b.born>=youngest&&elapsed-b.born<b.life&&kept(b,share))out.push(stateAt(p,b,elapsed-b.born,systemAge,transform));}
   return out;
  }
- return births.filter(b=>elapsed>=b.born&&elapsed-b.born<b.life&&kept(b,share)).map(b=>stateAt(p,b,elapsed-b.born,systemAge,transform));
+ return births.filter(b=>elapsed>=b.born&&elapsed-b.born>=youngest&&elapsed-b.born<b.life&&kept(b,share)).map(b=>stateAt(p,b,elapsed-b.born,systemAge,transform));
 }
 // The births of a timed layer, and one birth's state, for callers that keep their own history (particle-debris.js).
 export function equipmentParticleBirths(layer,seed){const births=particleBirths(equipmentLayer(layer),seed,layer.duration);return births;}

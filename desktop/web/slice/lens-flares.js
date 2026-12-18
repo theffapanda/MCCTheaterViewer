@@ -45,34 +45,6 @@
   if(x===0)return 0;return F(F(Math.atan2(x,y)*f.rotationFunctionScale)/F(Math.PI));
  }
  function transition(type,x){const N=root.HaloNativeFunctions;if(!N?.transition)throw Error('Native transition evaluator not loaded');return N.transition(type,x);}
- const VS=`#version 300 es
-precision highp float;layout(location=0)in vec2 position;layout(location=1)in vec2 texcoord;
-uniform vec4 centerRotation;uniform vec4 flareScale;uniform vec4 originAndOffsetBounds;uniform vec4 transformedAxes;out vec2 uv;
-void main(){float s=sin(centerRotation.z),c=cos(centerRotation.z);vec2 scaled=position*flareScale.xy;vec2 p=vec2(dot(vec2(c,s),scaled),dot(vec2(-s,c),scaled));
-p*=flareScale.zw;p=p.x*transformedAxes.xy+p.y*transformedAxes.zw;vec2 center=centerRotation.xy;
-if(originAndOffsetBounds.z>0.||originAndOffsetBounds.w>0.){vec2 o=center-originAndOffsetBounds.xy;float l=length(o);o*=clamp(l,originAndOffsetBounds.z,originAndOffsetBounds.w)/l;center=originAndOffsetBounds.xy+o;}
-gl_Position=vec4(p+center,1.,1.);uv=texcoord;}`;
- // lens_flare_hlsl default_ps. tint_color.a is 1 (1408F903F), ps_postprocess_scale is (1,1,1,x)
- // (1408D6DE4..DFE), ILLUM_EXPOSURE = g_alt_exposure.g (postprocess_fx.hlsl_include:17) = exposure x alternate
- // exposure (halo3.dll 180278EE0, bound by 180284D34 for the frame's flare pass; local-scene.js drawLensFlares).
- const FS=`#version 300 es
-precision highp float;in vec2 uv;uniform sampler2D source;uniform vec4 modulationFactor;uniform vec4 tintColor;uniform bool legacyFlares;uniform bool srgbView;uniform float illumExposure;out vec4 color;
-vec4 decode(vec4 c){if(!srgbView)return c;vec3 lo=c.rgb/12.92,hi=pow((c.rgb+.055)/1.055,vec3(2.4));return vec4(mix(hi,lo,vec3(lessThanEqual(c.rgb,vec3(.04045)))),c.a);}
-void main(){vec4 c=decode(texture(source,uv));vec4 nth=legacyFlares?pow(c,vec4(modulationFactor.y))*c:pow(c.gggg,vec4(modulationFactor.y));
-vec4 o=nth*modulationFactor.x+c*tintColor;float brightness=tintColor.a*illumExposure*modulationFactor.z;color=o*brightness;}`;
- // Occlusion box (1408F9BCD..1408F9F74): world-space quad, nearer-or-equal depth test, no writes.
- const OVS=`#version 300 es
-precision highp float;layout(location=0)in vec3 position;uniform mat4 viewProjection;out vec2 depth;
-void main(){vec4 clip=viewProjection*vec4(position,1.);gl_Position=vec4(clip.xy,clip.z*2.-clip.w,clip.w);depth=clip.zw;}`;
- const OFS=`#version 300 es
-precision highp float;in vec2 depth;out vec4 color;void main(){gl_FragDepth=depth.x/depth.y;color=vec4(1.);}`;
- // Exact pixel count: 8x8 integer-coordinate sums down to one texel (no filtering, no NPOT mips).
- const RVS=`#version 300 es
-precision highp float;const vec2 v[3]=vec2[3](vec2(-1.,-1.),vec2(3.,-1.),vec2(-1.,3.));void main(){gl_Position=vec4(v[gl_VertexID],0.,1.);}`;
- const RFS=`#version 300 es
-precision highp float;uniform highp sampler2D source;uniform ivec2 sourceSize;uniform ivec2 outputOrigin;out vec4 color;
-void main(){ivec2 base=(ivec2(gl_FragCoord.xy)-outputOrigin)*8;float sum=0.;for(int y=0;y<8;y++)for(int x=0;x<8;x++){ivec2 p=base+ivec2(x,y);if(p.x<sourceSize.x&&p.y<sourceSize.y)sum+=texelFetch(source,p,0).r;}color=vec4(sum,0.,0.,1.);}`;
- function compile(gl,vs,fs){const p=gl.createProgram();for(const [type,src]of[[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)){const log=gl.getShaderInfoLog(s);gl.deleteShader(s);gl.deleteProgram(p);throw Error('Lens flare shader: '+log);}gl.attachShader(p,s);gl.deleteShader(s);}gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error('Lens flare program: '+gl.getProgramInfoLog(p));return p;}
  class Halo3LensFlares{
   static validate(list){
    if(list===undefined)return;
@@ -84,20 +56,8 @@ void main(){ivec2 base=(ivec2(gl_FragCoord.xy)-outputOrigin)*8;float sum=0.;for(
     for(const r of f.reflections)if(!Number.isInteger(r.flags)||!/^effect-\d+-\d+\.png$/.test(r.texture)||!['srgb','linear'].includes(r.view)||!Array.isArray(r.imageSize)||r.imageSize.length!==2||!r.imageSize.every(n=>Number.isInteger(n)&&n>=0)||![r.rotationOffset,r.axisOffset,r.modulationFactor,r.tintPower].every(Number.isFinite)||!Array.isArray(r.offsetBounds)||r.offsetBounds.length!==2||!r.offsetBounds.every(Number.isFinite)||!vec(r.color)||![r.radiusCurve,r.scaleXCurve,r.scaleYCurve,r.brightnessCurve].every(b64))throw Error('Invalid lens flare reflection '+f.id);
    }
   }
-  constructor(gl){
-   this.gl=gl;this.status={drawn:0,occlusionTests:0,unsupported:[]};this.flares=[];
-   this.program=compile(gl,VS,FS);this.occlusionProgram=compile(gl,OVS,OFS);this.reduceProgram=compile(gl,RVS,RFS);
-   this.locations=new Map();
-   // Non-legacy quad (14188CE10, UVs set once by 1408F9FB6 with flip U/V clear) and the legacy
-   // quad (141248470, transposed UVs). Position xy, texcoord uv.
-   const quad=(data)=>{const vao=gl.createVertexArray(),buffer=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,16,0);gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,2,gl.FLOAT,false,16,8);return{vao,buffer};};
-   this.quad=quad([-1,-1,0,1, 1,-1,1,1, 1,1,1,0, -1,1,0,0]);
-   this.legacyQuad=quad([-1,-1,0,0, -1,1,1,0, 1,1,1,1, 1,-1,0,1]);
-   this.boxVao=gl.createVertexArray();this.boxBuffer=gl.createBuffer();gl.bindVertexArray(this.boxVao);gl.bindBuffer(gl.ARRAY_BUFFER,this.boxBuffer);gl.bufferData(gl.ARRAY_BUFFER,48,gl.DYNAMIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,12,0);
-   this.emptyVao=gl.createVertexArray();gl.bindVertexArray(null);
-   this.boxVertices=new Float32Array(12);this.resultPixels=new Float32Array(MAX_FLARES*4);
-  }
-  uniform(program,name){let m=this.locations.get(program);if(!m)this.locations.set(program,m=new Map());if(!m.has(name))m.set(name,this.gl.getUniformLocation(program,name));return m.get(name);}
+  // No GL: the host draws the flares and runs their occlusion tests from plan() (NativeRenderer DrawLensFlares).
+  constructor(){this.status={drawn:0,occlusionTests:0,unsupported:[]};this.flares=[];}
   // Per-flare runtime state mirrors the datum: expected pixel count per user starts at 1
   // (1408FACF7) and the first query result is not yet available.
   static checkDefinition(f,textures){
@@ -204,57 +164,6 @@ void main(){ivec2 base=(ivec2(gl_FragCoord.xy)-outputOrigin)*8;float sum=0.;for(
   // Opacity chain at the top of each reflection (1408F9576..1408F95B3): with "no reflection opacity
   // feedback" clear the falloff transition is applied twice to the previous reflection's value.
   static opacityStep(f,previous,occlusion){const t=transition(f.falloffFunction,previous);return transition(f.falloffFunction,(f.flags&0x20)?occlusion:t);}
-  draw({camera,view,framebuffer,width,height,depthTexture,depthFunction,illumExposure,textures,fov,time,tickRate}){
-   const gl=this.gl;this.status.drawn=0;this.status.occlusionTests=0;
-   if(!view?.viewProjection)throw Error('Lens flares require the native view projection');
-   this.collectResults();const states=this.frameStates();if(!states.length)return this.status;const clock=gameTime(Number.isFinite(time)?time:0,tickRate);
-   const saved={fb:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DRAW_FRAMEBUFFER_BINDING),viewport:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.VIEWPORT),program:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.CURRENT_PROGRAM),vao:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.VERTEX_ARRAY_BINDING),active:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.ACTIVE_TEXTURE),blend:(globalThis.HaloLocalScene?.glIsEnabled??((g,c)=>g.isEnabled(c)))(gl,gl.BLEND),depth:(globalThis.HaloLocalScene?.glIsEnabled??((g,c)=>g.isEnabled(c)))(gl,gl.DEPTH_TEST),cull:(globalThis.HaloLocalScene?.glIsEnabled??((g,c)=>g.isEnabled(c)))(gl,gl.CULL_FACE),scissor:(globalThis.HaloLocalScene?.glIsEnabled??((g,c)=>g.isEnabled(c)))(gl,gl.SCISSOR_TEST),depthMask:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_WRITEMASK),depthFunc:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.DEPTH_FUNC),blendSrc:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.BLEND_SRC_RGB),blendDst:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.BLEND_DST_RGB),blendSrcA:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.BLEND_SRC_ALPHA),blendDstA:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.BLEND_DST_ALPHA),blendEq:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.BLEND_EQUATION_RGB),blendEqA:(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.BLEND_EQUATION_ALPHA)};
-   gl.activeTexture(gl.TEXTURE0);const savedTexture=(globalThis.HaloLocalScene?.glGet??((g,p)=>g.getParameter(p)))(gl,gl.TEXTURE_BINDING_2D);
-   try{
-    // ---- lens flares (1408FB510) ----
-    gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.NONE]);gl.viewport(0,0,width,height);
-    // z mode 1 (1408A3BA0: test, no write) with quads at z=w=1, which is the reversed-Z near
-    // plane (key 0x1D), so every quad passes: equivalent to no depth test. Blend mode 1 = additive.
-    gl.disable(gl.DEPTH_TEST);gl.depthMask(false);gl.disable(gl.CULL_FACE);gl.disable(gl.SCISSOR_TEST);gl.enable(gl.BLEND);gl.blendEquation(gl.FUNC_ADD);gl.blendFunc(gl.ONE,gl.ONE);
-    gl.useProgram(this.program);gl.uniform1i(this.uniform(this.program,'source'),0);gl.uniform1f(this.uniform(this.program,'illumExposure'),illumExposure);gl.uniform4f(this.uniform(this.program,'transformedAxes'),1,0,0,1); // 141248670
-    for(const s of states){
-     const f=s.definition;
-     // 1408FB64D: passed/expected clamped to [0,1]; "no occlusion test" (flag 1) forces 1.
-     const occlusion=(f.flags&2)?1:(s.haveResult?Math.min(1,Math.max(0,s.passed/s.expected)):0);
-     if(!(occlusion>F(.05)))continue;                                                                 // 1408FB678 (0.05 at 1413CE7CC)
-     let opacity=occlusion;
-     for(let i=0;i<f.reflections.length;i++){
-      const r=f.reflections[i];opacity=Halo3LensFlares.opacityStep(f,opacity,occlusion);
-      if(!(opacity>F(.0001)))continue;
-      const aspect=Halo3LensFlares.aspect(r),center=this.project(view,f.position,1,aspect);if(!center)continue;
-      const p=this.reflection(view,f,i,opacity,center,clock);if(!p)continue;
-      const q=this.project(view,p.position,p.radius,[p.scaleX*aspect[0],p.scaleY*aspect[1]]);if(!q)continue; // result unchecked natively (1408F96D1): stale outputs are not reproduced
-      gl.uniform4f(this.uniform(this.program,'centerRotation'),(r.flags&0x10)?center.x:q.x,(r.flags&0x20)?center.y:q.y,p.rotation,0); // 0x350000, lock X/Y
-      gl.uniform4f(this.uniform(this.program,'flareScale'),q.sx,q.sy,view.m00,view.m11);                         // 0x350001
-      gl.uniform4f(this.uniform(this.program,'originAndOffsetBounds'),center.x,center.y,r.offsetBounds[0],r.offsetBounds[1]); // 0x350002
-      gl.uniform4f(this.uniform(this.program,'tintColor'),p.color[0],p.color[1],p.color[2],1);                   // 0x360001
-      gl.uniform1i(this.uniform(this.program,'legacyFlares'),(r.flags>>12)&1);                                     // 0x360002
-      const tint=r.tintPower>F(.0001)?r.tintPower:4;                                                           // 1408F9A77 (4 at 1413CE8F8)
-      gl.uniform4f(this.uniform(this.program,'modulationFactor'),1-r.modulationFactor,tint,p.brightness,1-r.modulationFactor); // 0x360000, 1408D6E03
-      gl.uniform1i(this.uniform(this.program,'srgbView'),r.view==='srgb'?1:0);
-      gl.bindTexture(gl.TEXTURE_2D,textures.get(r.texture));
-      gl.bindVertexArray(((r.flags>>12)&1)?this.legacyQuad.vao:this.quad.vao);
-      gl.drawArrays(gl.TRIANGLE_FAN,0,4);this.status.drawn++;
-      // "mirror across flare": second draw with VS bool 0 set (1408F9ACC); the H3EK HLSL keeps the
-      // mirror code commented out, so the second pass is the same quad.
-      if(r.flags&0x80){gl.drawArrays(gl.TRIANGLE_FAN,0,4);this.status.drawn++;}
-     }
-    }
-    // ---- occlusion_tests (1408FB760) ----
-    this.occlusion({view,width,height,depthTexture,depthFunction,fov,clock});
-   }finally{
-    gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);
-    gl.bindFramebuffer(gl.FRAMEBUFFER,saved.fb);gl.viewport(...saved.viewport);gl.useProgram(saved.program);gl.bindVertexArray(saved.vao);gl.bindTexture(gl.TEXTURE_2D,savedTexture);gl.activeTexture(saved.active);
-    for(const [cap,on]of[[gl.BLEND,saved.blend],[gl.DEPTH_TEST,saved.depth],[gl.CULL_FACE,saved.cull],[gl.SCISSOR_TEST,saved.scissor]])on?gl.enable(cap):gl.disable(cap);
-    gl.depthMask(saved.depthMask);gl.depthFunc(saved.depthFunc);gl.blendFuncSeparate(saved.blendSrc,saved.blendDst,saved.blendSrcA,saved.blendDstA);gl.blendEquationSeparate(saved.blendEq,saved.blendEqA);
-   }
-   return this.status;
-  }
   // Native view (11-24): this frame's flare draws and occlusion boxes without GL, for the host renderer (NativeRenderer
   // DrawLensFlares). Same inputs and math as draw() / occlusion(): per drawn reflection 22 numbers (scene flare index, reflection
   // index, centerRotation xyz, flareScale xyzw, originAndOffsetBounds xyzw, tint rgb, modulationFactor xyz, legacy, mirror);
@@ -301,7 +210,7 @@ void main(){ivec2 base=(ivec2(gl_FragCoord.xy)-outputOrigin)*8;float sum=0.;for(
    for(const key of this.hostPending.keys())if(key<seq-8)this.hostPending.delete(key);
    return {seq,illumExposure,draws,boxes};
   }
-  // The host's occlusion results ({seq, passed: [state index, pixel count, ...]}) for an earlier plan: as collectResults.
+  // The host's occlusion results ({seq, passed: [state index, pixel count, ...]}) for an earlier plan.
   hostOcclusion(result){
    const pending=result&&this.hostPending?.get(result.seq);if(!pending)return;this.hostPending.delete(result.seq);
    const passed=new Map();for(let i=0;i+1<(result.passed?.length||0);i+=2)passed.set(result.passed[i],result.passed[i+1]);
@@ -311,74 +220,7 @@ void main(){ivec2 base=(ivec2(gl_FragCoord.xy)-outputOrigin)*8;float sum=0.;for(
     const after=visible(s);if((before>F(.05))!==(after>F(.05))||(after>F(.05)&&Math.abs(after-before)>.02))changed=true;}
    return changed;
   }
-  targets(width,height,depthTexture){
-   const gl=this.gl;
-   if(!this.occ||this.occ.width!==width||this.occ.height!==height){
-    this.disposeTargets();
-    const texture=(w,h,internal,format,type)=>{const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,internal,w,h,0,format,type,null);for(const k of[gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,k,gl.NEAREST);for(const k of[gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,k,gl.CLAMP_TO_EDGE);return t;};
-    const fbo=t=>{const f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);return f;};
-    const occTexture=texture(width,height,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE);
-    this.occ={width,height,texture:occTexture,framebuffer:fbo(occTexture),depth:null,levels:[]};
-    let w=width,h=height;while(w>1||h>1){w=Math.ceil(w/8);h=Math.ceil(h/8);const t=texture(w,h,gl.RGBA32F,gl.RGBA,gl.FLOAT);this.occ.levels.push({texture:t,framebuffer:fbo(t),width:w,height:h});}
-    this.occ.levels.pop();                                   // the last 1x1 level is written into the result row
-    const results=texture(MAX_FLARES,1,gl.RGBA32F,gl.RGBA,gl.FLOAT);this.results={texture:results,framebuffer:fbo(results)};
-    if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Lens flare occlusion targets need EXT_color_buffer_float');
-    this.pack=gl.createBuffer();gl.bindBuffer(gl.PIXEL_PACK_BUFFER,this.pack);gl.bufferData(gl.PIXEL_PACK_BUFFER,MAX_FLARES*16,gl.STREAM_READ);gl.bindBuffer(gl.PIXEL_PACK_BUFFER,null);
-   }
-   if(this.occ.depth!==depthTexture){gl.bindFramebuffer(gl.FRAMEBUFFER,this.occ.framebuffer);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_STENCIL_ATTACHMENT,gl.TEXTURE_2D,depthTexture,0);if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Lens flare occlusion framebuffer incomplete');this.occ.depth=depthTexture;}
-  }
-  occlusion({view,width,height,depthTexture,depthFunction,fov,clock}){
-   const gl=this.gl;this.targets(width,height,depthTexture);
-   const pending=[];pending.list=this.frameList??this.flares;
-   gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);gl.disable(gl.SCISSOR_TEST);
-   const tanRatio=OCCLUSION_TAN/Math.tan(fov*F(.5));                                                        // 1408F9CC0..D09
-   pending.list.forEach((s,index)=>{
-    const f=s.definition;if(f.flags&2)return;                                                              // 1408FB843
-    // 1408FA910 -> 1408F93E0(occlusion 1, draw=false): one pass, reflection = min(count-1, index) (1408F8E77).
-    const opacity=Halo3LensFlares.opacityStep(f,1,1);if(!(opacity>F(.0001))){pending.push([index,null]);return;}
-    const center=this.project(view,f.position,1,[1,1]);if(!center){pending.push([index,null]);return;}
-    const k=Math.min(f.reflections.length-1,f.occlusionReflectionIndex);
-    const p=k>=0?this.reflection(view,f,k,opacity,center,clock):null;if(!p){pending.push([index,null]);return;}
-    const rx=center.sx*.5*width,ry=center.sy*.5*height,inv=1/Math.pow(2,f.occlusionInnerRadiusScale);       // 1408F9C04..C60
-    const t=Math.min(1,Math.max(0,(2*rx+2*ry)/600));const s2=(f.flags&0x10)?inv:(1-t)*(1-inv)+inv;            // 1408F9C82..CBD
-    const R=p.radius*s2;
-    const expected=Math.max(1,Math.trunc(Math.min(height*.5,ry*R)*10*Math.min(width*.5,rx*R)*tanRatio*tanRatio)); // 1408F9CF1..D5B
-    // Box basis (1408FB910 / 1408F9D99): forward = toward viewer, up = normalize(cross(toward, camera left)),
-    // left = cross(up, forward); vertices (0,-a,-b),(0,-a,b),(0,a,b),(0,a,-b) optionally rotated.
-    const fwd=p.toViewer;let up=unit(cross(fwd,view.left));if(!up||Math.abs(dot(up,fwd))>=.001)up=[0,0,1]; // 1408FBA56..FBAC4 fallback
-    const left=cross(up,fwd),cos=Math.cos(p.rotation),sin=Math.sin(p.rotation),rotate=(f.flags&1)!==0;
-    const offset=f.occlusionOffsetDirection===0?p.toViewer:f.occlusionOffsetDirection===1?f.direction:null; // 1408F9E6C
-    const corners=[[-R,-R],[-R,R],[R,R],[R,-R]];
-    corners.forEach(([a,b],v)=>{let y=a,z=b;if(rotate){const yy=y*cos-z*sin;z=y*sin+z*cos;y=yy;}for(let i=0;i<3;i++)this.boxVertices[v*3+i]=f.position[i]+y*left[i]+z*up[i]+(offset?offset[i]*f.occlusionOffsetDistance:0);});
-    // raster with nearer-or-equal test against the scene depth, then exact reduction.
-    gl.bindFramebuffer(gl.FRAMEBUFFER,this.occ.framebuffer);gl.drawBuffers([gl.COLOR_ATTACHMENT0]);gl.viewport(0,0,width,height);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.enable(gl.DEPTH_TEST);gl.depthMask(false);gl.depthFunc(depthFunction);
-    gl.useProgram(this.occlusionProgram);gl.uniformMatrix4fv(this.uniform(this.occlusionProgram,'viewProjection'),false,view.viewProjection);
-    gl.bindVertexArray(this.boxVao);gl.bindBuffer(gl.ARRAY_BUFFER,this.boxBuffer);gl.bufferSubData(gl.ARRAY_BUFFER,0,this.boxVertices);gl.drawArrays(gl.TRIANGLE_FAN,0,4);
-    gl.disable(gl.DEPTH_TEST);gl.useProgram(this.reduceProgram);gl.uniform1i(this.uniform(this.reduceProgram,'source'),0);gl.bindVertexArray(this.emptyVao);
-    let source={texture:this.occ.texture,width,height};
-    for(const level of [...this.occ.levels,null]){
-     const out=level??{framebuffer:this.results.framebuffer,width:1,height:1};
-     gl.bindFramebuffer(gl.FRAMEBUFFER,out.framebuffer);if(level)gl.viewport(0,0,level.width,level.height);else gl.viewport(index,0,1,1);
-     gl.uniform2i(this.uniform(this.reduceProgram,'outputOrigin'),level?0:index,0);gl.uniform2i(this.uniform(this.reduceProgram,'sourceSize'),source.width,source.height);
-     gl.bindTexture(gl.TEXTURE_2D,source.texture);gl.drawArrays(gl.TRIANGLES,0,3);if(level)source=level;
-    }
-    pending.push([index,true,expected]);this.status.occlusionTests++;
-   });
-   // One asynchronous readback per frame, consumed by the next frame's draw (native reads the
-   // previous frame's query in 1408FB648).
-   if(pending.length){gl.bindFramebuffer(gl.FRAMEBUFFER,this.results.framebuffer);gl.readBuffer(gl.COLOR_ATTACHMENT0);gl.bindBuffer(gl.PIXEL_PACK_BUFFER,this.pack);gl.readPixels(0,0,MAX_FLARES,1,gl.RGBA,gl.FLOAT,0);gl.bindBuffer(gl.PIXEL_PACK_BUFFER,null);
-    if(this.fence)gl.deleteSync(this.fence);this.fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);gl.flush();this.pending=pending;}
-  }
-  collectResults(){
-   const gl=this.gl;if(!this.fence)return;
-   const status=gl.clientWaitSync(this.fence,0,0);if(status!==gl.ALREADY_SIGNALED&&status!==gl.CONDITION_SATISFIED)return;
-   gl.deleteSync(this.fence);this.fence=null;gl.bindBuffer(gl.PIXEL_PACK_BUFFER,this.pack);gl.getBufferSubData(gl.PIXEL_PACK_BUFFER,0,this.resultPixels);gl.bindBuffer(gl.PIXEL_PACK_BUFFER,null);
-   for(const [index,drawn,expected]of this.pending??[]){const s=(this.pending.list??this.flares)[index];if(!s)continue;s.passed=drawn?this.resultPixels[index*4]:0;if(expected!==undefined)s.expected=expected;s.haveResult=true;}
-   this.pending=null;
-  }
-  disposeTargets(){const gl=this.gl;if(this.occ){gl.deleteTexture(this.occ.texture);gl.deleteFramebuffer(this.occ.framebuffer);for(const l of this.occ.levels){gl.deleteTexture(l.texture);gl.deleteFramebuffer(l.framebuffer);}this.occ=null;}if(this.results){gl.deleteTexture(this.results.texture);gl.deleteFramebuffer(this.results.framebuffer);this.results=null;}if(this.pack){gl.deleteBuffer(this.pack);this.pack=null;}if(this.fence){gl.deleteSync(this.fence);this.fence=null;}}
-  dispose(){const gl=this.gl;this.disposeTargets();for(const p of [this.program,this.occlusionProgram,this.reduceProgram])gl.deleteProgram(p);for(const q of [this.quad,this.legacyQuad]){gl.deleteVertexArray(q.vao);gl.deleteBuffer(q.buffer);}gl.deleteVertexArray(this.boxVao);gl.deleteBuffer(this.boxBuffer);gl.deleteVertexArray(this.emptyVao);this.flares=[];}
+  dispose(){}
  }
  root.Halo3LensFlares=Halo3LensFlares;if(typeof module!=='undefined'&&module.exports)module.exports=Halo3LensFlares;
 })(globalThis);

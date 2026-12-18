@@ -98,7 +98,7 @@ export function mapShotImpactRecords({shots,events,weapons,dispatch,projectileAs
   const result=mapHitCreations({dispatch,projectile,projectileAssets:assets,hit:{...hit,direction},key:[shot.clock,shot.order],id,speed:barrel.initialVelocity??null});
   if(result.reason==='grazing-incidence'){stats.grazing++;continue;}
   if(!result.records?.length){const reason=result.reason||'no-effects';stats.rejected[reason]=(stats.rejected[reason]||0)+1;continue;}
-  for(const r of result.records)records.push({...r,sourceBit:shot.sourceBit,surfaceTriangle:hit.triangle,surfaceSource:hit.source===1?'instance':'structure'});
+  for(const r of result.records)records.push({...r,lead:shot.recorderFire?1:0,sourceBit:shot.sourceBit,surfaceTriangle:hit.triangle,surfaceSource:hit.source===1?'instance':'structure'});
   }
  }
  for(const round of rounds||[]){
@@ -113,7 +113,7 @@ export function mapShotImpactRecords({shots,events,weapons,dispatch,projectileAs
   const result=mapHitCreations({dispatch,projectile,projectileAssets:assets,hit:{...impact.hit,direction:impact.direction},key:[clock,round.key[1]],id:'map-round:'+round.id,speed:impact.speed});
   if(result.reason==='grazing-incidence'){stats.grazing++;continue;}
   if(!result.records?.length){const reason=result.reason||'no-effects';stats.rejected[reason]=(stats.rejected[reason]||0)+1;continue;}
-  for(const r of result.records)records.push({...r,sourceBit:round.sourceBit,surfaceTriangle:impact.hit.triangle,surfaceSource:impact.hit.source===1?'instance':'structure'});
+  for(const r of result.records)records.push({...r,lead:1,sourceBit:round.sourceBit,surfaceTriangle:impact.hit.triangle,surfaceSource:impact.hit.source===1?'instance':'structure'});
  }
  stats.records=records.length;
  return {records,stats};

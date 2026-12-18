@@ -33,7 +33,7 @@
     if (className) element.className = className;
     return element;
   }
-  function render(data) {
+  function render(data, preferred) {
     catalog = data;
     $('recording-count').textContent = `${data.films.length} recording${data.films.length === 1 ? '' : 's'}`;
     $('films').replaceChildren();
@@ -52,8 +52,8 @@
       if (film.reason) info.append(text('span', film.reason, 'film-reason'));
       card.append(top, info); card.onclick = () => select(film); card.ondblclick = () => openFilm(film); $('films').append(card);
     }
-    if (!data.films.length) $('films').append(text('p', 'Choose a .mov recording or select your Theater folder to begin.', 'empty-library'));
-    select(data.films.find(film => film.id === remembered) || data.films.find(film => film.canDecode) || data.films[0]);
+    if (!data.films.length) $('films').append(text('p', 'Drop .mov recordings here, choose one, or select your Theater folder to begin.', 'empty-library'));
+    select((preferred && data.films.find(film => film.id === preferred)) || data.films.find(film => film.id === remembered) || data.films.find(film => film.canDecode) || data.films[0]);
   }
   $('hero-open').onclick = () => openFilm(selected);
   $('open-recording').onclick = () => $('pick').click();

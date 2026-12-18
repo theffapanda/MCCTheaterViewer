@@ -11,7 +11,7 @@
 //   (slice/authored-lighting-playback.js exposureHold).
 // Audio follows the selected player only. Labels live in an overlay layer above every frame.
 (()=>{
- const state={active:false,filter:'all',focused:false,players:[],tiles:new Map(),sequence:0,mainId:null,options:null,root:null,overlays:null,hint:null,columns:[],external:new Set(),measureRun:0,layoutSeq:0,rectKey:'',auto:{on:false,list:null,key:'',shot:null}};
+ const state={active:false,filter:'all',focused:false,players:[],tiles:new Map(),sequence:0,mainId:null,options:null,root:null,overlays:null,hint:null,columns:[],external:new Set(),layoutSeq:0,rectKey:'',auto:{on:false,list:null,key:'',shot:null}};
  const element=(tag,className,text)=>{const e=document.createElement(tag);if(className)e.className=className;if(text!==undefined)e.textContent=text;return e;};
  const visible=()=>state.players.filter(p=>state.filter==='all'||p.team===state.filter);
  const typing=target=>!!target?.closest?.('input,textarea,select,[contenteditable="true"]');
@@ -197,9 +197,6 @@
    // Auto stays on across a close: its followed view is the large one again (setAuto), not the even grid.
    state.focused=state.auto.on;for(const t of state.tiles.values()){t.clock=null;t.failures=0;t.frame=null;}
    state.options.enableFirstPerson?.();layout();
-   // Tile processes are budgeted from the memory free now (animated-beta-client.js tiles.measure): until the
-   // host answers, every other view is drawn in rotation; then the grid lays out again with what it can afford.
-   const f=frames();if(f?.measure){const run=++state.measureRun;f.measure().then(()=>{if(state.active&&state.measureRun===run)layout();},()=>{});}
   }else{
    // The director stops with the grid (direct() runs only while it is shown): a replay in progress ends here, which gives
    // the viewer's playback speed back (a close during the slow-motion kill left the film at half speed), and the next open

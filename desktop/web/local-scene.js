@@ -1647,16 +1647,6 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
       const gl=this.gl;gl.bindVertexArray(this.vao);gl.bindBuffer(gl.ARRAY_BUFFER,this.tangentBuffer);gl.bufferData(gl.ARRAY_BUFFER,values,gl.STATIC_DRAW);
       for(const[slot,offset]of[[9,0],[10,12]]){gl.enableVertexAttribArray(slot);gl.vertexAttribPointer(slot,3,gl.FLOAT,false,24,offset);}
     }
-    // Dynamic lens flare images (impact-dispatch weaponLensFlares) in the WebGL path (11-28): loadTextures reads the scene's own
-    // lists only, so a dynamic definition whose image no static flare or particle shares (bubble shield 2070 effect-2071-0.png,
-    // flashlight 3064) failed "texture not loaded". Loaded once on demand, uploaded as loadTextures does for effect images (raw
-    // RGBA, mip chain); the flare list is re-prepared when they arrive. Host-drawn: the host loads them (ReadLensFlareTextures).
-    loadLateFlareTextures(files){
-      const base=this.textureBaseUrl;if(this.hostDrawn||!base)return null;const want=[...new Set(files)].filter(f=>/^effect-\d+-\d+\.png$/.test(f)&&!this.textures.has(f));if(!want.length)return null;
-      const gl=this.gl;return Promise.allSettled(want.map(async file=>{const img=await decodedTexture(new URL(file,base).href,this.scene.textureIdentities?.[file],{decodeWaitMs:0,cacheHits:0,count:0});if(this.disposed||this.textures.has(file))return;
-        const t=this.keep('Texture',gl.createTexture());gl.bindTexture(gl.TEXTURE_2D,t);checkedTextureUpload(gl,file,()=>gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img));checkedTextureUpload(gl,file+' mipmap',()=>gl.generateMipmap(gl.TEXTURE_2D));
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);this.noteTexture?.(t,img.width,img.height,false,0,file,0,img.width,img.height);this.textures.set(file,t);}));
-    }
     async loadTextures(url){const gl=this.gl;this.textureBaseUrl=url;/* Host-drawn map (local-world.js hostDrawnMap: native-only main frame): the host loads and draws these files itself (NativeRenderer LoadScene); no decode, no WebGL copy. */if(this.hostDrawn){this.authoredMipChains=new Map();this.primarySrgbFiles=new Set();this.textureTimings={count:0,cacheHits:0,decodeWaitMs:0,uploadSubmitMs:0,elapsedMs:0,retainedDecodedBytes:decodedBytes,hostDrawn:true};this.nativeMaterialTransferEnabled=true;return;}
       this.authoredMipChains=new Map(this.scene.materials.flatMap(m=>[m.baseMap,m.baseMaskedMap,m.chameleonMaskMap,m.detailMap,m.detail2Map,m.detailOverlayMap,m.emissiveMap,m.emissiveDetailMap,m.cookMaterialMap,m.plasmaMaskMap,m.detail3Map,m.overlayMap,m.overlayDetailMap,m.overlayMultiplyMap,m.watercolorMap,m.foamMap,m.foamDetailMap,...(m.terrain?.maps||[]).map(t=>t.resource)]).filter(t=>t?.mipChain).map(t=>[t.url,t.mipChain]));
       // Native default albedo samples sRGB before filtering. Use one GPU image
@@ -3346,7 +3336,7 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
           if(material&&this.bindlessRow(this.bindless,twin,material,twinKey).capable){twinStages.add(configuration);stages.set(configuration,part);}}
         stats.bindless.stages=twinStages.size;}
       this.nativeFirstUsePrograms??=new WeakMap();let ready=this.nativeFirstUsePrograms.get(program);if(!ready)this.nativeFirstUsePrograms.set(program,ready=new Set());
-      const depthFunction=options.nativeGeometry?.depthFunction??rasterState?.depthFunction??LocalScene.glGet(gl,gl.DEPTH_FUNC),depthClear=options.nativeGeometry?.depthClear??rasterState?.depthClear??LocalScene.glGet(gl,gl.DEPTH_CLEAR_VALUE),depthRange=rasterState?.depthRange??Array.from(LocalScene.glGet(gl,gl.DEPTH_RANGE));
+      const depthFunction=rasterState?.depthFunction??LocalScene.glGet(gl,gl.DEPTH_FUNC),depthClear=rasterState?.depthClear??LocalScene.glGet(gl,gl.DEPTH_CLEAR_VALUE),depthRange=rasterState?.depthRange??Array.from(LocalScene.glGet(gl,gl.DEPTH_RANGE));
       Object.assign(stats,{depthFunction,depthClear,depthRange});const configurationKey=JSON.stringify([view.materialConfigKey(),output.internal,gl.SRGB8_ALPHA8,gl.DEPTH32F_STENCIL8,depthFunction,depthRange,'dual-radiance-mrt']);
       const pending=[...stages].filter(([configuration])=>!ready.has(configurationKey+'|'+configuration));stats.configurations=stages.size;stats.cachedConfigurations=stages.size-pending.length;
       try{
@@ -3545,15 +3535,6 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
       for(const unit of this.boundNativeSamplerUnits||[])gl.bindSampler(unit,null);this.boundNativeSamplerUnits?.clear();
       gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_3D,this.parent.heatTexture);gl.useProgram(this.parent.program);
     }
-    drawNativeGeometry(camera,bounds,options,post,{parts,albedoClear,normalClear}){
-      if(this.programPreparation)this.assertActive();
-      // Eligibility comes from the caller's native material/pass route. Do not
-      // infer it from a generic Three material or include forward effects.
-      if(!Array.isArray(parts)||parts.some(part=>!this.partBounds.has(part)||part.sky||['blend','pre_multiplied','additive'].includes(this.scene.materials[part.material]?.alphaMode)))throw Error('Resolved native opaque geometry participants required');
-      const gl=this.gl,read=LocalScene.glGet(gl,gl.READ_FRAMEBUFFER_BINDING),draw=LocalScene.glGet(gl,gl.DRAW_FRAMEBUFFER_BINDING),viewport=LocalScene.glGet(gl,gl.VIEWPORT),exposure=this.autoExposureEnabled;
-      try{const geometry=post.beginGeometry({albedoClear,normalClear});this.autoExposureEnabled=false;this.draw(camera,bounds,{...options,managedState:true,renderTarget:geometry.albedo,nativeGeometryParts:parts});if(options.actorPasses){gl.bindFramebuffer(gl.FRAMEBUFFER,geometry.albedo.framebuffer);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);options.actorPasses.geometry({gl,geometry,depth:post.sceneDepth,camera});}return geometry;}
-      finally{this.autoExposureEnabled=exposure;gl.bindFramebuffer(gl.READ_FRAMEBUFFER,read);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,draw);gl.viewport(...viewport);}
-    }
     // Explicit native view-update entry point. The caller owns view identity,
     // checkpoints/reset boundaries and update/enqueue scheduling. This cannot
     // infer those events from a browser frame or substitute capture constants.
@@ -3633,9 +3614,9 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
     // routine); only presentation draws pass a request, so provisional draws never touch it.
     // dt: film seconds advanced since the previous presented frame (native
     // g_main_gamestate_timing_data+8 accumulates frame time only while the game is not paused).
-    // planOnly (native-only): the same history, gate and constants, kept for the host's blur (NativeRenderer ApplyMotionBlur,
-    // post.motionBlur) instead of the GL pass; the host blurs with its own view matrices (its depth buffer's projection).
-    applyMotionBlur(camera,request,post,buffers,effectTime,staticPasses,planOnly=false){
+    // Plan only: the history, gate and constants are kept for the host's blur (NativeRenderer ApplyMotionBlur,
+    // post.motionBlur); the host blurs with its own view matrices (its depth buffer's projection).
+    applyMotionBlur(camera,request,effectTime){
       const P=globalThis.Halo3Postprocess,time=Number.isFinite(effectTime)?effectTime:null,dt=time!==null&&Number.isFinite(this.motionBlurTime)?Math.max(0,time-this.motionBlurTime):0;this.motionBlurTime=time;
       let current=null;
       if(camera.perspective&&camera.nativeViewProjection){const basis=window.HaloRenderer.basis(camera),back=[basis[2],basis[5],basis[8]],up=[basis[1],basis[4],basis[7]],distance=camera.safeDistance||camera.distance||1;current={viewProjection:Float32Array.from(camera.nativeViewProjection),eye:camera.center.map((v,i)=>v+back[i]*distance),forward:back.map(v=>-v),up};}
@@ -3650,7 +3631,7 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
       const historyKey=request.historyKey??null;
       const previous=historyKey===this.motionBlurHistoryKey?this.motionBlurPrevious:null;
       this.motionBlurHistoryKey=historyKey;this.motionBlurPrevious=current;
-      const status=fields=>{this.motionBlurStatus={applied:false,dt,staticPasses,...fields};if(planOnly)this.motionBlurPlan={seq:this.motionBlurSeq=(this.motionBlurSeq|0)+1,active:false};return null;};
+      const status=fields=>{this.motionBlurStatus={applied:false,dt,staticPasses:0,...fields};this.motionBlurPlan={seq:this.motionBlurSeq=(this.motionBlurSeq|0)+1,active:false};return null;};
       if(request.enabled!==true)return status({reason:'MCC MotionBlur setting off (render flag 0x20)'});
       if(!current)return status({reason:'native perspective view-projection required'});
       if(!this.scene.motionBlur)return status({reason:'Scene predates rasg motion blur export; re-extract'});
@@ -3661,14 +3642,7 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
       // scale, [2] center falloff; 1,1,1 whenever no damage response motion blur is active.
       const [damageCap,damageEffect,damageFalloff]=request.damage??[1,1,1];
       const constants=P.motionBlurConstants(this.scene.motionBlur,{dt,damageCap,damageEffect,damageFalloff,crosshair:request.crosshair});
-      if(planOnly){this.motionBlurPlan={seq:this.motionBlurSeq=(this.motionBlurSeq|0)+1,active:true,numTaps:constants.numTaps,misc:Array.from(constants.misc),blurMaxAndScale:Array.from(constants.blurMaxAndScale),crosshairCenter:Array.from(constants.crosshairCenter)};this.motionBlurStatus={applied:false,host:true,dt,staticPasses,gate,constants};return null;}
-      const output=post.motionBlur(buffers.ldr,post.sceneDepth,{...constants,screenToWorld,previousViewProjection:previous.viewProjection});
-      // Theater continues rendering a held view. The viewer draws on demand:
-      // after a paused FOV/camera edit, schedule its next stationary frame so
-      // the transition blur cannot remain on screen indefinitely.
-      const settle=dt===0&&current.viewProjection.some((value,i)=>value!==previous.viewProjection[i]);
-      this.motionBlurStatus={applied:true,dt,staticPasses,gate,constants,settle};
-      return {output,constants};
+      this.motionBlurPlan={seq:this.motionBlurSeq=(this.motionBlurSeq|0)+1,active:true,numTaps:constants.numTaps,misc:Array.from(constants.misc),blurMaxAndScale:Array.from(constants.blurMaxAndScale),crosshairCenter:Array.from(constants.crosshairCenter)};this.motionBlurStatus={applied:false,host:true,dt,staticPasses:0,gate,constants};return null;
     }
     // Native lens flares: slice/lens-flares.js (findings: .local-smoke/fidelity-agents/flare-decal).
     // Inputs are the map pass camera: eye/basis as frameEye (drawNative), the native view projection,
@@ -3678,7 +3652,7 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
     // 180283438 -> 1802965C4 -> 180296A74) runs after that upload (180285874) and before the unit upload (180285AD8), so
     // ILLUM_EXPOSURE = exposure x alternateExposure. Map self-illumination uses ILLUM_SCALE = g_alt_exposure.r = alternateExposure
     // (entry_points_fx.hlsl_include:248/390), then x g_exposure.r.
-    drawLensFlares(camera,buffers,post,output,planOnly=false,flareCamera=null){
+    drawLensFlares(camera,output,flareCamera=null){
       // Dynamic flares (11-28): slice/preview.js sets dynamicLensFlares {definitions (impact-dispatch weaponLensFlares), entries,
       // zoomed} each frame; their flare indices follow the static list (NativeRenderer ReadLensFlareTextures).
       const list=this.scene.effects?.lensFlares||[],dynamic=this.dynamicLensFlares;if(!list.length&&!dynamic?.definitions?.length)return;
@@ -3687,13 +3661,12 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
       // Native-only (11-28): the map pass camera carries no nativeViewProjection there (nothing sets it), so the plan never ran and
       // the host drew no flares at all; the plan takes the presented three.js camera (authored-lighting-playback mapOptions.flareCamera,
       // the matrices preview sends the host) through flareViewOf, as the tiles do.
-      const threeView=planOnly&&!camera.nativeViewProjection?this.flareViewOf(flareCamera):null;
+      const threeView=!camera.nativeViewProjection?this.flareViewOf(flareCamera):null;
       if(!threeView&&(!camera.perspective||!camera.nativeViewProjection)){this.lensFlareStatus={drawn:0,reason:'Lens flares require the native perspective view projection'};return;}
       try{
-        if(!this.lensFlares){api.validate(list);this.lensFlares=new api(this.gl);this.lensFlares.prepare(list,this.hostDrawn?{get:file=>!!file}:this.textures);}
-        if(dynamic?.definitions&&dynamic.definitions!==this.lensFlares.dynamicSource){this.lensFlares.prepareDynamic(dynamic.definitions,list.length,this.hostDrawn?{get:file=>!!file}:this.textures);
-          if(!this.hostDrawn&&this.lensFlares.status.dynamicUnsupported?.some(u=>u.reason==='texture not loaded')&&this.lateFlareTextures!==dynamic.definitions){this.lateFlareTextures=dynamic.definitions;
-            const pending=this.loadLateFlareTextures(dynamic.definitions.flatMap(f=>(f?.reflections||[]).map(r=>r.texture)));pending?.then(()=>{if(this.lensFlares)this.lensFlares.dynamicSource=null;});}}
+        // The host loads the flare images (NativeRenderer ReadLensFlareTextures): every named image counts as present here.
+        if(!this.lensFlares){api.validate(list);this.lensFlares=new api();this.lensFlares.prepare(list,{get:file=>!!file});}
+        if(dynamic?.definitions&&dynamic.definitions!==this.lensFlares.dynamicSource){this.lensFlares.prepareDynamic(dynamic.definitions,list.length,{get:file=>!!file});}
         if(this.lensFlares.dynamicSource)this.lensFlares.submit(dynamic?.definitions===this.lensFlares.dynamicSource?dynamic.entries:[],{zoomed:dynamic?.zoomed});
         const illumExposure0=Math.fround(Math.fround(this.exposure)*Math.fround(this.nativeEmissiveExposure));
         if(threeView){this.lensFlarePlan=this.lensFlares.plan({view:threeView,width:output.width,height:output.height,illumExposure:illumExposure0,fov:2*Math.atan(1/threeView.m11),time:this.nativeMaterialTime,tickRate:(()=>{try{return window.parent?.HALO_REPLAY?.rate?.value??window.HALO_REPLAY?.rate?.value;}catch{return undefined;}})()});this.lensFlareStatus={...this.lensFlares.status,host:true,camera:'three'};return;}
@@ -3702,12 +3675,8 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
         // Halo left = cross(up, forward) (render camera, tag_test 1408F8A5A).
         const left=[up[1]*forward[2]-up[2]*forward[1],up[2]*forward[0]-up[0]*forward[2],up[0]*forward[1]-up[1]*forward[0]];
         const m00=m[0]*right[0]+m[4]*right[1]+m[8]*right[2],m11=m[1]*up[0]+m[5]*up[1]+m[9]*up[2];
-        // Nearer-or-equal for the shared depth encoding: GEQUAL when clip z/w falls with distance.
-        const zw=d=>{const p=eye.map((v,i)=>v+forward[i]*d);return (m[2]*p[0]+m[6]*p[1]+m[10]*p[2]+m[14])/(m[3]*p[0]+m[7]*p[1]+m[11]*p[2]+m[15]);};
-        const depthFunction=zw(1)>zw(100)?this.gl.GEQUAL:this.gl.LEQUAL;
         const illumExposure=Math.fround(Math.fround(this.exposure)*Math.fround(this.nativeEmissiveExposure));
-        if(planOnly){this.lensFlarePlan=this.lensFlares.plan({view:{eye,forward,up,right,left,back,viewProjection:m,m00,m11},width:output.width,height:output.height,illumExposure,fov:2*Math.atan(1/m11),time:this.nativeMaterialTime,tickRate:(()=>{try{return window.parent?.HALO_REPLAY?.rate?.value??window.HALO_REPLAY?.rate?.value;}catch{return undefined;}})()});this.lensFlareStatus={...this.lensFlares.status,host:true};return;}
-        this.lensFlareStatus=this.lensFlares.draw({camera,view:{eye,forward,up,right,left,back,viewProjection:m,m00,m11},framebuffer:buffers.ldr.framebuffer,width:output.width,height:output.height,depthTexture:post.sceneDepth,depthFunction,illumExposure,textures:this.textures,fov:2*Math.atan(1/m11),time:this.nativeMaterialTime,tickRate:(()=>{try{return window.parent?.HALO_REPLAY?.rate?.value??window.HALO_REPLAY?.rate?.value;}catch{return undefined;}})()});
+        this.lensFlarePlan=this.lensFlares.plan({view:{eye,forward,up,right,left,back,viewProjection:m,m00,m11},width:output.width,height:output.height,illumExposure,fov:2*Math.atan(1/m11),time:this.nativeMaterialTime,tickRate:(()=>{try{return window.parent?.HALO_REPLAY?.rate?.value??window.HALO_REPLAY?.rate?.value;}catch{return undefined;}})()});this.lensFlareStatus={...this.lensFlares.status,host:true};
       }catch(error){this.lensFlareStatus={drawn:0,reason:error.message};}
     }
     // A multi-view tile's lens flare plan (native-only; NativeRenderer DrawLensFlares per view, views[].lensFlares). Occlusion state
@@ -3762,32 +3731,19 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
     }
     // The host's per-track occlusion results ({track: {seq, passed}}, renderer reply tileLensFlares) for the tiles' plans.
     lensFlareTileResults(results){if(!results||!this.lensFlareTiles)return false;let changed=false;for(const [key,result]of Object.entries(results))changed=this.lensFlareTiles.get(key)?.state.hostOcclusion(result)===true||changed;return changed;}
-    // planOnly (native-only): the same frame() step (its state advances once per frame either way), the constants kept for the host's
-    // patchy fog pass (NativeRenderer DrawPatchyFog, post.patchyFog: 23 float4 in its cbuffer order) instead of a GL draw.
-    drawPatchyFog(camera,buffers,post,profile,output,dt,planOnly=false){
+    // Plan only: the frame() step advances its state once per frame, the constants kept for the host's
+    // patchy fog pass (NativeRenderer DrawPatchyFog, post.patchyFog: 23 float4 in its cbuffer order).
+    drawPatchyFog(camera,dt){
       const api=globalThis.Halo3PatchyFog,meta=this.scene.atmosphere?.controls?.patchyFog;
       if(!api){this.patchyFogStatus={drawn:false,reason:'halo3-patchy-fog.js not loaded'};return null;}
       if(!meta){this.patchyFogStatus={drawn:false,reason:'Scene predates skya patchy fog export; re-extract'};return null;}
       const noise=meta.texture?.url?this.textures.get(meta.texture.url)??null:null,canvas=this.parent.canvas;
       const view=api.cameraInputs({center:camera.center,basis:window.HaloRenderer.basis(camera),distance:camera.safeDistance||camera.distance||1,fov:camera.fov||1,aspect:canvas.clientWidth/canvas.clientHeight,near:camera.near??.1,far:camera.far??250,nativeViewProjection:camera.nativeViewProjection});
-      const constants=api.frame(this.patchyFogState??=api.createState(),{camera:view,dt,sky:{hasFogBitmap:planOnly?!!meta.texture?.url:!!noise,textureRepeatRate:meta.textureRepeatRate,distanceBetweenSheets:meta.distanceBetweenSheets,depthFadeFactor:meta.depthFadeFactor},blended:this.patchyFogBlend});
+      const constants=api.frame(this.patchyFogState??=api.createState(),{camera:view,dt,sky:{hasFogBitmap:!!meta.texture?.url,textureRepeatRate:meta.textureRepeatRate,distanceBetweenSheets:meta.distanceBetweenSheets,depthFadeFactor:meta.depthFadeFactor},blended:this.patchyFogBlend});
       if(!constants){this.patchyFogStatus={drawn:false,reason:noise?'Native gate: atmosphere disabled or blended density <= 0.001':'Fog bitmap unavailable',density:this.patchyFogBlend.density};return null;}
-      if(planOnly){
-        const plan=[...constants.eye.slice(0,3),0,...view.forward,0,...constants.texcoordBasis,...constants.attenuation,...constants.fade0,...constants.fade1,...constants.depths0,...constants.depths1,...constants.transforms.flat(),...Array.from(this.frameAtmosphere??[])].map(Number);
-        this.patchyFogPlan=plan.length===92&&plan.every(Number.isFinite)?plan:null;
-        this.patchyFogStatus={drawn:false,host:!!this.patchyFogPlan,reason:this.patchyFogPlan?'host':'Patchy fog constants malformed',density:this.patchyFogBlend.density,offset:this.patchyFogState.offset,counter:this.patchyFogState.counter};
-        return constants;
-      }
-      const gl=this.gl,depth=post.snapshotSceneDepth();
-      if(!this.patchyFogPass){const pass=api.createPass(gl);this.resources.push(['Program',pass.program],['VertexArray',pass.vao]);this.patchyFogPass=pass;}
-      // Client-side cached state only (no GPU readback); restored after the pass.
-      const caps=[gl.BLEND,gl.DEPTH_TEST,gl.CULL_FACE,gl.SCISSOR_TEST,gl.STENCIL_TEST].map(cap=>[cap,LocalScene.glIsEnabled(gl,cap)]),depthWrite=LocalScene.glGet(gl,gl.DEPTH_WRITEMASK),program=LocalScene.glGet(gl,gl.CURRENT_PROGRAM),vao=LocalScene.glGet(gl,gl.VERTEX_ARRAY_BINDING),active=LocalScene.glGet(gl,gl.ACTIVE_TEXTURE);
-      try{
-        gl.bindFramebuffer(gl.FRAMEBUFFER,buffers.ldr.framebuffer);gl.viewport(0,0,output.width,output.height);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);
-        gl.disable(gl.SCISSOR_TEST);gl.disable(gl.STENCIL_TEST);gl.colorMask(true,true,true,true);gl.bindSampler(0,null);gl.bindSampler(1,null);
-        this.patchyFogPass.draw({constants,atmosphere:this.frameAtmosphere,camera:view,noise,depth:depth.texture,exposure:profile.exposure,hdrScale:profile.bloom.hdrScale});
-      }finally{for(const unit of [1,0]){gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,null);}for(const[cap,enabled]of caps)enabled?gl.enable(cap):gl.disable(cap);gl.depthMask(depthWrite);gl.useProgram(program);gl.bindVertexArray(vao);gl.activeTexture(active);}
-      this.patchyFogStatus={drawn:true,density:this.patchyFogBlend.density,offset:this.patchyFogState.offset,counter:this.patchyFogState.counter};
+      const plan=[...constants.eye.slice(0,3),0,...view.forward,0,...constants.texcoordBasis,...constants.attenuation,...constants.fade0,...constants.fade1,...constants.depths0,...constants.depths1,...constants.transforms.flat(),...Array.from(this.frameAtmosphere??[])].map(Number);
+      this.patchyFogPlan=plan.length===92&&plan.every(Number.isFinite)?plan:null;
+      this.patchyFogStatus={drawn:false,host:!!this.patchyFogPlan,reason:this.patchyFogPlan?'host':'Patchy fog constants malformed',density:this.patchyFogBlend.density,offset:this.patchyFogState.offset,counter:this.patchyFogState.counter};
       return constants;
     }
     // A multi-view tile's patchy fog (native-only; NativeRenderer DrawPatchyFog per view, views[].patchyFog). The pass state (sheet
@@ -3796,7 +3752,7 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
     // three.js camera: eye = its world position, forward = -Z / up = +Y of its world matrix, projection terms from its projection
     // matrix (p00 = e[0], p11 = e[5]; the off-centre terms are the forward-distance coefficients of the x/y clip rows, -e[8] / -e[9],
     // 0 for the symmetric tile frusta). Blend and atmosphere constants are the frame's (the main camera's resolved settings).
-    // Returns the 92-float plan in drawPatchyFog's planOnly order, or null when the native gate closes the pass.
+    // Returns the 92-float plan in drawPatchyFog's order, or null when the native gate closes the pass.
     patchyFogTilePlan(key,tileCamera){
       const api=globalThis.Halo3PatchyFog,meta=this.scene?.atmosphere?.controls?.patchyFog;
       if(!api||!meta||!this.patchyFogBlend||!tileCamera?.matrixWorld||!tileCamera.projectionMatrix)return null;
@@ -3815,7 +3771,7 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
     }
     // Native-only mode: the host measures this frame (NativeRenderer.cs post stage 8 over its own bloom reduction and the
     // scene's exposure weight) and reports the FP16 value in a later frame reply; post keeps a host slot so the readback
-    // flow (pending check, blocking read, seed wait) is unchanged. Returns the resource id, as enqueueExposureReadback does.
+    // flow (pending check, blocking read, seed wait) is unchanged. Returns the resource id.
     requestHostMeter(options,profile,post){
       const meter=profile.meter;if(!meter||meter.resourceId===undefined||meter.resourceId===null)return null;
       const sequence=++LocalScene.hostMeterSequence;
@@ -3827,19 +3783,13 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
     // grading or bloom image is silently installed as a map-wide default.
     drawNative(camera,bounds,options,profile,post,grading,output){
       const drawPhase=options?.drawPhaseTimings;drawPhase?.beginNative();
-      // Native-only mode (preview.js nativeOnlyMode): no GL draws here; the world pass runs for its traversal and capture only,
-      // the host draws the picture and measures the exposure (requestHostMeter).
-      const nativeOnly=options.nativeOnly===true||this.hostDrawn===true;
+      // The host draws the picture and measures the exposure (requestHostMeter). Nothing is drawn here: the world pass runs for
+      // its traversal and capture, and the map, motion blur, patchy fog and lens flares hand the host their plans.
       if(!profile||!Number.isFinite(profile.exposure)||!Number.isFinite(profile.alternateExposure))throw Error('Resolved native frame exposure required');
       if(!(profile.bloom?.hdrScale>0)||!Number.isFinite(profile.bloom.hdrScale))throw Error('Resolved native HDR range required');
       // Simple dynamic lights x view +0x1F48 = this frame's self-illumination factor (native-dynamic-lights.js applyViewScale).
       if(Number.isFinite(profile.selfIlluminationFactor))this.simpleLights?.applyViewScale?.(profile.selfIlluminationFactor);
       if(options.drawWorld!==undefined&&typeof options.drawWorld!=='function')throw Error('Native world participant must be callable');
-      const geometryContract=options.nativeGeometry;
-      if(options.actorPasses&&(!geometryContract||['geometry','beforeShadows','afterShadows'].some(stage=>typeof options.actorPasses[stage]!=='function')))throw Error('Native actor geometry and both radiance stage participants required');
-      const shadowsContract=options.nativeShadows;
-      if(shadowsContract&&(!geometryContract||typeof shadowsContract.renderer?.draw!=='function'||!(Array.isArray(shadowsContract.jobs)||(shadowsContract.visibility&&typeof shadowsContract.buildJob==='function'))))throw Error('Native shadows require geometry and resolved jobs or native visibility inputs');
-      if(geometryContract&&(!camera.nativeViewProjection||!Number.isFinite(geometryContract.depthClear)||geometryContract.depthClear<0||geometryContract.depthClear>1||![this.gl.LEQUAL,this.gl.GEQUAL].includes(geometryContract.depthFunction)))throw Error('Native geometry requires resolved projection, clear depth and depth comparison');
       // Final viewer presentation immediately resets the renderer in a finally
       // block. Capturing/restoring that discarded state forces synchronous GL
       // queries into every frame. Other callers still get full restoration.
@@ -3851,13 +3801,12 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
       const effectStages=stageRequest?.enabled===true?new globalThis.HaloEffectStageTrace(gl,stageRequest,output,{sourceMapHash:this.scene?.sourceMapHash??null,effectTime:options.effectTime??null,outputWidth:output.width,outputHeight:output.height,cameraCenter:Array.from(camera.center),cameraFov:camera.fov??null,cameraNear:camera.near??null,cameraFar:camera.far??null,cameraPerspective:camera.perspective===true,cameraAzimuth:camera.azimuth??null,cameraElevation:camera.elevation??null,cameraDistance:camera.safeDistance??camera.distance??null,cameraScale:camera.scale??null,nativeViewProjection:camera.nativeViewProjection?Array.from(camera.nativeViewProjection):null,exposure:profile.exposure,alternateExposure:profile.alternateExposure,hdrScale:profile.bloom.hdrScale,bloomParameters:JSON.stringify(profile.bloom),compositeParameters:JSON.stringify(profile.composite),gradingKeys:post.gradingSlots?.map(slot=>slot?.key??null)??null}):null;
       const state=restoreState?{read:LocalScene.glGet(gl,gl.READ_FRAMEBUFFER_BINDING),program:LocalScene.glGet(gl,gl.CURRENT_PROGRAM),vao:LocalScene.glGet(gl,gl.VERTEX_ARRAY_BINDING),active:LocalScene.glGet(gl,gl.ACTIVE_TEXTURE),depthWrite:LocalScene.glGet(gl,gl.DEPTH_WRITEMASK),depthFunction:LocalScene.glGet(gl,gl.DEPTH_FUNC),depthClear:LocalScene.glGet(gl,gl.DEPTH_CLEAR_VALUE),clear:LocalScene.glGet(gl,gl.COLOR_CLEAR_VALUE),stencilClear:LocalScene.glGet(gl,gl.STENCIL_CLEAR_VALUE),stencilFrontMask:LocalScene.glGet(gl,gl.STENCIL_WRITEMASK),stencilBackMask:LocalScene.glGet(gl,gl.STENCIL_BACK_WRITEMASK),enabled:[gl.DEPTH_TEST,gl.STENCIL_TEST,gl.CULL_FACE,gl.BLEND,gl.SCISSOR_TEST].map(cap=>[cap,LocalScene.glIsEnabled(gl,cap)])}:null;
       drawPhase?.nativeMark('native-preflight');
-      try{this.autoExposureEnabled=false;this.exposure=profile.exposure;this.nativeEmissiveExposure=profile.alternateExposure;this.nativeSceneOutput=true;this.nativeHdrScale=profile.bloom.hdrScale;this.diagnosticOutput=globalThis.window?.HaloPrototype?.nativeDiagnosticOutput|0;if(geometryContract){gl.clearDepth(geometryContract.depthClear);gl.depthFunc(geometryContract.depthFunction);}const buffers=post.beginScene(output.width,output.height);
+      try{this.autoExposureEnabled=false;this.exposure=profile.exposure;this.nativeEmissiveExposure=profile.alternateExposure;this.nativeSceneOutput=true;this.nativeHdrScale=profile.bloom.hdrScale;this.diagnosticOutput=globalThis.window?.HaloPrototype?.nativeDiagnosticOutput|0;const buffers=post.beginScene(output.width,output.height);
         drawPhase?.nativeMark('native-scene-start');
-        const geometry=geometryContract&&!nativeOnly?this.drawNativeGeometry(camera,bounds,options,post,geometryContract):null;
         drawPhase?.nativeMark('native-geometry');
-        if(!nativeOnly){gl.bindFramebuffer(gl.FRAMEBUFFER,buffers.ldr.framebuffer);gl.viewport(0,0,output.width,output.height);this.draw(camera,bounds,{...options,renderTarget:buffers.ldr});}else{this.resolveFrameState(camera,options,window.HaloRenderer.basis(camera),options.atmosphere);this.mapHiddenParts(options);
+        this.resolveFrameState(camera,options,window.HaloRenderer.basis(camera),options.atmosphere);this.mapHiddenParts(options);
           // Scenario effects for the host's effect pass (MapEffects.nativeEffectMeshes): the batches only, no GL.
-          if(this.effects&&window.HaloPrototype?.nativeMapEffects!==false&&!options.nativeGeometryParts&&!options[nativeFirstUsePass]){try{this.effects.draw(camera,bounds,{...options,planOnly:true});this.mapEffectPlanStatus={batches:this.effects.activeBatches.length,vertices:this.effects.activeBatches.reduce((n,b)=>n+b.cursor/9,0)};}catch(error){this.effects.hostPlan=false;this.mapEffectPlanStatus={error:String(error?.message||error)};}}else if(this.effects)this.effects.hostPlan=false;}
+          if(this.effects&&window.HaloPrototype?.nativeMapEffects!==false&&!options.nativeGeometryParts&&!options[nativeFirstUsePass]){try{this.effects.draw(camera,bounds,{...options,planOnly:true});this.mapEffectPlanStatus={batches:this.effects.activeBatches.length,vertices:this.effects.activeBatches.reduce((n,b)=>n+b.cursor/9,0)};}catch(error){this.effects.hostPlan=false;this.mapEffectPlanStatus={error:String(error?.message||error)};}}else if(this.effects)this.effects.hostPlan=false;
         drawPhase?.nativeMark('native-map');
         // Actors/effects must write linear radiance to BOTH native ranges, using
         // this frame's exposure and the existing map depth, before bloom. A
@@ -3869,27 +3818,9 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
         // dt: film-time delta per rendered frame (native game-time delta 1846BBA20, also the decorator
         // wind clock); tracked every frame, gated or not. A backwards seek gives 0 (game time never decreases).
         const patchyFogTime=this.nativeMaterialTime,patchyFogDt=Number.isFinite(this.patchyFogTime)&&Number.isFinite(patchyFogTime)?Math.max(0,patchyFogTime-this.patchyFogTime):0;this.patchyFogTime=patchyFogTime;
-        let patchyFogDone=false;const patchyFog=()=>{if(patchyFogDone)return;patchyFogDone=true;if(nativeOnly){this.patchyFogPlan=null;if(this.patchyFogBlend)this.drawPatchyFog(camera,buffers,post,profile,output,patchyFogDt,true);else this.patchyFogStatus={drawn:false,reason:'No resolved native atmosphere blend'};}else if(this.patchyFogBlend)this.drawPatchyFog(camera,buffers,post,profile,output,patchyFogDt);else this.patchyFogStatus={drawn:false,reason:'No resolved native atmosphere blend'};};
-        // Native motion blur inhibition alpha: the static (map/object) lighting passes write LDR alpha 0
-        // (motion_blur_static); first-person opaque keeps its source alpha (motion_blur_inhibit). A world
-        // pass calls frame.motionBlurStatic after its world (opaque) submission, before first person.
-        // Only while blur is enabled: a disabled request must leave the pre-blur draw order intact.
-        const blurEnabled=options.motionBlur?.enabled===true&&!nativeOnly;
-        let motionBlurStaticCount=0;const motionBlurStatic=blurEnabled?()=>{motionBlurStaticCount++;post.motionBlurStaticAlpha(buffers.ldr);}:null;
-        // FP particles + transparents follow distortion_apply natively (halo3.dll 180285A63 then
-        // 1802835D4(view,1) at 180285A93; tag_test 1408DB01C then 1408DBCA0(view,1) at 1408DB051).
-        // A world pass that draws first person hands that phase back through deferForeground.
-        let deferredForeground=null;const deferForeground=blurEnabled?draw=>{deferredForeground=draw;}:null;
-        if(motionBlurStatic&&!options.drawWorld)motionBlurStatic();
-        if(options.drawWorld){gl.bindFramebuffer(gl.FRAMEBUFFER,buffers.ldr.framebuffer);gl.viewport(0,0,output.width,output.height);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);options.drawWorld({gl,buffers,geometry,depth:post.sceneDepth,profile,camera,patchyFog,motionBlurStatic,deferForeground,nativeOnly});}
+        let patchyFogDone=false;const patchyFog=()=>{if(patchyFogDone)return;patchyFogDone=true;this.patchyFogPlan=null;if(this.patchyFogBlend)this.drawPatchyFog(camera,patchyFogDt);else this.patchyFogStatus={drawn:false,reason:'No resolved native atmosphere blend'};};
+        if(options.drawWorld){gl.bindFramebuffer(gl.FRAMEBUFFER,buffers.ldr.framebuffer);gl.viewport(0,0,output.width,output.height);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);options.drawWorld({gl,buffers,geometry:null,depth:post.sceneDepth,profile,camera,patchyFog,motionBlurStatic:null,deferForeground:null,nativeOnly:true});}
         drawPhase?.nativeMark('native-world');
-        const drawActors=stage=>{if(!options.actorPasses)return;gl.bindFramebuffer(gl.FRAMEBUFFER,buffers.ldr.framebuffer);gl.viewport(0,0,output.width,output.height);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);options.actorPasses[stage]({gl,buffers,geometry,depth:post.sceneDepth,profile,camera});};
-        if(!nativeOnly)drawActors('beforeShadows');
-        drawPhase?.nativeMark('native-actors-before-shadows');
-        const shadows=shadowsContract&&!nativeOnly?shadowsContract.renderer.draw({post,buffers,geometry,jobs:shadowsContract.jobs,visibility:shadowsContract.visibility,buildJob:shadowsContract.buildJob}):null;
-        drawPhase?.nativeMark('native-shadows');
-        if(!nativeOnly)drawActors('afterShadows');
-        drawPhase?.nativeMark('native-actors-after-shadows');
         patchyFog();
         // Scene targets here contain map weather, world, shadows, and every
         // actor stage. Read before bloom so a later on/off probe can localize
@@ -3897,34 +3828,19 @@ shaded=pow(shaded,vec3(1./displayGamma));color=vec4(shaded*(premultipliedMateria
         if(effectStages){effectStages.capture('sceneLdr',buffers.ldr);effectStages.capture('sceneHdr',buffers.hdr);}
         // distortion_apply (tag_test 1408DB01C, halo3.dll 180285A63) follows world transparents and
         // precedes first-person transparents, lens flares, chud LDR and postprocess (bloom, composite).
-        if(nativeOnly){this.motionBlurPlan=null;if(options.motionBlur)this.applyMotionBlur(camera,options.motionBlur,post,buffers,options.effectTime,motionBlurStaticCount,true);}
-        const motionBlur=options.motionBlur&&!nativeOnly?this.applyMotionBlur(camera,options.motionBlur,post,buffers,options.effectTime,motionBlurStaticCount):null;
-        // Later passes (FP transparents, bloom, composite) consume the blurred scene LDR: copy the
-        // blur result into buffers.ldr (alpha 0, as the native shader writes) so the deferred FP
-        // transparents blend over it in both ranges.
-        if(motionBlur)post.copyIntoSceneLdr(motionBlur.output,buffers.ldr);
-        if(deferredForeground){gl.bindFramebuffer(gl.FRAMEBUFFER,buffers.ldr.framebuffer);gl.viewport(0,0,output.width,output.height);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);deferredForeground();}
+        // The host applies motion blur from this frame's plan.
+        this.motionBlurPlan=null;if(options.motionBlur)this.applyMotionBlur(camera,options.motionBlur,options.effectTime);
         // Lens flares (tag_test 1408FB510) then their occlusion queries (1408FB760): after first-person
         // transparents, before chud LDR and postprocess (1408DA3D0 order).
         // Native-only: the host draws the flares and runs their occlusion tests from this frame's plan (lens-flares.js plan).
-        if(nativeOnly){this.lensFlareStatus={drawn:0,reason:'native-only'};this.drawLensFlares(camera,buffers,post,output,true,options.flareCamera??null);}else this.drawLensFlares(camera,buffers,post,output);
+        this.lensFlareStatus={drawn:0,reason:'native-only'};this.drawLensFlares(camera,output,options.flareCamera??null);
         drawPhase?.nativeMark('native-lens-flares');
-        const sceneLdr=buffers.ldr;
         drawPhase?.nativeMark('native-motion-blur');
-        // This private provisional is discarded after its meter is read. Keep
-        // every scene participant and the exact FP16 reductions; only a warmed
-        // pipeline may omit bloom finishing/composite. Diagnostic captures and
-        // every visible/default draw retain the complete pipeline.
-        const viewerExposureMeterOnly=options.viewerExposureMeterOnly===true&&profile.meter?.resourceId===31&&output.framebuffer!=null&&!effectStages&&post.canPrepareExposureMeterOnly(output);
-        const bloom=nativeOnly?null:viewerExposureMeterOnly?{exposureSource:post.bloomExposureSource(sceneLdr,buffers.hdr,profile.bloom)}:post.bloom(sceneLdr,buffers.hdr,profile.bloom);
         drawPhase?.nativeMark('native-bloom');
-        if(effectStages&&bloom)effectStages.capture('bloom',bloom);
-        // Measurement is a current-frame GPU result, not an immediate exposure
-        // override. The caller owns the native readback queue and view updates.
-        const meter=profile.meter&&!nativeOnly?post.measureExposure(bloom.exposureSource,profile.meter.weights??this.exposureWeight,{sensitivity:profile.meter.sensitivity,yDirection:profile.bloom.yDirection??-1,viewerMinimumFootprint:options.viewerMeterMinimumFootprint===true}):null;
-        const meterResource=nativeOnly?this.requestHostMeter(options,profile,post):meter&&profile.meter.resourceId!==undefined?post.enqueueExposureReadback(meter,profile.meter.resourceId):null;
+        // The host measures the exposure (requestHostMeter); nothing is read back here.
+        const meterResource=this.requestHostMeter(options,profile,post);
         drawPhase?.nativeMark('native-meter');
-        if(!viewerExposureMeterOnly&&!nativeOnly)post.compose(sceneLdr,bloom,grading,profile.composite,output);drawPhase?.nativeMark('native-compose');if(effectStages){effectStages.capture('final',output);const count=this.authoredWeatherCount;effectStages.result.weather=count===null?{state:'pending',authoredEmitters:null,submittedQuads:null,reason:'effects-source-unavailable'}:{state:count?(this.effects?'ready':'unsupported'):'absent',authoredEmitters:count,submittedQuads:this.weatherDiagnostics?.quads??null};this.effectStageDiagnostics=effectStages.result;}return{...buffers,geometry,shadows,bloom,meter,meterResource,output,viewerExposureMeterOnly,motionBlur:this.motionBlurStatus??null};}
+        drawPhase?.nativeMark('native-compose');if(effectStages){effectStages.capture('final',output);const count=this.authoredWeatherCount;effectStages.result.weather=count===null?{state:'pending',authoredEmitters:null,submittedQuads:null,reason:'effects-source-unavailable'}:{state:count?(this.effects?'ready':'unsupported'):'absent',authoredEmitters:count,submittedQuads:this.weatherDiagnostics?.quads??null};this.effectStageDiagnostics=effectStages.result;}return{...buffers,geometry:null,shadows:null,bloom:null,meter:null,meterResource,output,viewerExposureMeterOnly:false,motionBlur:this.motionBlurStatus??null};}
       finally{Object.assign(this,saved);if(state){gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,target);gl.bindFramebuffer(gl.READ_FRAMEBUFFER,state.read);gl.viewport(...viewport);gl.depthMask(state.depthWrite);gl.depthFunc(state.depthFunction);gl.clearDepth(state.depthClear);gl.clearColor(...state.clear);gl.clearStencil(state.stencilClear);gl.stencilMaskSeparate(gl.FRONT,state.stencilFrontMask);gl.stencilMaskSeparate(gl.BACK,state.stencilBackMask);for(const[cap,enabled]of state.enabled)enabled?gl.enable(cap):gl.disable(cap);gl.useProgram(state.program);gl.bindVertexArray(state.vao);gl.activeTexture(state.active);}drawPhase?.nativeMark('native-state-restore');}
     }
     dispose(){if(this.disposed)return;this.disposed=true;this.effectStageDiagnostics=null;this.loadSignal?.removeEventListener('abort',this.abortLoading);this.effects?.dispose();this.lensFlares?.dispose();this.lensFlares=null;this.decorators?.dispose();this.decorators=null;clearTimeout(this.meterTimer);clearTimeout(this.exposureTimer);if(!this.programPreparation?.contextInvalidated&&!this.gl.isContextLost()){if(this.meterPending)this.gl.deleteSync(this.meterPending.sync);LocalScene.unbindTextures(this.gl,new Set(this.resources.filter(([type])=>type==='Texture').map(([,value])=>value)));for(const[type,value]of this.resources)this.gl['delete'+type](value);}this.meterPending=null;this.resources=[];this.programPreparation?.owners.delete(this);if(this.ownsPrograms)this.programPreparation?.dispose();}

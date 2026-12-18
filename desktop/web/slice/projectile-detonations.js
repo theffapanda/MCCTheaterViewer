@@ -1,4 +1,5 @@
 import {EquipmentScene} from './equipment-scene.js';
+import {applyEventParticleDelays} from './particle-resource-identity.js';
 
 // Event 32 requests a supercombine. Only event 4 accepts a detonation.
 export function projectileDetonationRecords(events,profile){
@@ -25,6 +26,7 @@ export class ProjectileDetonations {
   const index=await read(new URL('assets/projectile-detonations-index.json',import.meta.url)),entry=index.maps[mapHash];if(!entry)return;
   const url=new URL('assets/'+entry.file,import.meta.url),profile=await read(url);
   if(profile.schema!=='halo3-projectile-detonations/v1'||profile.sourceMapHash!==mapHash)throw Error('Projectile detonation map mismatch');
+  for(const d of profile.assets.definitions||[])applyEventParticleDelays(d.effects?.nativeParticles);
   this.profile=profile;
   await this.renderer.prepareResources({scene:{equipment:profile.assets},sourceUrl:url.href});
  }
@@ -37,7 +39,8 @@ export class ProjectileDetonations {
    if(!impact.reconstructed||!Number.isInteger(effect)||impact.position?.length!==3||!impact.position.every(Number.isFinite)||!impact.key?.every(Number.isFinite))continue;
    // The accepted event owns the blast when both paths cover the same impact.
    if(this.records.some(e=>e.projectileTagIndex===impact.projectileTagIndex&&Math.abs(e.key[0]-impact.key[0])<=3&&Math.hypot(...e.position.map((v,i)=>v-impact.position[i]))<.5))continue;
-   records.push({id:impact.id,key:impact.key,tagIndex:effect,projectileTagIndex:impact.projectileTagIndex,position:impact.position,direction:impact.normal??impact.direction,reconstructed:true});
+   // A reconstructed contact is the engine's creation tick itself: one after the event clock a recorded blast would carry.
+   records.push({id:impact.id,key:[Math.ceil(impact.key[0]-1e-6)-1,impact.key[1]],tagIndex:effect,projectileTagIndex:impact.projectileTagIndex,position:impact.position,direction:impact.normal??impact.direction,reconstructed:true});
   }
   records.sort((a,b)=>a.key[0]-b.key[0]||a.key[1]-b.key[1]);
   for(const e of records){

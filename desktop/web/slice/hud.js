@@ -282,8 +282,8 @@ function motionSensorTrackAlive(data,clock){
  const before=(key,c=clock,o=order)=>key[0]<c||key[0]===c&&key[1]<=o;
  return t=>{
   if(t.slot<0||dead.has(t.id)||!before(t.start)||t.end&&before(t.end))return false;
-  const health=(t.vitality||[]).filter(v=>v.health&&before(v.key)).at(-1);
-  return !(health?.health.value<=0);
+  // A zero health row is not a death (HaloPlayback.animatedFocus): the unit is live until its track ends.
+  return true;
  };
 }
 function motionSensorInputs(data,focus,clock,sampleTrack,replay,modes){
@@ -360,6 +360,8 @@ export class FirstPersonHud{
   chudCompositor().setLayer('damage-arrows',this.arrowLayer);}
  // Post-composite hook (preview.js): CHUD, UI screen and screen flash into the frame.
  compose(renderer){const state=chudCompositor().compose(renderer);if(globalThis.window?.slicePreview)window.slicePreview.chudPass=state;return state;}
+ // The image element for one HUD file: the one load() requested ahead (warmImages), else a new request.
+ hudImage(src){const warmed=this.warmImages?.get(src);if(warmed)return warmed;const image=new Image();image.src=src;return image;}
  async load(){
   this.nativeText=new ChudHudText(window.HaloNativeHudData||(window.HaloHost||window.parent).HaloNativeHudData);await this.nativeText.load();
   this.scoreLayout=await fetch('assets/native-scoreboard.json').then(r=>{if(!r.ok)throw Error('Native scoreboard definition missing');return r.json();});
@@ -369,10 +371,24 @@ export class FirstPersonHud{
   const mapHash=(window.HALO_MAP?.sourceMapHash||(window.HaloHost||window.parent)?.HALO_MAP?.sourceMapHash||'').toLowerCase();
   const vehiclePresentation=(window.HaloHost||window.parent)?.HaloVehiclePresentation??window.HaloVehiclePresentation;
   const vehicleWidgets=[...Object.values(vehiclePresentation?.vehicles??{}).flatMap(v=>v.hud?.widgets??[]),...Object.values(this.layout.supportReticles||{})];
+  // Every image this load reads one after another is requested here at once (hudImage hands the same element to the step
+  // that used to create it), so the steps below no longer each wait a turn in the host's answer queue behind the model and
+  // scene images requested at the same moment (measured 12-14: 0.55 s + 0.19 s + six short waits in a 1.5 s stage).
+  // Each step still reads its own image in the same order. HaloPrototype.hudWarm=false (host: MCC_HUD_WARM=0) turns it off.
+  this.warmImages=null;
+  if(window.HaloPrototype?.hudWarm!==false&&window.HaloHudWarm!==false){
+   const warm=this.warmImages=new Map(),add=file=>{const src='assets/'+file;if(typeof file==='string'&&!warm.has(src)){const image=new Image();image.src=src;warm.set(src,image);}};
+   const tracked=this.layout.motionTracker?.bitmaps??{};
+   for(const widget of vehicleWidgets)if(/^vehicle-hud-[a-f0-9]{64}\.png$/.test(widget.file))add(widget.file);
+   for(const name of Object.keys(this.layout.sprites))if(!(name in tracked))add('hud-'+name+'-mask.png');
+   for(const bitmap of Object.values(tracked))add(bitmap.file);
+   add(this.layout.motionTracker?.blips?.bitmap?.file);add(this.layout.mapSpecificHud?.[mapHash]?.energyBorder?.file);
+   for(const name of ['top_edge','top_middle','bottom_edge','bottom_middle','ballistic_meters','scoreboard_meter','posession','directional_arrow'])add('hud-'+name+'-native.png');
+  }
   this.vehicleHudAssets=new Set();
   await Promise.all([...new Set(vehicleWidgets.map(w=>w.file))].map(async file=>{
    if(!/^vehicle-hud-[a-f0-9]{64}\.png$/.test(file))throw Error('Invalid vehicle HUD bitmap');
-   const image=new Image();image.src='assets/'+file;await imageLoaded(image);
+   const image=this.hudImage('assets/'+file);await imageLoaded(image);
    const c=document.createElement('canvas');c.width=image.width;c.height=image.height;
    const x=c.getContext('2d');x.drawImage(image,0,0);const pixels=x.getImageData(0,0,c.width,c.height);
    for(let i=0;i<pixels.data.length;i+=4){const alpha=pixels.data[i];pixels.data[i]=155;pixels.data[i+1]=220;pixels.data[i+2]=255;pixels.data[i+3]=alpha;}
@@ -385,7 +401,7 @@ export class FirstPersonHud{
   // sprite rectangles come from layout.sprites.
   const trackerBitmaps=this.layout.motionTracker?.bitmaps??{};
   await Promise.all(Object.keys(this.layout.sprites).filter(name=>!(name in trackerBitmaps)).map(async name=>{
-   const image=new Image();image.src='assets/hud-'+name+'-mask.png';await imageLoaded(image);
+   const image=this.hudImage('assets/hud-'+name+'-mask.png');await imageLoaded(image);
    const c=document.createElement('canvas');c.width=image.width;c.height=image.height;const x=c.getContext('2d');x.drawImage(image,0,0);const pixels=x.getImageData(0,0,c.width,c.height);
    for(let i=0;i<pixels.data.length;i+=4){const a=pixels.data[i];pixels.data[i]=155;pixels.data[i+1]=220;pixels.data[i+2]=255;pixels.data[i+3]=a;}x.putImageData(pixels,0,0);this.assets[name]=c;
   }));
@@ -393,7 +409,7 @@ export class FirstPersonHud{
   // variant (spartan chdt + default skin, elite chdt + dervish skin) and for the ping widget's colours.
   const tracker=this.layout.motionTracker;
   await Promise.all(Object.entries(tracker.bitmaps).map(async([name,bitmap])=>{
-   const image=new Image();image.src='assets/'+bitmap.file;await imageLoaded(image);
+   const image=this.hudImage('assets/'+bitmap.file);await imageLoaded(image);
    if(image.width!==bitmap.width||image.height!==bitmap.height)throw Error('Authored motion tracker bitmap dimensions changed');
    const tinted=(key,colors)=>{
     const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;
@@ -411,14 +427,14 @@ export class FirstPersonHud{
   }));
   // chud_sensor (H3EK chud_sensor_hlsl): bitmap x vertex colour; the sprite rectangles are used raw
   // (DLL 0x1802F3326..3356 copies sprite 0 left/right/top/bottom as the quad UVs).
-  {const blips=tracker.blips,image=new Image();image.src='assets/'+blips.bitmap.file;await imageLoaded(image);
+  {const blips=tracker.blips,image=this.hudImage('assets/'+blips.bitmap.file);await imageLoaded(image);
    if(image.width!==blips.bitmap.width||image.height!==blips.bitmap.height)throw Error('Authored sensor blip bitmap dimensions changed');
    const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;
    const context=canvas.getContext('2d');context.drawImage(image,0,0);
    this.sensorBlipPixels=context.getImageData(0,0,image.width,image.height);this.sensorBlipSprites=new Map();this.motionSensor=new MotionSensor();this.sensorCadence=new SensorCadence();
    this.pingTimer=new ChudWidgetTimer();this.pingClock=null;this.pingDebt=0;}
   if(this.energyBorderProfile){
-   const border=this.energyBorderProfile,image=new Image();image.src='assets/'+border.file;await imageLoaded(image);
+   const border=this.energyBorderProfile,image=this.hudImage('assets/'+border.file);await imageLoaded(image);
    if(image.width!==border.width||image.height!==border.height)throw Error('Authored energy border bitmap dimensions changed');
    const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;
    const context=canvas.getContext('2d');context.drawImage(image,0,0);
@@ -428,20 +444,20 @@ export class FirstPersonHud{
    this.layout.sprites.energy_borders=[];this.layout.sprites.energy_borders[border.sequence]=border.sprite;
   }
   await Promise.all(['top_edge','top_middle','bottom_edge','bottom_middle'].map(async name=>{
-   const image=new Image();image.src='assets/hud-'+name+'-native.png';await imageLoaded(image);
+   const image=this.hudImage('assets/hud-'+name+'-native.png');await imageLoaded(image);
    const c=document.createElement('canvas');c.width=image.width;c.height=image.height;const x=c.getContext('2d');
    x.drawImage(image,0,0);x.globalCompositeOperation='source-in';x.fillStyle='#9bdcff';x.fillRect(0,0,c.width,c.height);
    this.assets[name]=c;
   }));
-  const meterImage=new Image();meterImage.src='assets/hud-ballistic_meters-native.png';await imageLoaded(meterImage);
+  const meterImage=this.hudImage('assets/hud-ballistic_meters-native.png');await imageLoaded(meterImage);
   const meterCanvas=document.createElement('canvas');meterCanvas.width=meterImage.width;meterCanvas.height=meterImage.height;
   const meterContext=meterCanvas.getContext('2d');meterContext.drawImage(meterImage,0,0);
   this.nativeMeter=meterContext.getImageData(0,0,meterImage.width,meterImage.height);this.meterCache=new Map();this.meterFlashCache=new Map();
   this.ammoFlashTimer=new ChudWidgetTimer();this.ammoFlashClock=null;
-  const scoreImage=new Image();scoreImage.src='assets/hud-scoreboard_meter-native.png';await imageLoaded(scoreImage);
+  const scoreImage=this.hudImage('assets/hud-scoreboard_meter-native.png');await imageLoaded(scoreImage);
   const scoreCanvas=document.createElement('canvas');scoreCanvas.width=scoreImage.width;scoreCanvas.height=scoreImage.height;
   const scoreContext=scoreCanvas.getContext('2d');scoreContext.drawImage(scoreImage,0,0);this.scorePixels=scoreContext.getImageData(0,0,scoreImage.width,scoreImage.height);this.scoreCache=new Map();
-  const arrowImage=new Image();arrowImage.src='assets/hud-posession-native.png';await imageLoaded(arrowImage);
+  const arrowImage=this.hudImage('assets/hud-posession-native.png');await imageLoaded(arrowImage);
   const arrow=this.scoreLayout.arrow;this.scoreArrow=document.createElement('canvas');this.scoreArrow.width=arrow.width;this.scoreArrow.height=arrow.height;
   const arrowContext=this.scoreArrow.getContext('2d');arrowContext.drawImage(arrowImage,arrow.x,arrow.y,arrow.width,arrow.height,0,0,arrow.width,arrow.height);
   arrowContext.globalCompositeOperation='source-in';arrowContext.fillStyle=this.scoreHighlight;arrowContext.fillRect(0,0,arrow.width,arrow.height);
@@ -452,14 +468,14 @@ export class FirstPersonHud{
   this.roundIntro=await fetch('assets/multiplayer-intro.json').then(r=>{if(!r.ok)throw Error('Multiplayer intro CHUD missing');return r.json();});
   this.roundIntroPixels={};this.roundIntroCache=new Map();
   await Promise.all(Object.entries(this.roundIntro.bitmaps).map(async([name,bitmap])=>{
-   const image=new Image();image.src='assets/'+bitmap.file;await imageLoaded(image);
+   const image=this.hudImage('assets/'+bitmap.file);await imageLoaded(image);
    if(image.width!==bitmap.width||image.height!==bitmap.height)throw Error('Authored intro bitmap dimensions changed');
    const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;
    const context=canvas.getContext('2d');context.drawImage(image,0,0);this.roundIntroPixels[name]=context.getImageData(0,0,image.width,image.height);
   }));
   // hud globals "damage arrow reference" through chud_simple with the arrow pass draw
   // state (9A4050 zeroed, 1409A9822 colour B = 1,0,0,1): primary, highlight and flash 0.
-  const directionalArrow=new Image();directionalArrow.src='assets/hud-directional_arrow-native.png';await imageLoaded(directionalArrow);
+  const directionalArrow=this.hudImage('assets/hud-directional_arrow-native.png');await imageLoaded(directionalArrow);
   const arrowCanvas=document.createElement('canvas');arrowCanvas.width=directionalArrow.width;arrowCanvas.height=directionalArrow.height;
   const arrowPixels=(()=>{const x=arrowCanvas.getContext('2d');x.drawImage(directionalArrow,0,0);return x.getImageData(0,0,arrowCanvas.width,arrowCanvas.height);})();
   arrowPixels.data.set(chudSimplePixels(arrowPixels.data,{primary:[0,0,0],secondary:[255,0,0],highlight:[0,0,0]}));
@@ -470,7 +486,7 @@ export class FirstPersonHud{
    const blobTable=await fetch('assets/directional-damage-blob.json').then(r=>{if(!r.ok)throw Error('directional-damage-blob.json missing');return r.json();});
    if(blobTable.schema!=='halo3-directional-damage-blob/v1')throw Error('Unexpected directional damage blob schema');
    const renderer=new DirectionalDamageBlobRenderer(this.blobCanvas,window.HaloHudProjection.project);
-   await Promise.all(Object.entries(blobTable.microtexture.bitmaps).map(async([tag,bitmap])=>{const image=new Image();image.src='assets/'+bitmap.file;await imageLoaded(image);renderer.setMicrotexture(tag,image);}));
+   await Promise.all(Object.entries(blobTable.microtexture.bitmaps).map(async([tag,bitmap])=>{const image=this.hudImage('assets/'+bitmap.file);await imageLoaded(image);renderer.setMicrotexture(tag,image);}));
    this.directionalBlobs={table:blobTable,renderer};
   }catch(error){this.directionalBlobsUnavailable=String(error?.message||error);}
   this.equipmentHud=new EquipmentHud();await this.equipmentHud.load();
@@ -487,6 +503,7 @@ export class FirstPersonHud{
   this.speciesHud=null;this.speciesHudUnavailable=null;
   if((window.HaloPrototype??(window.HaloHost||window.parent)?.HaloPrototype)?.nativeUnitHud===false)this.speciesHudUnavailable='HaloPrototype.nativeUnitHud=false';
   else try{this.speciesHud=await this.loadSpeciesHud();}catch(error){this.speciesHudUnavailable=String(error?.message||error);}
+  this.warmImages=null;
  }
  // hud-species.json (build-hud-species.cjs): the visor and shield meter widgets through their chud
  // shaders with the species' chgd skin, and the crosshair colours of each skin.
@@ -508,7 +525,7 @@ export class FirstPersonHud{
    if(!pixels.has(name))pixels.set(name,(async()=>{
     const file=table.bitmaps[name]?.native??(['top_edge','top_middle','bottom_edge','bottom_middle','shield_meter'].includes(name)?'hud-'+name+'-native.png':null);
     if(!file){const mask=this.assets[name];if(!mask)throw Error('HUD bitmap missing: '+name);return {pixels:mask.getContext('2d').getImageData(0,0,mask.width,mask.height),coverageOnly:true};}
-    const image=new Image();image.src='assets/'+file;await imageLoaded(image);
+    const image=this.hudImage('assets/'+file);await imageLoaded(image);
     const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;const context=canvas.getContext('2d');context.drawImage(image,0,0);
     return {pixels:context.getImageData(0,0,image.width,image.height),coverageOnly:false};
    })());
@@ -872,7 +889,7 @@ export class FirstPersonHud{
   // The unit HUD follows the recorded biped: Elite players get the elite chdt and dervish skin.
   const spartan=recordedAppearance(track,clock,data.order??Infinity)?.model!==1,unit=this.speciesHud&&!spartan?'elite':'spartan';
   const visorOpacity=this.visorOpacity(helmetVisor,clock);if(helmetVisor)this.drawHelmetVisor(unit,visorOpacity);
-  this.scopeState=this.scopeHud?.draw(x,scopeWeaponId,scopeZoom,{width:rect.width,height:rect.height,dpr},data.laserCharge,ammo,this.speciesHud?.skins?.[unit]??null)??{visible:false};
+  this.scopeState=this.scopeHud?.draw(x,scopeWeaponId,scopeZoom,{width:rect.width,height:rect.height,dpr},data.laserCharge,ammo,this.speciesHud?.skins?.[unit]??null,data.weaponHeatFraction??null)??{visible:false};
   HL('arrows+visor+scope');const scale=2;
   x.fillStyle='#9bdcff';x.font='italic 20px system-ui';
   const text=(s,a,b)=>this.nativeText.draw(x,s,a,b);
@@ -992,8 +1009,13 @@ export class FirstPersonHud{
    const ring=this.layout.widgets['spartan-laser/crosshair_ring/'+(this.scopeState.visible?'zoomed_crosshair':'unzoomed_crosshair')],unzoom=this.layout.spartanLaser?.unzoomAnimation;
    const zoomTransition=data.nativeZoom??data.playbackZoom,unzoomAge=zoomTransition?.level<0&&zoomTransition?.fromLevel>=0?zoomTransition.hudElapsedMs:null;
    const unzoomBlend=Number.isFinite(unzoomAge)?Math.max(0,Math.min(1,unzoomAge/(unzoom?.durationMs||180))):1;
-   x.save();x.translate(640,360);x.rotate((unzoom?.fromRadians||0)*(1-unzoomBlend)+(unzoom?.toRadians||0)*unzoomBlend);
-   this.sprite('spartan_outerring',+ring['sequence index'],0,0,+ring['widget scale'].split(',')[0],.9);x.restore();
+   // Zoomed: crosshair_ring/zoomed_crosshair's active animation ui\chud\animations\laser_zoom_fade_level runs 180 ms from
+   // the zoom: rotation 0 -> -90 degrees, scale 1 -> 0.75, alpha 1 -> 0.2 (then holds), so MCC shows the ring only faintly.
+   const zoomAge=this.scopeState.visible&&zoomTransition?.level>=0?zoomTransition.hudElapsedMs:null,zoomBlend=Number.isFinite(zoomAge)?Math.max(0,Math.min(1,zoomAge/180)):1;
+   x.save();x.translate(640,360);
+   if(this.scopeState.visible){x.rotate(-Math.PI/2*zoomBlend);this.sprite('spartan_outerring',+ring['sequence index'],0,0,+ring['widget scale'].split(',')[0]*(1-.25*zoomBlend),1-.8*zoomBlend);}
+   else{x.rotate((unzoom?.fromRadians||0)*(1-unzoomBlend)+(unzoom?.toRadians||0)*unzoomBlend);this.sprite('spartan_outerring',+ring['sequence index'],0,0,+ring['widget scale'].split(',')[0],.9);}
+   x.restore();
    const charge=this.layout.spartanLaser?.chargeAnimation,fraction=Math.max(0,Math.min(1,data.laserCharge?.fraction||0)),triangle=this.layout.widgets['spartan-laser/crosshair/charge_triangle'];
    const triangleSprite=this.layout.sprites.spartan_laser_reticule[+triangle['sequence index']],triangleScale=+triangle['widget scale'].split(',')[1];
    const triangleHeight=(+triangleSprite.bottom-+triangleSprite.top)*this.assets.spartan_laser_reticule.height*triangleScale;

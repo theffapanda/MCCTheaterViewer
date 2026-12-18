@@ -27,14 +27,23 @@ function nativeBeamGeometry(layer,state){
   const minWidth=(state.minViewWidthPerDistance||0)*center.distanceTo(new T.Vector3(...eye));
   profiles.push({p,center,a,b,c,s,width:Math.max(value(2),minWidth),color,palette:value(6),blackPoint:value(5)});
  }
- function vertex(profile,strip,side){
+ // One (profile, strip, side) corner; the triangles below use each up to six times (12-17: it was evaluated for every use).
+ const eyePoint=new T.Vector3(...eye),originPoint=new T.Vector3(...origin),originFaded=native.AppearanceFlags.includes('OriginFaded'),edgeFaded=!hostView&&native.AppearanceFlags.includes('EdgeFaded');
+ function corner(profile,strip,side){
   const cross=shape==='Ngon'?[.5*Math.cos(2*Math.PI*(strip+side)/strips),-.5*Math.sin(2*Math.PI*(strip+side)/strips)]:strip===0?[side-.5,0]:[0,side-.5];
   const position=profile.center.clone().addScaledVector(profile.a,cross[0]*profile.width).addScaledVector(profile.b,cross[1]*profile.width),color=profile.color.slice();
-  if(native.AppearanceFlags.includes('OriginFaded'))color[3]*=Native.clamp((position.distanceTo(new T.Vector3(...origin))-native.OriginFadeCutoff)/Math.max(native.OriginFadeRange,1e-5));
-  if(!hostView&&native.AppearanceFlags.includes('EdgeFaded')){const normal=new T.Vector3().crossVectors(profile.a,profile.b).normalize(),ray=position.clone().sub(new T.Vector3(...eye)).normalize(),angle=Math.acos(Math.min(1,Math.abs(ray.dot(normal))))*180/Math.PI;color[3]*=Native.clamp((angle-native.EdgeFadeCutoff)/Math.max(native.EdgeFadeRange,1e-5));}
-  positions.push(...position);colors.push(...color);uvs.push(...contrailUv(Math.abs(profile.p*cappedLength),shape==='Ngon'?(strip+side)/strips:side,native.UvTiling,native.UvScrolling,gameTime));palettes.push(profile.palette);blackPoints.push(profile.blackPoint);if(hostView){const x=cross[0]*profile.width,y=cross[1]*profile.width;centers.push(profile.center.x,profile.center.y,profile.center.z);dirs.push(d.x,d.y,d.z);ks.push(x*profile.c-y*profile.s,x*profile.s+y*profile.c);}
+  if(originFaded)color[3]*=Native.clamp((position.distanceTo(originPoint)-native.OriginFadeCutoff)/Math.max(native.OriginFadeRange,1e-5));
+  if(edgeFaded){const normal=new T.Vector3().crossVectors(profile.a,profile.b).normalize(),ray=position.clone().sub(eyePoint).normalize(),angle=Math.acos(Math.min(1,Math.abs(ray.dot(normal))))*180/Math.PI;color[3]*=Native.clamp((angle-native.EdgeFadeCutoff)/Math.max(native.EdgeFadeRange,1e-5));}
+  const x=cross[0]*profile.width,y=cross[1]*profile.width;
+  return {profile,position,color,uv:contrailUv(Math.abs(profile.p*cappedLength),shape==='Ngon'?(strip+side)/strips:side,native.UvTiling,native.UvScrolling,gameTime),kx:x*profile.c-y*profile.s,ky:x*profile.s+y*profile.c};
  }
- for(let strip=0;strip<strips;strip++)for(let i=0;i<numProfiles-1;i++)for(const [row,side]of [[0,0],[0,1],[1,0],[1,0],[0,1],[1,1]])vertex(profiles[i+row],strip,side);
+ function vertex({profile,position,color,uv,kx,ky}){
+  positions.push(position.x,position.y,position.z);colors.push(color[0],color[1],color[2],color[3]);uvs.push(uv[0],uv[1]);palettes.push(profile.palette);blackPoints.push(profile.blackPoint);if(hostView){centers.push(profile.center.x,profile.center.y,profile.center.z);dirs.push(d.x,d.y,d.z);ks.push(kx,ky);}
+ }
+ for(let strip=0;strip<strips;strip++){
+  let a0=corner(profiles[0],strip,0),a1=corner(profiles[0],strip,1);
+  for(let i=1;i<numProfiles;i++){const b0=corner(profiles[i],strip,0),b1=corner(profiles[i],strip,1);vertex(a0);vertex(a1);vertex(b0);vertex(b0);vertex(a1);vertex(b1);a0=b0;a1=b1;}
+ }
  return {positions,colors,uvs,palettes,blackPoints,centers,dirs,ks,hostView,ribbon:shape==='AlignedRibbon',edgeFade:native.AppearanceFlags.includes('EdgeFaded')?[native.EdgeFadeCutoff,Math.max(native.EdgeFadeRange,1e-5),2]:null};
 }
 

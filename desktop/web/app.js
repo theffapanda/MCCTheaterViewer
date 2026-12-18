@@ -12,7 +12,7 @@
       if(statusElement){setText(statusElement,snapshot.status.message);statusElement.title=snapshot.status.message;statusElement.dataset.state=snapshot.status.code;}
     } catch(error) { if(!statusWarning){statusWarning=true;console.warn('Playback status unavailable',error);} }
   }
-  const fail = message => { statusInput.error=message;publishPlaybackStatus();$('loading').classList.remove('hidden'); $('loading').firstElementChild.textContent = 'Unable to open replay'; $('loading').lastElementChild.textContent = message; };
+  const fail = message => { window.HaloMapTrivia?.stop(); statusInput.error=message;publishPlaybackStatus();$('loading').classList.remove('hidden'); $('loading').firstElementChild.textContent = 'Unable to open replay'; $('loading').lastElementChild.textContent = message; };
   try {
     const {createPlaybackStatus}=await import('./playback-status.mjs');
     statusMonitor=createPlaybackStatus();
@@ -199,14 +199,31 @@
     const audioPanel=document.createElement('div');audioPanel.style.cssText='position:absolute;bottom:28px;right:0;min-width:230px;background:#122031;padding:12px;border:1px solid #456;z-index:20';audioSettings.append(audioPanel);
     for(const [name,label]of Object.entries({weapons:'Weapons',effects:'Impacts / explosions',footsteps:'Footsteps',environment:'Map environment',announcer:'Announcer'})){const row=document.createElement('label'),input=document.createElement('input');input.type='checkbox';input.checked=savedPreference('audio:'+name,true);input.onchange=()=>{weaponAudio.setCategory(name,input.checked?1:0);savePreference('audio:'+name,input.checked);};if(!input.checked)weaponAudio.setCategory(name,0);row.append(input,document.createTextNode(' '+label));row.style.display='block';audioPanel.append(row);}
     const audioPerspective=document.createElement('select');audioPerspective.id='audioPerspective';audioPerspective.setAttribute('aria-label','Audio listening perspective');for(const [value,label]of [['player','Listen as selected player'],['camera','Listen from camera']]){const o=document.createElement('option');o.value=value;o.textContent=label;audioPerspective.append(o);}audioPanel.append(audioPerspective);
-    const audioNote=document.createElement('small');audioNote.textContent='Map-authored ambience, actions, shield warnings, footsteps and occupied vehicle engine idle. Vehicle weapon sounds require a recorded firing event; ground sounds require a recorded material contact. Engine RPM, wheel contact, moving surfaces and native mix timing remain unsupported.';audioNote.style.display='block';audioPanel.append(audioNote);audioControls.append(audioSettings);
+    {const savedPerspective=localStorage.getItem('replayAudioPerspective');if(savedPerspective==='player'||savedPerspective==='camera')audioPerspective.value=savedPerspective;}
+    audioPerspective.addEventListener('change',()=>{try{localStorage.setItem('replayAudioPerspective',audioPerspective.value);}catch{}});
+    audioControls.append(audioSettings);
+    // The open panel rises past the timeline's top edge: lift the footer over the resize handle and the stage overlays (the native view is cut by the holes report).
+    audioSettings.addEventListener('toggle',()=>{audioControls.closest('footer').style.zIndex=audioSettings.open?'200':'';});
     const audioEvidence=document.createElement('small');audioEvidence.id='audioEvidence';audioEvidence.style.display='block';audioPanel.append(audioEvidence);
     window.HaloReplayAudioDebug=weaponAudio;
-    audioButton.onclick=async()=>{
+    // The on/off choice is remembered: audio left on in the last run comes back on at the next launch (restoreAudio below).
+    let audioRestorePending=null;
+    const setAudioOn=async on=>{
+      if(audioRestorePending){audioRestorePending();audioRestorePending=null;}
       audioButton.disabled=true;
-      try{if(weaponAudio.enabled)weaponAudio.disable();else {weaponAudio.setTimeline(animatedBeta.actions,medalHud.timeline);await weaponAudio.enable();syncAudio();}}
+      try{if(!on){if(weaponAudio.enabled)weaponAudio.disable();}else if(!weaponAudio.enabled){weaponAudio.setTimeline(animatedBeta.actions,medalHud.timeline);await weaponAudio.enable();syncAudio();}}
       catch(error){audioStatus.textContent=error.message;}
       finally{audioButton.disabled=false;audioButton.setAttribute('aria-pressed',String(weaponAudio.enabled));audioButton.textContent=weaponAudio.enabled?'Mute audio':'Audio: Off';}
+    };
+    audioButton.onclick=()=>{const on=!weaponAudio.enabled;savePreference('audio:on',on);return setAudioOn(on);};
+    const restoreAudio=()=>{
+      if(!savedPreference('audio:on',false)||weaponAudio.enabled)return;
+      // An AudioContext cannot start before the page has had a click or key press; until then wait for the first one.
+      if(navigator.userActivation?.hasBeenActive!==false){void setAudioOn(true);return;}
+      audioStatus.textContent='Audio turns on at your first click';
+      const start=event=>{if(event.target===audioButton)return;void setAudioOn(true);};
+      const events=['pointerdown','keydown'];for(const type of events)window.addEventListener(type,start,{capture:true});
+      audioRestorePending=()=>{for(const type of events)window.removeEventListener(type,start,{capture:true});};
     };
     window.addEventListener('pagehide',()=>weaponAudio.disable());
     window.HaloLocalVisuals?.attach(renderer, map, () => { dirty = true; });
@@ -778,7 +795,7 @@
     // Page overlays that must show over the native view (toolbar menus dropping over the stage, the markup tools): their
     // rectangles, relative to the stage in CSS px, become holes in the host window's region (NativeView.SetPageHoles).
     // Reported whenever a <details> toggles, the page is clicked or keyed, or the stage moves; only changes are sent.
-    const nativeViewOverlaySelectors = ['details.option-one-menu[open] > :not(summary)', '#markupTools:not([hidden])', '#objectiveHud:not([hidden])', '#matchAnalysis:not([hidden])'];
+    const nativeViewOverlaySelectors = ['details.option-one-menu[open] > :not(summary)', '#markupTools:not([hidden])', '#objectiveHud:not([hidden])', '#matchAnalysis:not([hidden])', '.audio-controls details[open] > div'];
     let nativeHolesKey = '', nativeHolesQueued = false;
     function reportNativeViewHoles() {
       if (window.HaloPrototype?.nativeView !== true || typeof window.MCCDesktop?.native !== 'function') return;
@@ -1327,6 +1344,7 @@
        // drops the badge so the note can say what went wrong.
        const detailedLoadPending=animatedBeta.enabled&&showingFallback&&!detailedViewShown&&!animatedBeta.error&&!window.HaloAnimatedPresentation?.visualsError;
        $('stage').classList.toggle('detailed-view-loading',detailedLoadPending);
+       $('stage').classList.toggle('detailed-view-failed',animatedBeta.enabled&&!!animatedBeta.error);
        $('stage').classList.toggle('animated-fallback',animatedBeta.fallback&&(animatedBeta.orbiting||animatedBeta.following));
       const navpointPresentation=window.HaloAnimatedPresentation;
       // The isolated frame's presented clock trails the transport by a tick; its labels follow the presented frame.
@@ -1379,10 +1397,14 @@
     };
     function advanceTransport(){
       const speed=Math.max(0,Number($('speed').value)||0);
-      const value=transport.sample({clock,now:performance.now(),playing:playing&&!document.hidden&&!graphicsPaused,blocked:transportBlocked(),speed,rate,epoch:window.HaloFramePipeline?.epoch??0,audioContext:weaponAudio.enabled?weaponAudio.context:null});
+      const sampledAt=performance.now();
+      const value=transport.sample({clock,now:sampledAt,playing:playing&&!document.hidden&&!graphicsPaused,blocked:transportBlocked(),speed,rate,epoch:window.HaloFramePipeline?.epoch??0,audioContext:weaponAudio.enabled?weaponAudio.context:null});
       playbackController.advance(value);
       dolly?.sync();
-      window.HaloTransport={...transport.last,clock,blocked:transportBlocked()};
+      // at / ticksPerMs: when this clock was sampled (epoch ms) and how fast it runs, for the 3D frame, which applies it a
+      // little later and works out the film time of that moment itself (frame-boot.js liveClock). 0 while the clock is held.
+      // Reaching the last tick pauses inside advance(), which resets the transport: transport.last is null then.
+      window.HaloTransport={...transport.last,clock,blocked:transportBlocked(),at:performance.timeOrigin+sampledAt,ticksPerMs:transport.last?.running&&clock===value?rate*speed/1000:0};
       if(window.HaloFrameTrace?.enabled)window.HaloFrameTrace.record('transport',{clock,playing,blocked:window.HaloTransport.blocked,speed,dirty});
     }
     function syncAudio(){
@@ -1398,7 +1420,7 @@
       let listener=animatedBeta.audioListener;
       if(listenPlayer&&state?.position)listener={position:state.position.map((v,i)=>v+(i===2?.62:0)),forward:playerTimeline(replay.playerInputFrames,state.track).frame(clock,order).direction||state.aim?.direction||[0,1,0],up:[0,0,1]};
       else if(!listener){const m=R.basis(camera),distance=camera.perspective?(camera.safeDistance??camera.distance):Math.max(4,heightOf(overlay)/(camera.scale||10)/2);listener={position:camera.center.map((v,i)=>v+[m[2],m[5],m[8]][i]*distance),forward:[-m[2],-m[5],-m[8]],up:[m[1],m[4],m[7]]};}
-      weaponAudio.update({clock,order,playing:playing&&!document.hidden,holding:transportBlocked(),speed:Number($('speed').value),rate,focusTrack:state?.track.id,focusPlayerId:listenPlayer?selected:null,listener,personal:listenPlayer});
+      weaponAudio.update({clock,order,contextSeconds:transport.last?.smooth?transport.last.seconds:undefined,playing:playing&&!document.hidden,holding:transportBlocked(),speed:Number($('speed').value),rate,focusTrack:state?.track.id,focusPlayerId:listenPlayer?selected:null,listener,personal:listenPlayer});
       if(audioSettings.open&&weaponAudio.enabled)audioEvidence.textContent=`${weaponAudio.sources.size} active sounds · ${weaponAudio.cues.length.toLocaleString()} timed cues · ${Math.round((weaponAudio.stats.decodedBytes||0)/1048576)} MB prepared`;
     }
     // The display loop already advances transport and schedules audio with a
@@ -1407,6 +1429,7 @@
     const audioPump=setInterval(()=>{if(!playing||!weaponAudio.enabled||graphicsPaused||window.HaloGraphicsRecovery?.pending||performance.now()-lastAnimationFrameAt<50)return;try{advanceTransport();syncAudio();}catch(e){pause();playbackDiagnostics.lastError=e.stack||e.message;fail(e.message);}},25);
     window.addEventListener('pagehide',()=>clearInterval(audioPump),{once:true});
     document.addEventListener('visibilitychange',()=>{transport.reset();lastTime=performance.now();weaponAudio.discontinuity();syncAudio();});
+    restoreAudio();
     function frame(now) {
       lastAnimationFrameAt=performance.now();
       if(window.HaloFrameTrace?.enabled)window.HaloFrameTrace.record('parent-raf',{clock,playing,dirty});

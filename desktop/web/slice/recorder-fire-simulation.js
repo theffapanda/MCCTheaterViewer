@@ -382,7 +382,7 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
   const rows=track.inventory,begin=rows[0].key[0]>track.start[0]?rows[0].key[0]:track.start[0];
   let last=-1;for(const k of cmds.keys())if(k>last)last=k;
   let end=track.end?track.end[0]:last+1;
-  for(const v of track.vitality||[])if(v.health&&v.health.value<=0&&v.key[0]>=begin&&v.key[0]<end){end=v.key[0];break;}
+  // The life runs to the track end; a zero health row is not a death (HaloPlayback.animatedFocus).
   if(!(end>begin))return;
   const n=end-begin,slots=new Map(),out={begin,end,slots,shots:[],lags:[],events:[],draws:[],chargeRounds:[],remote},weapons=new Map();// slot -> weapon object state
   const throwBusy=remote?null:recorderThrowBusy(track,cmds,begin,end,tps,defs);out.throws=throwBusy?.throws??[];
@@ -583,7 +583,11 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
     const hand=row&&slot===primary?0:row&&slot===row.secondary&&row.secondary>=0?1:-1;
     // Unit update 0x1803628DC (before the weapon update): +0x174 = analog of hand h.
     if(hand>=0)o.analogCur=analog[hand]??0;
-    const hd=heatDefs.get(o.tagIndex);if(hd&&!o.heatFailure)o.heatFailure=updateWeaponHeat(o.heat,hd,spt);
+    const hd=heatDefs.get(o.tagIndex);
+    // Type 7 overheat exception input: a heat-generating barrel firing (+0x1B1 == 1) or with rounds in its burst
+    // (+0x1B6 > 0, cleared by idle 0x180367D28), as this weapon's previous update left it.
+    if(hd&&o.barrels)o.heat.barrelFiring=hd.barrels.some((b,bi)=>b.heatGeneratedPerRound>0&&(o.barrels[bi]?.state===1||o.barrels[bi]?.shots>0));
+    if(hd&&!o.heatFailure)o.heatFailure=updateWeaponHeat(o.heat,hd,spt);
     // 0x18035FF84: the busy word +0x17E counts down before the hold and the busy read.
     if(o.busy17E>0)o.busy17E--;
     // 0x18036329C: hold expiry copies shadow age and magazines to live.

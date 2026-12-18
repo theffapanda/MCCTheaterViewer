@@ -67,7 +67,6 @@
    if(id===selected)continue;
    const s=states[0],t=s.track;
    if(states.length!==1||!finite(s.position)||s.status==='stale'||s.status==='discontinuity'||s.age>maxGap||!ffa&&!team(t.team)){result.omitted++;continue;}
-   const health=(t.vitality||[]).filter(v=>v.health&&at(v.key,clock,order)).at(-1);if(health?.health.value<=0)continue;
    const ally=!ffa&&t.team===focus.team;
    for(const kind of ally?['allyBias']:['enemyForbid','enemyBias'])result.influencers.push({id,name:t.name,position:s.position,kind,settings:profile.players[kind]});
   }

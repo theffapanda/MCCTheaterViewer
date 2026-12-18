@@ -29,7 +29,7 @@ export class EliteBodyActions {
  }
  layered(base,action,mode){
   const route=this.route(action,mode);if(!route)return null;
-  const frame=actionClipSeconds(action,route.frames/30,route.markers)*30;
+  const frame=actionClipSeconds(action,route.frames/30)*30;
   const weight=actionLayerWeight(action);
   const pose=route.animationType==='Base'?mix(this.evaluator.clone(base),this.evaluator.base(base,route.id,frame),weight):this.evaluator.layer(base,{id:route.id,frame,weight,objectSpaceParents:true});
   const blend=action.blendFrom?bodyActionBlendWeight(action):1;

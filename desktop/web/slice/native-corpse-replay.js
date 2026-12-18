@@ -2,12 +2,14 @@ import * as T from './three.module.js';
 import {createBakeRig} from './ragdoll-bake-core.js';
 import {replicatedCorrectionPlan,haloMatrixFromColumns,deathEntryBlendWeight,blendDeathEntry} from './corpse-ragdoll-gate.js';
 import {SPECIAL_DEATH_IMPULSE,SPECIAL_DEATH_DEFINITION_LIMIT,specialDeathBody,specialDeathDraws,specialDeathImpulse,deathDamageAcceleration} from './special-death-impulse.js';
-export const NATIVE_CORPSE_VERSION='authored-native-corpse-v11';
+export const NATIVE_CORPSE_VERSION='authored-native-corpse-v12';
 // Helper capability for the queue-time replicated object update (57A24/57EA0).
 const NATIVE_CORPSE_REPLICATED_CORRECTION='h3-object-update-57a24-v3';
 // Helper capability for the powered relaxation ragdoll (B25580/B259C0/B251C0/B25B30).
 export const NATIVE_CORPSE_RAGDOLL_RELAXATION='h3-ragdoll-relaxation-v1';
 export const NATIVE_CORPSE_MASS_SCALED_SPIN='h3-mass-scaled-spin-15fb18-v1';
+// Helper capability: a damage push on a live ragdoll (the "damage-push" operation).
+export const NATIVE_CORPSE_DAMAGE_PUSH='h3-damage-push-v1';
 const NATIVE_CORPSE_CONTACT_RESPONSE='h3-surface-material-v1';
 function verifyContactResponse(opened){if(opened.identity?.result?.contactResponse!==NATIVE_CORPSE_CONTACT_RESPONSE)throw Error('Native corpse per-surface contact response unavailable');}
 // The Spartan corpse model is selected by tag name from each map's own PHMO
@@ -419,16 +421,24 @@ export class NativeCorpseBakeCache{
     const root=bindings.find(b=>b.name===rc.rootNode);if(!root||!Array.isArray(rc.rootDefault))throw Error('Replicated correction root body/default unavailable');
     rootLifetime=root.lifetime;rootDefault=rc.rootDefault.length===16?haloMatrixFromColumns(rc.rootDefault):rc.rootDefault;
    }
+   // Hits on the body after its ragdoll exists (special-death-impulse.js corpseDamagePushes). A hit of clock c moves the
+   // body in the step that leaves c, before that step's film update. Hits before the ragdoll start are in the film's
+   // velocity the bodies start with. A helper without the operation leaves them out.
+   const pushStart=p.damagePushes?.startClock,pushes=new Map(),canPush=opened.identity?.result?.damagePush===NATIVE_CORPSE_DAMAGE_PUSH;let lastPush=-1;
+   if(canPush&&Number.isInteger(pushStart))for(const row of p.damagePushes.rows){const tick=row.clock-pushStart;if(tick<0||tick>=horizon)continue;
+    if(!pushes.has(tick))pushes.set(tick,[]);pushes.get(tick).push(row);lastPush=Math.max(lastPush,tick);}
    // A refused selector input (untraced branch) stops further corrections in the
    // helper; the bake stays native and the stop is reported, never a fallback.
+   const appliedPushes=[],pushRoot=bindings.reduce((a,b)=>b.node<a.node?b:a).lifetime;
    const corrections=[];let correctionStopped=null,nativeContacts=0,asleep=false,activityReported=true;
    // After sample s every update of clock <= startClock+s has been applied.
-   const settled=s=>activityReported&&asleep&&(!machines||machines.lastMove<=s)&&(!correctionPlan||!!correctionStopped||correctionPlan.lastClock===null||correctionPlan.lastClock<=rc.startClock+s);
+   const settled=s=>activityReported&&asleep&&lastPush<s&&(!machines||machines.lastMove<=s)&&(!correctionPlan||!!correctionStopped||correctionPlan.lastClock===null||correctionPlan.lastClock<=rc.startClock+s);
    // Steps ticks [from, to); returns the sample count (stops at the first
    // settled sample when `stopAtRest`, independent of execute batching).
    const stepOperations=(start,end)=>{
     const operations=[],kinds=[];
     for(let tick=start;tick<end;tick++){
+     for(const row of pushes.get(tick)??[]){operations.push({op:'damage-push',lifetimes,rootLifetime:pushRoot,value:row.value,spin:row.spin??[0,0,0],limit:row.limit});kinds.push({push:row});}
      for(const u of correctionPlan?.updatesAt(rc.startClock+tick+1)??[]){operations.push({op:'replicated-object-update',lifetimes,rootLifetime,rootDefault,selector:u.selector,update:u.update});kinds.push({clock:rc.startClock+tick+1,key:u.key});}
      for(const op of machines?.operationsAt(tick)??[]){operations.push(op);kinds.push({machine:true});}
      // Bake snapshots carry only stored values; older helpers ignore the option.
@@ -453,6 +463,7 @@ export class NativeCorpseBakeCache{
      }
      for(let i=0;i<results.length;i++){const result=results[i];
       if(kinds[i]?.machine)continue;
+      if(kinds[i]?.push){const row=kinds[i].push;appliedPushes.push({clock:row.clock,order:row.order,speed:result.applied});continue;}
       if(kinds[i]){if(result.applied)corrections.push({clock:kinds[i].clock,key:kinds[i].key,mode:result.mode,error:Math.sqrt(result.errorSquared)});else if(result.refused&&!correctionStopped)correctionStopped={clock:kinds[i].clock,key:kinds[i].key,reason:result.refused};continue;}
       const own=machines?result.bodies.filter(b=>!machines.ids.has(b.lifetime)):result.bodies;
       write(result.bodies,result.tick+1);nativeContacts+=own.reduce((n,b)=>n+(b.contactCount??b.collision?.contacts.length??0),0);
@@ -474,7 +485,7 @@ export class NativeCorpseBakeCache{
      ragdollRelaxation:relaxed?{capability:NATIVE_CORPSE_RAGDOLL_RELAXATION,motors:'authored PHMO motors active (477CD0)',reselections:relaxed.reselections,
       airborneSelection:relaxed.airborneUnresolvedChecks?'unresolved at '+relaxed.airborneUnresolvedChecks+' re-selection checks after 11+ ticks without contact (B23DA0 dead counter not hosted; grounded frames used)':'not reached (no re-selection after 11 ticks without contact)',
       source:relax.source}:'omitted: '+(p.relaxationOmitted??'caller supplied no relaxation inputs')+'; authored motors disabled',
-     initialMotion:p.initialMotion??null,specialDeath,deathAcceleration,jointSnap,activationVelocity:{...activation,rule:'b25ce0 strict float32 squared-speed selection (source-traced); object operand missing'},handoffVelocitySelectionVerified:false,
+     initialMotion:p.initialMotion??null,specialDeath,deathAcceleration,jointSnap,damagePushes:!p.damagePushes?.rows.length?'none':canPush?[...appliedPushes]:'omitted: helper lacks '+NATIVE_CORPSE_DAMAGE_PUSH,activationVelocity:{...activation,rule:'b25ce0 strict float32 squared-speed selection (source-traced); object operand missing'},handoffVelocitySelectionVerified:false,
      replicatedPhysicsCorrection:correctionPlan?{applied:[...corrections],stopped:correctionStopped,explicitUpdates:correctionPlan.count,skipped:correctionPlan.skipped,...correctionPlan.provenance}:typeof p.replicatedCorrectionOmitted==='string'?'omitted: '+p.replicatedCorrectionOmitted:'not-supplied: caller provided no film correction inputs (game options, reason writes, explicit updates)',
      machineBodies:machines?{bodies:machines.bodies.length,keyframed:machines.bodies.filter(b=>b.runtime.motionType===6).length,moving:machines.bodies.filter(b=>b.runtime.motionType===6&&b.runs.length>1).length,objects:[...new Set(p.machineBodies.map(m=>m.id))],skipped:machines.skipped,lastMoveSample:machines.lastMove,
       rule:'authored physics model bodies at the viewer\'s node poses; collision filter 0 (as the map); engine object groups not hosted'}:p.machineBodiesOmitted?'omitted: '+p.machineBodiesOmitted:p.machineBodies?.length?'omitted: helper or world assets without placed-object physics':'none near the corpse',

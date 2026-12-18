@@ -10,6 +10,13 @@ function particleTextureView(base){
  Object.defineProperty(view,'needsUpdate',{configurable:true,set(){}});
  try{view.copy(base);}finally{delete view.needsUpdate;}
  view.version=Math.max(1,base.version);
+ // The image is the base's (one Source), so whether the host holds it is the base's answer too, at any later time: a base
+ // becomes host-owned when its size arrives (preview.js texture()), often after its views exist. A view that kept its
+ // copy-time answer was uploaded by three with a pixel-less image (12-14: 36 texSubImage2D errors a Guardian load).
+ if(!base.isCubeTexture){
+  Object.defineProperty(view,'isExternalTexture',{configurable:true,get:()=>base.isExternalTexture===true,set(){}});
+  delete view.userData.hostTexture;Object.defineProperty(view.userData,'hostTexture',{configurable:true,enumerable:true,get:()=>base.userData?.hostTexture,set(){}});
+ }
  return view;
 }
 

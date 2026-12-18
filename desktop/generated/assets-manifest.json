@@ -3,16 +3,16 @@
   "assetCount": 10991,
   "physicalAssetCount": 8355,
   "mapCount": 27,
-  "extractedBytes": 1505714685,
-  "archiveBytes": 885814455,
-  "archiveSha256": "d06d79b6521937828083c098d2b3d72e5fb7206ff94ccbdc3604022170504e90",
-  "uniqueExtractedBytes": 1362058343,
+  "extractedBytes": 1505714745,
+  "archiveBytes": 894295804,
+  "archiveSha256": "3d77b59c064e43af80bdbc51a0582b2fe2a3738280b03254e7cedefdeaddcb94",
+  "uniqueExtractedBytes": 1362058403,
   "localBitmapCount": 2324,
   "files": [
     {
       "name": "animated-beta.js",
-      "bytes": 103303,
-      "sha256": "5856c9b9b67bebf8ef7a0b606391d842371113b73bdddf460b4ac8d9fe0a6df7",
+      "bytes": 102208,
+      "sha256": "a98b36db1d1a754ffc1eb3761b7ff79479c26ce1167e8ffed5464e230d8b0cd3",
       "archivePath": "animated-beta.js"
     },
     {
@@ -3185,8 +3185,8 @@
     },
     {
       "name": "app.js",
-      "bytes": 142520,
-      "sha256": "2d156ed440b02f945844d998a7b10eed4b56a4f9c719186ed9335b0125e883c6",
+      "bytes": 144565,
+      "sha256": "bef3383888205203f77087f6cc845e22268d2bc3084dc9c35ac0f108e70c9b05",
       "archivePath": "app.js"
     },
     {
@@ -27923,8 +27923,8 @@
     },
     {
       "name": "decoder-worker.js",
-      "bytes": 7079136,
-      "sha256": "8f206981a88660034ec268985804d926720e79b8eb562109565e8defd009b7bd",
+      "bytes": 7084921,
+      "sha256": "00a24f8ef5ecaf8bc8d82954ecdcd4445b1840e191525cdc5af1a0db1750a5d7",
       "archivePath": "decoder-worker.js"
     },
     {
@@ -27972,7 +27972,7 @@
     {
       "name": "extractor/MCCSceneExtractor.dll",
       "bytes": 1438720,
-      "sha256": "b8ee6feaa657a5f6fd359a46d62d6e067483801392f1326632e0d0c1386fee61",
+      "sha256": "d3bfe1ce5fb9ec94edf95c8218d0fa0c3ee5cd8e583782737922b632621091e3",
       "archivePath": "extractor/MCCSceneExtractor.dll"
     },
     {
@@ -28037,8 +28037,8 @@
     },
     {
       "name": "extractor/source.zip",
-      "bytes": 1198173,
-      "sha256": "fe9db8782823c814683f253734b4a30a3bdd0c89486d0d758bd0eb1dfb325fd9",
+      "bytes": 1198233,
+      "sha256": "8ccd85cda25e68b3cc437b07d992956cee114cdc0b774c59aa4813180292d9a9",
       "archivePath": "extractor/source.zip"
     },
     {
@@ -28294,12 +28294,6 @@
       "archivePath": "halo3-bsp-collision.js"
     },
     {
-      "name": "halo3-caster-vertices.js",
-      "bytes": 2143,
-      "sha256": "c9e94bd6cd86a7ae44f2d698df246b7fa1f69b744cbf8467f5eb296f18b4e3d1",
-      "archivePath": "halo3-caster-vertices.js"
-    },
-    {
       "name": "halo3-exposure.js",
       "bytes": 11828,
       "sha256": "d7f377af0a6f2fc49b3f11b2a10ce556f07ee9be26e78133244947dba45687bd",
@@ -28355,8 +28349,8 @@
     },
     {
       "name": "halo3-playback-probes.js",
-      "bytes": 21996,
-      "sha256": "69d5fafd88001d4d53ea6a77c66445b4a74c3d7438e916f616b7762d0ab3eb23",
+      "bytes": 23162,
+      "sha256": "9ce9f2dfd497306170455528fc04bc669ebd71394b355b8e4a45ec540850c78a",
       "archivePath": "halo3-playback-probes.js"
     },
     {
@@ -28367,8 +28361,8 @@
     },
     {
       "name": "halo3-postprocess.js",
-      "bytes": 62597,
-      "sha256": "e43ddcc0dbe29c3994fc1c996492f234082d868d99db2783f56ea55ce5f45c89",
+      "bytes": 35548,
+      "sha256": "876ed44790de83006a9da9af3001d433dd5ce7677f8332ebccda29b41827af71",
       "archivePath": "halo3-postprocess.js"
     },
     {
@@ -28376,12 +28370,6 @@
       "bytes": 11537,
       "sha256": "7bb20002382f26e20646cdef891ca694a0f0d34bee599dabf22266f255fc6f2c",
       "archivePath": "halo3-probes.js"
-    },
-    {
-      "name": "halo3-projected-shadows.js",
-      "bytes": 8397,
-      "sha256": "1c50324f26f0378f4e6b4cacde7d2286ec42d19f902a66eefebd4953687260a0",
-      "archivePath": "halo3-projected-shadows.js"
     },
     {
       "name": "halo3-quantization.js",
@@ -28396,34 +28384,10 @@
       "archivePath": "halo3-scene-query.js"
     },
     {
-      "name": "halo3-shadow-caster-pass.js",
-      "bytes": 10867,
-      "sha256": "9a32890cfdf3509ee6b4c02e860d2956852cc03ca40b270ba9a3ed74f24486d8",
-      "archivePath": "halo3-shadow-caster-pass.js"
-    },
-    {
       "name": "halo3-shadow-casters.js",
       "bytes": 13744,
       "sha256": "9da0adee9d32daebb829f60b8021b3eff08d125034e470496e1a97b71f63052c",
       "archivePath": "halo3-shadow-casters.js"
-    },
-    {
-      "name": "halo3-shadow-receiver-pass.js",
-      "bytes": 7814,
-      "sha256": "6297befa8f1cef32fa387b5954862a0f5fa1fe20a30efabd84910ddbb94f436a",
-      "archivePath": "halo3-shadow-receiver-pass.js"
-    },
-    {
-      "name": "halo3-shadow-receiver.js",
-      "bytes": 5503,
-      "sha256": "0b2323c9383457defd2d4d65ec45317057932a2208a477afb35fc833c311b4c6",
-      "archivePath": "halo3-shadow-receiver.js"
-    },
-    {
-      "name": "halo3-shadow-volume-pass.js",
-      "bytes": 6699,
-      "sha256": "8c61a104c43cfbb4073ec73be6d2777fef9c008b4c1b2f63379e7b93eea338ef",
-      "archivePath": "halo3-shadow-volume-pass.js"
     },
     {
       "name": "halo3-shadow-volume.js",
@@ -28463,20 +28427,20 @@
     },
     {
       "name": "home.css",
-      "bytes": 12020,
-      "sha256": "3deb34aac4b414306a117852027aee973a88b3fac75da5a4ad8d8afb03e4a2ac",
+      "bytes": 12680,
+      "sha256": "fdfbac19e7d9150c001198c79fa17ba07d05fd400526ac78c7618f58050a69b8",
       "archivePath": "home.css"
     },
     {
       "name": "home.html",
-      "bytes": 4968,
-      "sha256": "2d6e3770ba9a2bec72fc868586371b919e9c41fbbbe72b391c090807c6a6b4e4",
+      "bytes": 5148,
+      "sha256": "480c8b70c6787bd133afb259d2287ea568ae076e020a261ca356c593615b54fa",
       "archivePath": "home.html"
     },
     {
       "name": "home.js",
-      "bytes": 9434,
-      "sha256": "ef23a8a86890ed3ec691819f2f49d27a7eaa1c244c5d3be09311a8f9a8c3a363",
+      "bytes": 12113,
+      "sha256": "ecaf09fd6742546cc4a031d4821181487019f8146ec268f069e2e48f931f03af",
       "archivePath": "home.js"
     },
     {
@@ -28487,8 +28451,8 @@
     },
     {
       "name": "index.html",
-      "bytes": 30024,
-      "sha256": "0e87f8ecb1fc762f7257e5f4fc1ff8497b75389b21ec4a7a1fa895cc093c10f2",
+      "bytes": 29736,
+      "sha256": "bcdc2ac201c7adcc5703e49e0d8b7e6dc3c5eb13c901c69334917902ad0fdca3",
       "archivePath": "index.html"
     },
     {
@@ -28499,8 +28463,8 @@
     },
     {
       "name": "library.js",
-      "bytes": 25147,
-      "sha256": "4fe5b30a56d0ad296acfcbcab299edfe38224e3ce00da4a7d09a4a9361512496",
+      "bytes": 25419,
+      "sha256": "6fd00fe31863f230b3d996e6d049cd6df25cf04148a8c1d548c49a59c9374ffa",
       "archivePath": "library.js"
     },
     {
@@ -28511,14 +28475,14 @@
     },
     {
       "name": "local-scene.js",
-      "bytes": 465229,
-      "sha256": "e806dd0c853654b2f66cd9755103255168f896e1b91f35ab520e230ec41c630a",
+      "bytes": 452952,
+      "sha256": "2c1e695defb2ba5d47f2b5f6e85eac18d5ff11f25737874097fbde762d6fbc22",
       "archivePath": "local-scene.js"
     },
     {
       "name": "local-visuals.js",
-      "bytes": 18593,
-      "sha256": "78ebf5a41b048d9ef037ae575701892389ce572cccdcd3991f0accce70e0e4e8",
+      "bytes": 18793,
+      "sha256": "6963b5bbadbb2958ee435b491cbc64eaf0881bc7bef59d156c8bf91fed61236d",
       "archivePath": "local-visuals.js"
     },
     {
@@ -28691,14 +28655,14 @@
     },
     {
       "name": "native-physics/NativePhysics.dll",
-      "bytes": 244224,
-      "sha256": "b7a56e7c2dba8a37f072dd8fc2aa871c284bbbb453112d7ff40469e8bfdd86c8",
+      "bytes": 245760,
+      "sha256": "bd023cb8110856467cd1c3e7ba836c4a40917c2ada582dc5d3dfa4c131cbb57b",
       "archivePath": "native-physics/NativePhysics.dll"
     },
     {
       "name": "native-physics/NativePhysics.exe",
       "bytes": 156160,
-      "sha256": "2d82c40dfb8863cc9f5955bab5e21ef5dea3b3898abbdbcfe8d741117a2d704e",
+      "sha256": "6260de0e0be2920ef9c0e704f45da1188f220f49b54a25f90f670e2808e23b1b",
       "archivePath": "native-physics/NativePhysics.exe"
     },
     {
@@ -32243,8 +32207,8 @@
     },
     {
       "name": "playback-transport.mjs",
-      "bytes": 1085,
-      "sha256": "6d705ae4c62f6f742fbd7c944ba603428c80e9008b3ceec419589c9075ef4593",
+      "bytes": 2651,
+      "sha256": "cfda76660b1f08a9741d4e687f65835210209d3426b63be8baf547a610a86f2b",
       "archivePath": "playback-transport.mjs"
     },
     {
@@ -32765,8 +32729,8 @@
     },
     {
       "name": "replay-audio.js",
-      "bytes": 166174,
-      "sha256": "49b377f87343657f61f87ca8d3a739718ff76815485b4d64dbf2ad25cd5b740a",
+      "bytes": 166471,
+      "sha256": "3cdfcac574806b70c9ec39d293951c629f4802505cb68b4f3f5d4b700c3b329c",
       "archivePath": "replay-audio.js"
     },
     {
@@ -32795,8 +32759,8 @@
     },
     {
       "name": "slice/animations.js",
-      "bytes": 63699,
-      "sha256": "0d990d03c46c7c8988aae9abaa9662cf41115a2dd139e23973bd23c87827007d",
+      "bytes": 63396,
+      "sha256": "5ae288d8b9c9ffe8e335d040994290ef07582168d7566d859a2da48dd3c5d04f",
       "archivePath": "slice/animations.js"
     },
     {
@@ -59765,8 +59729,8 @@
     },
     {
       "name": "slice/authored-lighting-playback.js",
-      "bytes": 45446,
-      "sha256": "4764b7c53b58420e82ce2d8d433ad87c658dade172995cffef7535f050840451",
+      "bytes": 49386,
+      "sha256": "ca8392b23733ddb7a0639945f4339d831a56a2017553d881d6e17aa578155236",
       "archivePath": "slice/authored-lighting-playback.js"
     },
     {
@@ -59789,8 +59753,8 @@
     },
     {
       "name": "slice/death-camera.js",
-      "bytes": 19797,
-      "sha256": "e3749c77d2d90ddc51c34154b262a525b616af3cd85a0fc24fd5d768b4ab3a07",
+      "bytes": 21033,
+      "sha256": "224a38604cfef353003fd6542d8f0cd7b0487861dbf20d1951cec24b169cb405",
       "archivePath": "slice/death-camera.js"
     },
     {
@@ -59801,8 +59765,8 @@
     },
     {
       "name": "slice/effect-preparation.js",
-      "bytes": 6305,
-      "sha256": "63c7425947be538113b30b15d315d154f772cd7402a8be256d873a7cdbda2633",
+      "bytes": 7642,
+      "sha256": "e8c78acdf1a75a3aa489c92b79b7319168449893d1e85d4dddc58693e0fef733",
       "archivePath": "slice/effect-preparation.js"
     },
     {
@@ -59843,14 +59807,14 @@
     },
     {
       "name": "slice/equipment-particles.js",
-      "bytes": 29752,
-      "sha256": "d8c48ad5824df5ab73f85b8f631df5ea386bb4b01d8d6906c683f68055bff0dc",
+      "bytes": 30025,
+      "sha256": "f100e9568547b936f79d78868ab78b24a12aa610670cf7a0abcc4bf5c78c67cb",
       "archivePath": "slice/equipment-particles.js"
     },
     {
       "name": "slice/equipment-scene.js",
-      "bytes": 47779,
-      "sha256": "bb2c8d00107080d2c1291b6a3fc2dbceb4a9db894a3270eb08a6dc2063bfae53",
+      "bytes": 48367,
+      "sha256": "d06f9f679b93ae4c8e62cc5aa62b89fda5829f2b7765d00b3b64912ee84b26d9",
       "archivePath": "slice/equipment-scene.js"
     },
     {
@@ -59867,8 +59831,8 @@
     },
     {
       "name": "slice/grenade-effects.js",
-      "bytes": 38602,
-      "sha256": "ce0867eac567664a44934eb9012487550f2d819b046a8a8bafab611c4f40924f",
+      "bytes": 42088,
+      "sha256": "3ecf04e604f967378773365ff7c4aa449b604cc6d3caaec540de9eed8acfd185",
       "archivePath": "slice/grenade-effects.js"
     },
     {
@@ -59885,8 +59849,8 @@
     },
     {
       "name": "slice/hud.js",
-      "bytes": 119397,
-      "sha256": "761a1a33f2fe8cb31931686872f421397e0387daf987e1bbc32f340048ede0e4",
+      "bytes": 121612,
+      "sha256": "e5ca9b42979e9a17ee6860a8aa68bc466e7fe2161276224572924d1399c85637",
       "archivePath": "slice/hud.js"
     },
     {
@@ -59909,8 +59873,8 @@
     },
     {
       "name": "slice/local-world.js",
-      "bytes": 24966,
-      "sha256": "5d4e1c812a611897271dc18964522060044b306303fdf835ce400618f95e3a38",
+      "bytes": 24851,
+      "sha256": "da8608d46056f6e5bd200fc90dca129eb9de98ea4111bbc110ddd41adad67678",
       "archivePath": "slice/local-world.js"
     },
     {
@@ -59969,8 +59933,8 @@
     },
     {
       "name": "slice/native-beam-effects.js",
-      "bytes": 10419,
-      "sha256": "2fb8eda0416085cd10a460fca0044bdc322684c6729098292f43203ae54fdd81",
+      "bytes": 10939,
+      "sha256": "db5779390d7967421fe84242f1140ccbcd6c85a36086250059314bab53c3a123",
       "archivePath": "slice/native-beam-effects.js"
     },
     {
@@ -60047,8 +60011,8 @@
     },
     {
       "name": "slice/native-corpse-replay.js",
-      "bytes": 54478,
-      "sha256": "b54a8cc14071711c6dd5750bc03e781f3e1d4fe1f62144790e28c1836ee4a840",
+      "bytes": 55908,
+      "sha256": "b2ce67fb680b71a9f5f5d608d26b49bc9336fef0cb969962d47144a2eeb7983b",
       "archivePath": "slice/native-corpse-replay.js"
     },
     {
@@ -60149,8 +60113,8 @@
     },
     {
       "name": "slice/native-object-lighting.js",
-      "bytes": 177248,
-      "sha256": "5e5a659361a368933c12ddfac77b0f6b884a99739e2f6fda8a77cb821c64d39b",
+      "bytes": 150112,
+      "sha256": "e01b6a2b46926e124ff57732b4d4ccdcd0dd013411ffda76f1382737ecf8f561",
       "archivePath": "slice/native-object-lighting.js"
     },
     {
@@ -60173,8 +60137,8 @@
     },
     {
       "name": "slice/native-particle-material.js",
-      "bytes": 12879,
-      "sha256": "8b030671bfe00ec6b41723604ca74129bd86de8dd6f7433192643493e0672e10",
+      "bytes": 13557,
+      "sha256": "b20062246192ad27f218d72943d555063f157fe4e084df7fa0e0b6812e5dea2d",
       "archivePath": "slice/native-particle-material.js"
     },
     {
@@ -60209,8 +60173,8 @@
     },
     {
       "name": "slice/native-shot-effects.js",
-      "bytes": 26528,
-      "sha256": "300726dd04fdb4cce1be7823cc35cd5c68b4124bb8c0519ecc64a4c35a5515b8",
+      "bytes": 27274,
+      "sha256": "215d498f947e8803044ffd2980c82e739f3114db295b1f8a8b45ec1793a1ecd4",
       "archivePath": "slice/native-shot-effects.js"
     },
     {
@@ -60263,8 +60227,8 @@
     },
     {
       "name": "slice/native-world-pass.js",
-      "bytes": 80798,
-      "sha256": "9b81ed0b8223d7e034499710cbca36bee57a45a9b8b256c2910dfe24b6fa1607",
+      "bytes": 77685,
+      "sha256": "3e774640938c4240af403d91ee862f534b6b724ce965c8d1c376b0b9acbbc4ec",
       "archivePath": "slice/native-world-pass.js"
     },
     {
@@ -60299,8 +60263,8 @@
     },
     {
       "name": "slice/particle-resource-identity.js",
-      "bytes": 864,
-      "sha256": "67d4db86fec56acc77df664f6b9da5a2ac795075d3b1f23c6178af7a064e8d05",
+      "bytes": 2329,
+      "sha256": "321f40fde3c0214aae1ed94c2cc83ea5b165e37ecd5262f66b0a92396521fc0f",
       "archivePath": "slice/particle-resource-identity.js"
     },
     {
@@ -60335,14 +60299,14 @@
     },
     {
       "name": "slice/preview.js",
-      "bytes": 556611,
-      "sha256": "4d24aa22499e17852b76664a74ffa7fd6498aef9f1ab11a7cf3d919758a9e13e",
+      "bytes": 562471,
+      "sha256": "489a1cc4db013ea9d0f52fbeedaff0adf4ac4a00b1b31cba90ed87d8cb1c0c45",
       "archivePath": "slice/preview.js"
     },
     {
       "name": "slice/projectile-effects.js",
-      "bytes": 6022,
-      "sha256": "cdda661c0b9b70d81b87f70778cc5e19e07e9750ddfadc67f8be17752ad130a8",
+      "bytes": 6146,
+      "sha256": "ba60f0a35c0c36545439f6ba12b08d4effc265dfa320012f7bfda9a8a0f02faa",
       "archivePath": "slice/projectile-effects.js"
     },
     {
@@ -60383,8 +60347,8 @@
     },
     {
       "name": "slice/recorded-beam-state.js",
-      "bytes": 15426,
-      "sha256": "e96d92fa2260b89d5e69115fb8efdc4af686be4efcec36d58d5a56e68f86489f",
+      "bytes": 19171,
+      "sha256": "05b997978e4dcf496263b64d2590a6f23ecff65d9bc16fd759ae8c9165d6d1aa",
       "archivePath": "slice/recorded-beam-state.js"
     },
     {
@@ -60401,8 +60365,8 @@
     },
     {
       "name": "slice/replay-overlays.js",
-      "bytes": 40063,
-      "sha256": "19b70cf6a9b5f44edcae34437e1597660910d254ff2caf750df79995d704d192",
+      "bytes": 40149,
+      "sha256": "db74110cf104d5204e62a7d78a7d4b3c926f9e85eb45e4fbe819076a61b1a729",
       "archivePath": "slice/replay-overlays.js"
     },
     {
@@ -60413,8 +60377,8 @@
     },
     {
       "name": "slice/scope-hud.js",
-      "bytes": 12602,
-      "sha256": "374b9c49ab6e8d629e5b4fdfac753248dcbacadc579370fd8944136a9865839f",
+      "bytes": 15593,
+      "sha256": "ab2b60d5985f9cd63781f0d4ab9502e2cc1145cca646ce5ed634bbfe1f1448fb",
       "archivePath": "slice/scope-hud.js"
     },
     {
@@ -60497,8 +60461,8 @@
     },
     {
       "name": "slice/viewer-exposure-state.js",
-      "bytes": 8072,
-      "sha256": "3467ee9b26a60ce7c3a6b86a148aef9e5c4d6e8cc7dbe801964b6407790c2f75",
+      "bytes": 9070,
+      "sha256": "ecb095b40569f10e389c014f6bd95156a36b155b994f6e9eeb73e98c0b1b144d",
       "archivePath": "slice/viewer-exposure-state.js"
     },
     {
@@ -60515,20 +60479,20 @@
     },
     {
       "name": "spawn-influence.js",
-      "bytes": 11729,
-      "sha256": "3272a18149ffaf87d61d0b92e9f22d7a060a14f20f3ad633d7a1b99d125a273d",
+      "bytes": 11608,
+      "sha256": "ce233a8e4533ff4e34adbe56055ec704ba7f7d4d8c7503e20509858b06cbbe4b",
       "archivePath": "spawn-influence.js"
     },
     {
       "name": "spawn-prediction.js",
-      "bytes": 10119,
-      "sha256": "bc0aaf604e26b9b02b6f8af39899a4cec6c7e5ea2c5805e6e676a8f7b04717c6",
+      "bytes": 10021,
+      "sha256": "3dc89d6a9bc051b66a8ba768efc89bb7a24d82fe507b7d4748e9c12ad37410a4",
       "archivePath": "spawn-prediction.js"
     },
     {
       "name": "state.js",
-      "bytes": 17510,
-      "sha256": "3a767c240961dab3fbfba0417311dfc468a1c2cecbb271635c005ae2955dae32",
+      "bytes": 17786,
+      "sha256": "9bc9f4106dd13abea63748bc2c07675ef268a24da0826468ddd98d1d3d2d73c6",
       "archivePath": "state.js"
     },
     {
@@ -60569,8 +60533,8 @@
     },
     {
       "name": "vehicles.js",
-      "bytes": 8910,
-      "sha256": "27f73e5712acbe23eba9c81a10296cfa111d05355cd3f185ff70589c096af6d6",
+      "bytes": 9529,
+      "sha256": "2c03f0aec58fb8af44663d7ddba359e49ba0effe3dbd5542fb975e88b1f81bb8",
       "archivePath": "vehicles.js"
     },
     {
@@ -61907,8 +61871,8 @@
     },
     {
       "name": "slice/missile-pod-effects.js",
-      "bytes": 3257,
-      "sha256": "10552ff043406e7e0f6983868794e38514187fa117c2bdf08972438d6c29695c",
+      "bytes": 3585,
+      "sha256": "63255304440a52e5cfdbf1138d4c781d6e6f86cde51cd8d935fec0138ebdd9e3",
       "archivePath": "slice/missile-pod-effects.js"
     },
     {
@@ -66071,8 +66035,8 @@
     },
     {
       "name": "slice/projectile-light-volumes.js",
-      "bytes": 12122,
-      "sha256": "bd802f402d1bfc2090b079c467af6e6a152dabaf44aa81b9b0b8b9177cc68d05",
+      "bytes": 12315,
+      "sha256": "398ace87145fd8dc015db3eb5097f04df6c74f6ab808e5b54f7c946390257134",
       "archivePath": "slice/projectile-light-volumes.js"
     },
     {
@@ -66767,20 +66731,20 @@
     },
     {
       "name": "slice/native-impact-effects.js",
-      "bytes": 23066,
-      "sha256": "82495e09a9bae9fc0c13ff902f030c64e60fce40904caae7f84ba2b6b43af1a6",
+      "bytes": 23447,
+      "sha256": "58e6c74dc0ac0252f5da188b62eeed02053e0cdf78f78465dba0a73d5845556e",
       "archivePath": "slice/native-impact-effects.js"
     },
     {
       "name": "slice/native-impact-scene.js",
-      "bytes": 50920,
-      "sha256": "c9f84f6067dbc0826eb709b828e363bd7304bee94aaee4023f37fb0d48e83134",
+      "bytes": 51139,
+      "sha256": "eb2e303ebd51e34dfaae5c1121f850ec67a1777044e25407a5753f609352e256",
       "archivePath": "slice/native-impact-scene.js"
     },
     {
       "name": "slice/native-firing-effects.js",
-      "bytes": 6185,
-      "sha256": "cb9e8c08093b6e3ec4269cfae1ee22155e51cc8a2f1855b2a205d0417b0a43b8",
+      "bytes": 6192,
+      "sha256": "7367099ea3d08e79d4d23904a9dc52233adbd2243961cdc644322a2fa6677e6c",
       "archivePath": "slice/native-firing-effects.js"
     },
     {
@@ -67102,12 +67066,6 @@
       "archivePath": "match-analysis-data.js"
     },
     {
-      "name": "slice/native-shadow-casters.js",
-      "bytes": 11088,
-      "sha256": "37fdb9e324c064417ff82b165d5ae0f3dfc343c638551446b927f1aadb21bf0a",
-      "archivePath": "slice/native-shadow-casters.js"
-    },
-    {
       "name": "slice/native-accepted-state.js",
       "bytes": 8938,
       "sha256": "4a81e99100555d747a48d1da1b9e656f0c6fae89e65d975ded5f65c6e7f6de4c",
@@ -67415,8 +67373,8 @@
     },
     {
       "name": "slice/native-object-hit-scene.js",
-      "bytes": 21902,
-      "sha256": "7bdac004a621c9793b55119be97d6732f23e288271ee9119c87080c1be66bdcc",
+      "bytes": 21947,
+      "sha256": "6d5999fa77652c88448336058f83b8902cefd2810e6fe6e37bbdccf1b3929c94",
       "archivePath": "slice/native-object-hit-scene.js"
     },
     {
@@ -67835,32 +67793,32 @@
     },
     {
       "name": "slice/native-weapon-heat-state.js",
-      "bytes": 11732,
-      "sha256": "be6126ac7d9356514e0f52b9d57f08f0339521d16b8b544327453e336aa362f3",
+      "bytes": 12087,
+      "sha256": "7eeb9259c16a1135514505b557051ddc3e2b229b6d15e2b67e375a5d3b0c0bbb",
       "archivePath": "slice/native-weapon-heat-state.js"
     },
     {
       "name": "halo3-patchy-fog.js",
-      "bytes": 17754,
-      "sha256": "7835994027846e405f4a7684b54cfaa3e894e5ce0bf032b559cfc507b05122c7",
+      "bytes": 12834,
+      "sha256": "7e681cd1facbe98a8e8e371cbb0037608edfe4d20064dedf2645b87b32083ab5",
       "archivePath": "halo3-patchy-fog.js"
     },
     {
       "name": "slice/area-screen-effects.js",
-      "bytes": 5941,
-      "sha256": "283bb8040a95521dc787a616a16e3845fc12c4295fc4401324d1877cdfc67224",
+      "bytes": 6639,
+      "sha256": "0646ce9baa4357a8ab4beb9a8c89110c47da5387a16ef5b28da6084235f454b0",
       "archivePath": "slice/area-screen-effects.js"
     },
     {
       "name": "slice/recorder-fire-simulation.js",
-      "bytes": 73846,
-      "sha256": "58f1bb1bfec7ffcba86f27b46c82bbeba2ed925ecde7e88db37bb4674b55a90e",
+      "bytes": 74182,
+      "sha256": "f6095dbc0bb35b31159646e17213a96ee86f231169d18a330b6fd892d5b47282",
       "archivePath": "slice/recorder-fire-simulation.js"
     },
     {
       "name": "slice/screen-effect-sources.js",
-      "bytes": 7084,
-      "sha256": "386b8ee22f4a5bc21ba992def38b060cf5f2c34dbc5831e7baba2958935bbb94",
+      "bytes": 8605,
+      "sha256": "698b0d5a40d687718592e2888ebf61a802e2b12bcc40dbf0b8202b34eb4895fa",
       "archivePath": "slice/screen-effect-sources.js"
     },
     {
@@ -67895,8 +67853,8 @@
     },
     {
       "name": "slice/lens-flares.js",
-      "bytes": 39430,
-      "sha256": "9197d57428f42b9776b76dd990dff03688e777f4ed6db9db51f9e7b252d9b233",
+      "bytes": 20319,
+      "sha256": "d51efbd16742147005688bd1087c0a5395a95407b297cba86027a49c3d65d454",
       "archivePath": "slice/lens-flares.js"
     },
     {
@@ -67913,8 +67871,8 @@
     },
     {
       "name": "slice/native-map-shot-hits.js",
-      "bytes": 10355,
-      "sha256": "e7ac7fd31b11858426e3137374951f026777965dcc0609fdb458701c48314e21",
+      "bytes": 10389,
+      "sha256": "083b89e6f2ba8164b752e1c8838c8ba4ef9d26ece6e9a21a89c4d2b2a36e63c5",
       "archivePath": "slice/native-map-shot-hits.js"
     },
     {
@@ -68063,8 +68021,8 @@
     },
     {
       "name": "launcher.js",
-      "bytes": 4465,
-      "sha256": "c613ce654171aed1f9f3d9ee70654885c810923b857cfeaf35c5a203f1fbf1e3",
+      "bytes": 4556,
+      "sha256": "ae7f992fce1d0b9321cb5c1e2d38ea1aeee99ac573a970161375c143f6ec1b40",
       "archivePath": "launcher.js"
     },
     {
@@ -68345,8 +68303,8 @@
     },
     {
       "name": "slice/projectile-detonations.js",
-      "bytes": 4614,
-      "sha256": "cc59cfa327a7f010367017858899a6cb67ff4bd6ad5a1d259d0b05d6ba93cf7a",
+      "bytes": 4951,
+      "sha256": "34f274c3484ed8ad0e84bba7bafb7086727827cc04b78d627949863a808390f8",
       "archivePath": "slice/projectile-detonations.js"
     },
     {
@@ -75251,8 +75209,8 @@
     },
     {
       "name": "slice/elite-body-actions.js",
-      "bytes": 3391,
-      "sha256": "8fe1cb1cba7ab3fc37333ef805a47c5ae0a17c3e98c0c83c220395c584501207",
+      "bytes": 3377,
+      "sha256": "2d10761106f4fbeeac5cfd11858d065e557b4026e7e38d3300d6acb5e648b833",
       "archivePath": "slice/elite-body-actions.js"
     },
     {
@@ -75269,14 +75227,14 @@
     },
     {
       "name": "slice/object-response-effects.js",
-      "bytes": 11771,
-      "sha256": "a1f45064bfca9d00e86501dea30008d2ee88b91923676494fa28d798d6f12441",
+      "bytes": 12302,
+      "sha256": "72cfc3e8ba4910aade489298bd7c4b0540d4fe4a10acc00e9c5d1e0322abbc0e",
       "archivePath": "slice/object-response-effects.js"
     },
     {
       "name": "slice/native-object-response-scene.js",
-      "bytes": 10786,
-      "sha256": "62526538aa5daa3fbef3f7fa34b181b51ec9b780efa65c2c6eff7c67b2873ce9",
+      "bytes": 10777,
+      "sha256": "e78194bd259667650b98959c9fac68694cfeedeff82e81458d7f950342629341",
       "archivePath": "slice/native-object-response-scene.js"
     },
     {
@@ -77825,8 +77783,8 @@
     },
     {
       "name": "slice/native-player-motion.js",
-      "bytes": 60785,
-      "sha256": "c081c8f4dd04d132816435e7e1ef9a35b0b4ce2f8e9ff5d53038c3f0182cd723",
+      "bytes": 64088,
+      "sha256": "40b78e3c18389e52c2b69b34eab9c0ca7460b29d586155a95dba7706e4d1b8f4",
       "archivePath": "slice/native-player-motion.js"
     },
     {
@@ -77855,20 +77813,20 @@
     },
     {
       "name": "frame.html",
-      "bytes": 4847,
-      "sha256": "b93e0dacf5c2ad19d2f5e428ecaef9032b7213f4da1669c184c318ae84f78008",
+      "bytes": 4504,
+      "sha256": "6fc25a3f2012f096585291e2e261ff3c0028c9c4b9a9db5e322502a11280444f",
       "archivePath": "frame.html"
     },
     {
       "name": "frame-boot.js",
-      "bytes": 55343,
-      "sha256": "6effd3b030ec9397b93bab737f5d19a2bb0eaf8cdde179eed15b217031d1d195",
+      "bytes": 57933,
+      "sha256": "1a4ff7e6c00646021eb76d7ead0b373a34cddee52576150e95f42be873b5f5a3",
       "archivePath": "frame-boot.js"
     },
     {
       "name": "animated-beta-client.js",
-      "bytes": 36938,
-      "sha256": "1ec3237b507577134b3b423d2d7d6c547474d83f11dc133815e004960ba63709",
+      "bytes": 23949,
+      "sha256": "6fe83997631d91042af7caca73ae47272721803780399cb1630dc7862c9c6d11",
       "archivePath": "animated-beta-client.js"
     },
     {
@@ -77879,8 +77837,8 @@
     },
     {
       "name": "frame-sim-worker.js",
-      "bytes": 13266,
-      "sha256": "71a2ae21bf668742aa13bc50c73549fd2c557bd117bdb9e9c6ddf72c21d7e46b",
+      "bytes": 14375,
+      "sha256": "eb5f5b66f42449fada440a8e915adc6d30f6678f0092451ff6305f91449189a9",
       "archivePath": "frame-sim-worker.js"
     },
     {
@@ -77891,20 +77849,20 @@
     },
     {
       "name": "frame-composer-host.js",
-      "bytes": 22736,
-      "sha256": "d8c1b2ee781b60fc319fc9faa9f614776894b72d95dc81a59e2fd3ab84dcc250",
+      "bytes": 24410,
+      "sha256": "b89a9d020a3addfd88e2e71d7ffe35dec3aa3592824f17b0d0d405d7733e964d",
       "archivePath": "frame-composer-host.js"
     },
     {
       "name": "slice/actor-pose.js",
-      "bytes": 94067,
-      "sha256": "a781392b16f0865350ce9cf74653e05650e9d7434001f4101276619c026bdf65",
+      "bytes": 102713,
+      "sha256": "779a6d1bd592b907203eb93e979d3e766f14c5180d7da6a4a0276a2649d287ca",
       "archivePath": "slice/actor-pose.js"
     },
     {
       "name": "slice/actor-pose-host.js",
-      "bytes": 26460,
-      "sha256": "14a67d6eb7de75dfc4eff75c168024a4a2d4294f251de8a2e8003e50563bb8d1",
+      "bytes": 28554,
+      "sha256": "71e0fe98364810d5ea78e9d6f106e831d67fafdf83e5caeb4e757a4cce0e4c69",
       "archivePath": "slice/actor-pose-host.js"
     },
     {
@@ -77921,8 +77879,8 @@
     },
     {
       "name": "slice/particle-rows.js",
-      "bytes": 16239,
-      "sha256": "2b640ea35c5a25af228284e0b76144e07692eb454f571b141e97f1a17670cb78",
+      "bytes": 20288,
+      "sha256": "d1c4daa464a7af3c773f9c4587e1254fa58ce2aa6051fac5eaf3aa7bb1731024",
       "archivePath": "slice/particle-rows.js"
     },
     {
@@ -77933,14 +77891,14 @@
     },
     {
       "name": "slice/assets/particle-sort-bias.json",
-      "bytes": 98296,
-      "sha256": "ba8dd0a95973b8d2e0b2f926dbafc5aae8c3de232945f752186eb5f2822eeaab",
+      "bytes": 644259,
+      "sha256": "4ff5ebea1633b95ea2d4d82653bd9442d0b1dab338204aae40ab6e041932e3f4",
       "archivePath": "slice/assets/particle-sort-bias.json"
     },
     {
       "name": "slice/object-bindless-pass.js",
-      "bytes": 83252,
-      "sha256": "86bd41960bdf90eff5f6c9efed60731aa9277e0e836d9b22cc7e081fb946db11",
+      "bytes": 81164,
+      "sha256": "60636d89c6eb8c578d3cdf6cc63747e0cfb8da7a4f8f6647bac1ac3f36403c69",
       "archivePath": "slice/object-bindless-pass.js"
     },
     {
@@ -77969,8 +77927,8 @@
     },
     {
       "name": "slice/native-view-objects.js",
-      "bytes": 149220,
-      "sha256": "d9a1310dace7ff4ea4d741f78dcd71480413199e8dde4b871009c83fe88cdcb3",
+      "bytes": 149789,
+      "sha256": "c46f5cebdc38f95882f8cdbcaba79ee9d73453a81d4d94d68b94ff965cfbca75",
       "archivePath": "slice/native-view-objects.js"
     },
     {
@@ -77981,8 +77939,8 @@
     },
     {
       "name": "slice/native-tile-exposure.js",
-      "bytes": 7419,
-      "sha256": "acc1cea95d0061f6ace9a7aef7d28b1ba5c84ae3f9a069cc822a606f20083294",
+      "bytes": 7704,
+      "sha256": "8e3ea0debc673f9d7f70159c5a320540221ec1d9fca1f06fe53c5325b4013e19",
       "archivePath": "slice/native-tile-exposure.js"
     },
     {
@@ -78017,8 +77975,8 @@
     },
     {
       "name": "slice/native-particle-tint.js",
-      "bytes": 4203,
-      "sha256": "9576808061dd704d1203cf203bd50f7b7250eec4e8bf3f504becdcf327cc0317",
+      "bytes": 6186,
+      "sha256": "c285bedd953735a422dabd36282141399e0da3ef8c7a038171448ddd25077aac",
       "archivePath": "slice/native-particle-tint.js"
     },
     {
@@ -78197,14 +78155,14 @@
     },
     {
       "name": "slice/dynamic-lens-flares.js",
-      "bytes": 6912,
-      "sha256": "0186a24f32084b4bd259a0d27ab59ba3bd6bd56152be4d6d4993153033a6f2a9",
+      "bytes": 7144,
+      "sha256": "c998725467b959619f2f8f7f675aa4b34f50c4fdda690ee3b755c9e34851cc83",
       "archivePath": "slice/dynamic-lens-flares.js"
     },
     {
       "name": "slice/special-death-impulse.js",
-      "bytes": 12448,
-      "sha256": "c8f90b06d4d5d8a343b642e2068d793e7c35789e5ec2f7b3eb78a53be91d9cae",
+      "bytes": 14393,
+      "sha256": "27b1e573d45e10ef81794b429cf5480a14ec0c677b9c4395c9fd2f68406abd2f",
       "archivePath": "slice/special-death-impulse.js"
     },
     {
@@ -78485,8 +78443,8 @@
     },
     {
       "name": "slice/shield-break-effects.js",
-      "bytes": 3155,
-      "sha256": "e3d145d4a5e6c0a2a1de9d9b20b5ac177efb3c326db6a4d234d7895e7c903d3d",
+      "bytes": 3162,
+      "sha256": "8f0fa4c0e4b7c0cf93196bafeecd06ff757e540f8a642122647957c918bf96a6",
       "archivePath": "slice/shield-break-effects.js"
     },
     {
@@ -78821,8 +78779,8 @@
     },
     {
       "name": "slice/particle-debris.js",
-      "bytes": 6844,
-      "sha256": "f7aeef256cccdd4dc61cd1c1de9d3d998f69721f4f70f708c8980765df33b7fb",
+      "bytes": 6882,
+      "sha256": "cb73ee60464568b81656c4414b5124b8ab7c8f8331ac6a2eb5c1bb54cf89a8b8",
       "archivePath": "slice/particle-debris.js"
     },
     {
@@ -78884,6 +78842,18 @@
       "bytes": 2237,
       "sha256": "9cc3c515158f5192ed099779c9367257daa14426ef968a74ff62733e30158a52",
       "archivePath": "slice/image-sizes.js"
+    },
+    {
+      "name": "map-trivia.js",
+      "bytes": 9703,
+      "sha256": "5aee432e9638bb198fb132df2d51626488b02edcd8cfbafdb1fb127b9a479d8a",
+      "archivePath": "map-trivia.js"
+    },
+    {
+      "name": "map-trivia.css",
+      "bytes": 1628,
+      "sha256": "f967a44da3a404587e761d8d85ec5ac19b71916b013fc06c8779f5009b639d61",
+      "archivePath": "map-trivia.css"
     }
   ]
 }

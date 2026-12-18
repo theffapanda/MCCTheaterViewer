@@ -35,10 +35,13 @@ function create(manifest,source,placements=null){
     const renderModelTag=allTags.get(modelTag.data?.RenderModel?.id);
     if(renderModelTag?.group!=='mode')throw Error('Vehicle creation has no matching mode render model: '+datum);
     const placement=placements?.placements?.[c.creation.scenarioPlacement];
-    if(placement&&placement.definition?.id!==tagIndex)throw Error('Scenario vehicle placement/tag mismatch: '+datum);
+    // The slot's vehicle can be replaced at creation (Longshore film 95A5D8E6: Mongooses made in the two Ghost
+    // slots, the respawn recorded 2 cm from the slot position). The created tag is the object; the slot still
+    // gives where it starts. The slot's variant names a variant of the authored tag, so it is not carried over.
+    const replaced=!!placement&&placement.definition?.id!==tagIndex;
     const row={id:datum+'@'+key.join(':'),datum,tagIndex,tagPath:tag.name,modelTagId:modelTag.id,renderModelTagId:renderModelTag.id,start:key,end:null,
      creation:{key,scenarioPlacement:c.creation.scenarioPlacement,rawVariant:c.creation.rawVariant,sourceBit:c.sourceBit},
-     scenarioPlacement:placement?{index:placement.index,position:placement.position,rotationRadians:placement.rotationRadians,scaleRaw:placement.scaleRaw,variant:placement.variant,source:'installed-scenario'}:null,states:[]};
+     scenarioPlacement:placement?{index:placement.index,position:placement.position,rotationRadians:placement.rotationRadians,scaleRaw:placement.scaleRaw,variant:replaced?null:placement.variant,source:'installed-scenario',...(replaced?{authoredTagIndex:placement.definition?.id??null}:{})}:null,states:[]};
     vehicles.push(row);active.set(datum,row);
    }
    const row=active.get(datum);if(!row)return;

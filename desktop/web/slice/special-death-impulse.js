@@ -50,14 +50,17 @@
 //  - the object's own velocity field rises by 1.7-1.8 on those kills: it reads a body above the mass
 //    centre, so it holds the tumble too. An earlier note here took that for two applications.
 // Weapon kills that wait for their death animation showed no such push (battle rifle; body shots):
-// this applies to deaths whose ragdoll exists on the death tick.
+// this applies to deaths whose ragdoll exists on the death tick, headshots (special type 1) included.
+// MEASURED 2026-12-17 (Assembly recording, three sniper headshots, 0.5 x 1.2 = 0.6): body centre +0.70..+0.79
+// along the shot, head +1.4..+2.2, against 0 in the film's corpse row. Battle rifle headshots (0.24) are under
+// the biped threshold and get nothing, as in the game.
 // The push lands on the playback machine's own velocity for the unit on the death tick, which is the
 // film's last living velocity row, not the host's first corpse row (the host's row sometimes holds
 // the host's own push and sometimes none).
 export const SPECIAL_DEATH_IMPULSE=Object.freeze({windowSeconds:.1,speedScale:2.4,definitionLimit:.7,oppositeSide:.65,
  magnitude:Object.freeze([1.5,1.75]),lift:Object.freeze([.75,.75]),minimumArm:.001});
 export const SPECIAL_DEATH_PUSH=Object.freeze({minimumLength:.0001});
-export const DEATH_DAMAGE_ACCELERATION=Object.freeze({bipedThreshold:.3,bipedSpeedLimit:8,applications:1,spinLimit:.3,spinScale:Math.PI/2});
+export const DEATH_DAMAGE_ACCELERATION=Object.freeze({bipedThreshold:.3,bipedSpeedLimit:8,applications:1,ragdollMinimumSquared:1.96,spinLimit:.3,spinScale:Math.PI/2});
 // direction: the fatal aftermath's direction; acceleration: its jpt! +0x40; scale: the struck biped's
 // definition +0x14; velocity: the object's velocity before the push; flagged: aftermath flag bit 7
 // set and bit 8 clear; draw: the unrecorded TLS+0x550 draw in [0, 1] (only read when it can matter).
@@ -79,6 +82,24 @@ export function deathDamageAcceleration({direction,acceleration,scale,velocity,f
  const spin=flat>=SPECIAL_DEATH_PUSH.minimumLength?[-unit[1]/flat*spinMagnitude,unit[0]/flat*spinMagnitude,0]:null;
  return {status:'native',reason:null,change:unit.map(c=>c*total),spin,spinMagnitude:spin?spinMagnitude:0,magnitude,total,applications:C.applications,
   unresolved:[...(seeded&&spin?['death-spin-draw-uses-unrecorded-seed']:[]),'motor-state-handler-result-inferred-from-measurement']};
+}
+// Damage pushes on a body that is already dead (the same 0x180373BEC -> 0x1803774BC -> 0x1803DF244 chain, dead
+// branch): one row per damage_aftermath of this unit after its death whose acceleration flag is set. The whole
+// vector and the spin reach every dynamic ragdoll body; a push that is not "large" (|a|^2 <= 1.96) is dropped.
+// MEASURED 2026-12-17 (Assembly, Citadel, Heretic recordings): grenades, rockets and hammer blasts change the body's
+// speed along the hit by the rule's amount on the next tick (2.4 -> 2.2 and 2.3; hammer 3.6 + 4.2 held at 8 -> 8.0-8.3).
+// The speed limit needs the body's own velocity, so the physics helper applies it ("damage-push").
+export function corpseDamagePushes({events,datum,deathKey,accelerations,scale}){
+ const C=DEATH_DAMAGE_ACCELERATION,rows=[];if(!Array.isArray(events)||!accelerations||!Number.isFinite(scale))return rows;
+ for(const e of events){
+  if(e.name!=='damage_aftermath'||e.clock<deathKey[0]||e.clock===deathKey[0]&&(e.order??0)<=deathKey[1])continue;
+  if(e.participants?.find(p=>p.index===0)?.datum!==datum)continue;
+  const p=e.payload,a=deathDamageAcceleration({direction:p?.field0c?.direction,acceleration:accelerations[p?.damage?.damageTagIndex??p?.damageDefinition?.tagIndex]??0,
+   scale,velocity:[0,0,0],flagged:p?.['field34.bit7']===1&&p?.['field34.bit8']!==1});
+  if(!a.change||!(a.magnitude*a.magnitude>C.ragdollMinimumSquared))continue;
+  rows.push({clock:e.clock,order:e.order??0,value:a.change,spin:a.spin,limit:Math.max(C.bipedSpeedLimit,a.magnitude)});
+ }
+ return rows.sort((a,b)=>a.clock-b.clock||a.order-b.order);
 }
 // Biped definition +0x328 (read from guardian, riverworld and construct .map tags; the routine caps it at 0.7).
 export const SPECIAL_DEATH_DEFINITION_LIMIT=Object.freeze({spartan:1.2,elite:2});

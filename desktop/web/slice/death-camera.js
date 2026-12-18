@@ -26,31 +26,42 @@ const NATIVE_DEATH_CAMERA_INITIAL_ELEVATION=f(-0.6283185);
 // target to the killer's origin (3451B4 -> object +0x50) and the pitch is
 // clamped below by -maximumElevation (216A47..216A56); otherwise the
 // initialised yaw/pitch are kept unclamped (216A5F).
-// Orbit phase: from age >= orbitDelay (globals tag, 2 s on every map) the commanded distance is 2.5 wu, eased by the
-// same distance channel on the default transition (tracking delay). MEASURED on MCC recordings, not traced in code
-// (desktop/diagnostics/baseline, Assembly 12-06): death 1930 in open space holds 1.8000 through age tick 119, first
-// moves on tick 120 and rests at 2.5000 from tick 136; death 4104 beside a wall rests at 2.297, which is this
-// collision port's result for a 2.5 request. Focus and direction do not change at the switch. The fall branch
-// (distance 0) is not covered by either death and is left as it was.
+// Orbit phase (halo3.dll, traced 12-14; the settings are the globals tag camera block, matg +0x3FC, the same on all
+// 39 maps). While the dead camera runs, the director update 212750 asks 211B90 every tick whether to leave it:
+//  - the unit is a biped without the fall bit (+0x460 bit 4), the game is not lost, and
+//  - |unit velocity (345480: the ragdoll's root rigid body)| < block +0x48 (0.05 wu/s), and
+//  - game time - death tick (unit +0x3A0) >= block +0x44 (orbit delay, 2 s) * tick rate.
+// It then installs the orbiting camera (131B40 mode 1, 2153DC / 214E58 / 2129B8): yaw and pitch from the forward of
+// the dead camera's last command (director +0x94), distance = block +0x78 (2.5), and its update 214F20 keeps the
+// pitch inside [-(block +0x88), -(block +0x84)] = [-0.78, 0.2] rad and the same focus (node 0 + block +0x80 = 0.2).
+// So from that tick the camera no longer re-aims at the killer. The film has no stick input, so it stays there.
+// The distance and direction then ease on one transition (see step / orientation below).
+// Checked on MCC recordings (desktop/diagnostics/baseline): the recorded unit velocity first drops under 0.05 at age
+// ticks 120 / 129 / 126 / 262 (Assembly deaths 1930 / 2578 / 4104 / 5173) and 139 / 120 / 125 (Citadel 6047 / 6963 /
+// 8698), and on each the camera comes to rest 16-17 ticks later; death 6963's command pitch was above 40 degrees at
+// the switch and the camera rests at 11.46 degrees = 0.2 rad. The fall branch never reaches this.
 const NATIVE_DEATH_CAMERA_ORBIT_DISTANCE=f(2.5);
-// Orbit start (MEASURED on the same recordings, not traced): the orbit phase begins on the first tick at or after the
-// orbit delay on which the corpse has settled. Deaths 1930 / 4104 / 2578 / 5173 start at age ticks 120 / 124 / 126 /
-// about 256; on each of them that is the first tick from 120 on where the fastest corpse node moved less than about
-// 20 mm in the tick (19 starts it, 21 does not). The caller passes that tick (corpseOrbitStartTick); without one
-// the delay alone decides.
-export const DEATH_CAMERA_ORBIT_SETTLE_STEP=0.02;
-// states: world body positions, stride floats per body (position first), sample 0 at film tick death + gateTicks.
+const NATIVE_DEATH_CAMERA_ORBIT_MINIMUM_PITCH=f(-0.78),NATIVE_DEATH_CAMERA_ORBIT_MAXIMUM_PITCH=f(0.2);
+export const DEATH_CAMERA_ORBIT_SETTLE_SPEED=0.05;
+// The orbiting camera's start direction for a dead-camera command forward: same yaw, pitch inside the orbit limits.
+export function orbitCommandForward(forward){
+ const pitch=Math.atan2(forward[2],Math.hypot(forward[0],forward[1])),clamped=Math.min(Math.max(pitch,NATIVE_DEATH_CAMERA_ORBIT_MINIMUM_PITCH),NATIVE_DEATH_CAMERA_ORBIT_MAXIMUM_PITCH);
+ if(clamped===pitch)return forward;
+ const yaw=Math.atan2(forward[1],forward[0]),c=Math.cos(clamped);
+ return [f(Math.cos(yaw)*c),f(Math.sin(yaw)*c),f(Math.sin(clamped))];
+}
+// states: world body centres of mass, stride floats per body (position first), sample 0 at film tick death + gateTicks.
+// rootBody: the ragdoll's root rigid body (pelvis); its step per tick times the tick rate is its linear velocity.
 // Returns the age tick, Infinity when the samples end still moving and more are coming (complete=false), null without data.
-export function corpseOrbitStartTick({states,bodyCount,samples,stride=7,gateTicks=0,orbitTick,complete=true}){
- if(!states||!(bodyCount>0)||!(samples>0)||!Number.isFinite(orbitTick))return null;
- const limit=DEATH_CAMERA_ORBIT_SETTLE_STEP*DEATH_CAMERA_ORBIT_SETTLE_STEP;
+export function corpseOrbitStartTick({states,bodyCount,samples,stride=7,gateTicks=0,orbitTick,complete=true,rootBody=0,rate=60,settleSpeed=DEATH_CAMERA_ORBIT_SETTLE_SPEED}){
+ if(!states||!(bodyCount>0)||!(samples>0)||!Number.isFinite(orbitTick)||!(rootBody>=0&&rootBody<bodyCount))return null;
+ const limit=(settleSpeed/rate)*(settleSpeed/rate);
  for(let age=orbitTick;;age++){
   const i=age-gateTicks;if(i<1)continue;
   // Past the last sample the bake stopped at rest (or at the corpse's end): nothing moves any more.
   if(i>=samples)return complete?age:Infinity;
-  let worst=0;
-  for(let b=0;b<bodyCount;b++){const o=(i*bodyCount+b)*stride,p=o-bodyCount*stride,x=states[o]-states[p],y=states[o+1]-states[p+1],z=states[o+2]-states[p+2];worst=Math.max(worst,x*x+y*y+z*z);}
-  if(worst<limit)return age;
+  const o=(i*bodyCount+rootBody)*stride,p=o-bodyCount*stride,x=states[o]-states[p],y=states[o+1]-states[p+1],z=states[o+2]-states[p+2];
+  if(x*x+y*y+z*z<limit)return age;
  }
 }
 const deathCameraCommandDistance=(settings,age,orbit)=>age===0?settings.initialDistance:orbit?NATIVE_DEATH_CAMERA_ORBIT_DISTANCE:settings.finalDistance;
@@ -159,11 +170,10 @@ export class DeathCamera {
  // The target of a tick is the command of that tick; a tick first reached out of order (seek, skipped
  // ticks) takes its command from targetAt(i) when the caller has the inputs of that tick.
  // minimumTransition: tracking delay (0 in the fall branch).
- // orbitTick: age tick on which the orbit phase starts (Infinity in the fall branch). MEASURED on the same MCC recordings as the orbit distance,
- // not traced: once the orbit delay has passed the camera stops re-aiming at the killer. Death 4104 (killer moving):
- // the engine direction decelerates and is constant from about 16 ticks after the switch, while a camera that
- // keeps tracking drifts on (4.4 degrees off at age 186, 6.4 on death 2578 at age 272). Modelled as the distance is:
- // the command is held at its value on the first orbit tick and one tracking-delay transition counts down to it.
+ // orbitTick: age tick on which the orbiting camera takes over (Infinity in the fall branch). From then the command is
+ // the dead camera's command of the tick before with the pitch inside the orbit limits (orbitCommandForward), held.
+ // Transition timing as for the distance (MEASURED on MCC recordings): one tracking-delay transition counts down to
+ // it (death 4104: the engine direction is constant from about 16 ticks after the switch).
  orientation({death,track,age,targetForward,targetAt=null,facing=null,previousFacing=null,minimumTransition,orbitTick=Infinity}){
   const key=track.id+'|'+death.key[0]+'|'+death.key[1];let entry=this.orientations.get(key);
   if(!entry){
@@ -180,7 +190,9 @@ export class DeathCamera {
   const commandAt=(i,live)=>{
    const command=live?targetForward:(targetAt?.(i)??targetForward);
    if(i<orbitTick)return command;
-   if(!entry.orbitTarget)entry.orbitTarget=(i===orbitTick?command:targetAt?.(orbitTick)??command).slice();
+   // Director +0x94 still holds the command of the update before the switch (MCC recordings: on 5 deaths the camera rests
+   // on the killer direction of age tick switch - 1, within 0.04 degrees).
+   if(!entry.orbitTarget)entry.orbitTarget=orbitCommandForward((orbitTick>0?targetAt?.(orbitTick-1):null)??(i===orbitTick?command:targetAt?.(orbitTick)??command)).slice();
    return entry.orbitTarget;
   };
   while(states.length<=tick){

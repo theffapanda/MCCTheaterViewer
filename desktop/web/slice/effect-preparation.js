@@ -1,6 +1,14 @@
 import {prepareEffectResources} from './particle-batches.js';
 import {effectResourceRevision} from './particle-resource-identity.js';
 import {prepareEffectTextureBatch} from './effect-texture-preparation.js';
+// A texture three has nothing to upload for: the host loads its file, and the image here is a size without pixels
+// ({src,width,height,data:null}; preview.js texture(), native-material-resources.js hostOwned). initTexture on one fails in
+// texSubImage2D. Particle views used to miss the mark (fixed 12-14, native-particle-material.js particleTextureView); the
+// image is checked too, so a texture that shares a host-held image some other way is still skipped.
+export function textureWithoutPixels(texture){
+ if(texture.userData?.hostTexture===true||texture.isExternalTexture===true)return true;
+ return !texture.isDataTexture&&!texture.isCompressedTexture&&!texture.isCubeTexture&&texture.image?.data===null;
+}
 import {PreparationScheduler} from './preparation-scheduler.js';
 
 // Source holders own shader references between transient events. Prepare their
@@ -27,6 +35,8 @@ export class EffectPreparation {
    if(previous.error)throw Error(previous.error);
    return previous.status==='ready';
   }
+  // Why this request replaces the last one (snapshot().restart): the members that differ.
+  this.restart=previous?{at:Math.round(performance.now()),was:previous.status,changed:['local','playback','world','context','scene','camera','generation','epoch','resourceRevision'].filter(k=>previous[k]!==({local,playback,world,context,scene,camera,generation,epoch,resourceRevision})[k]),revision:[previous.resourceRevision,resourceRevision],generation:[previous.generation,generation]}:null;this.restarts=(this.restarts||0)+1;
   const state=this.state={local,playback,world,context,scene,camera,generation,epoch,resourceRevision,status:'preparing',phase:'equipment',startedAt:performance.now()};
   const current=()=>!this.disposed&&this.state===state&&this.epoch===epoch&&localWorld.scene===local&&localWorld.authoredPlayback===playback&&playback.world===world&&equipment?.generation===generation&&this.renderer.getContext()===context&&!context.isContextLost()&&(state.phase==='equipment'||state.resourceRevision===effectResourceRevision());
   const check=()=>{if(!current())throw Error('Effect preparation superseded');};
@@ -58,7 +68,7 @@ export class EffectPreparation {
    });
    const slices=new PreparationScheduler({budgetMs:4,check});
    for(let start=0;start<uploads.length;start+=32){
-    const batch=uploads.slice(start,start+32);prepareEffectTextureBatch(this.renderer,batch,check);
+    const batch=uploads.slice(start,start+32).filter(texture=>!textureWithoutPixels(texture));prepareEffectTextureBatch(this.renderer,batch,check);
     for(const texture of batch){const handle=this.renderer.properties?.get(texture)?.__webglTexture;if(handle)this.uploadedTextures.set(texture,{handle,version:texture.version,sourceVersion:texture.source?.version});}
     const pause=slices.checkpoint('effect-textures');if(pause)await pause;
    }
@@ -69,6 +79,6 @@ export class EffectPreparation {
   })().catch(error=>{if(error.code==='EFFECT_PREPARATION_SUPERSEDED'){state.status='cancelled';if(this.state===state)this.state=null;}else if(current()){state.status='error';state.error=error.message;}else state.status='cancelled';}).finally(()=>{if(!this.disposed)this.refresh?.();});
   return false;
  }
- snapshot(){const s=this.state;return s?{status:s.status,sources:s.sources,holders:s.holders,textures:s.textures,uploadedTextures:s.uploadedTextures,reusedTextures:s.reusedTextures,textureUpload:s.textureUpload,elapsedMs:s.elapsedMs,error:s.error,epoch:s.epoch,progress:s.progress}:null;}
+ snapshot(){const s=this.state;return s?{status:s.status,sources:s.sources,holders:s.holders,textures:s.textures,uploadedTextures:s.uploadedTextures,reusedTextures:s.reusedTextures,textureUpload:s.textureUpload,elapsedMs:s.elapsedMs,error:s.error,epoch:s.epoch,progress:s.progress,restart:this.restart??null,restarts:this.restarts??0}:null;}
  dispose(){this.disposed=true;this.invalidate();this.renderer.domElement.removeEventListener('webglcontextlost',this.invalidate);this.renderer.domElement.removeEventListener('webglcontextrestored',this.invalidate);}
 }

@@ -100,6 +100,17 @@ export class ViewerExposureHistory {
  summary(){const out=[];for(const [key,view] of this.views){let n=0,lo=null,hi=null;for(const [index,chunk] of view)for(let i=0;i<HISTORY_CHUNK;i++)if(Number.isFinite(chunk.target[i])){const t=index*HISTORY_CHUNK+i;n++;lo=lo===null?t:Math.min(lo,t);hi=hi===null?t:Math.max(hi,t);}out.push({key,ticks:n,from:lo,to:hi});}return out;}
  clear(){this.views.clear();}
 }
+// The ticks before a seek that were never played (12-15): their targets come from a few views of those ticks metered in one hidden host
+// frame (preview.js meterExposureViews). samples: [{tick, target, blendSpeed, delay, tickRate}], any order, each PAST_STEP ticks apart;
+// between two the target runs linearly. Returns the per-tick run from the oldest sample to the tick before `tick`, with the ticks that
+// were played (`recorded`, ending at tick - 1) in place of the estimated ones.
+export const PAST_STEP=20,PAST_VIEWS=15;
+export function estimatedExposureRun(samples,recorded,tick){
+ const known=[...samples].sort((a,b)=>a.tick-b.tick),first=recorded[0]?.tick??tick,out=[];if(known.length<2)return recorded;
+ for(let i=0;i+1<known.length;i++){const a=known[i],b=known[i+1];
+  for(let t=a.tick;t<b.tick&&t<first;t++)out.push({tick:t,target:a.target+(b.target-a.target)*(t-a.tick)/(b.tick-a.tick),blendSpeed:a.blendSpeed,delay:a.delay,tickRate:a.tickRate});}
+ return [...out,...recorded];
+}
 // Replays the native step over a recorded run, then one step at the seek tick with the seed's own target.
 // The run's first tick starts converged (the seed rule); everything else is the native arithmetic.
 export function replayViewerExposure(api,seeded,run,finalTarget){

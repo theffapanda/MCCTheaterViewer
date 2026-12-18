@@ -57,7 +57,7 @@ function programLayerJson(e){
 }
 export function forgetParticlePrograms(ids){for(const id of ids||[])programsSent.delete(id);}
 // Step 2: effect particle birth records (grenade-effects.js hostBirth) the host holds, by uid -> last packet that named them.
-const birthsSent=new Map();let programPacket=0;const BIRTH_WORDS=64,EFFECT_SYSTEM_BYTES=592;
+const birthsSent=new Map();let programPacket=0;const BIRTH_WORDS=66,EFFECT_SYSTEM_BYTES=592;
 export function forgetEffectBirths(uids){for(const uid of uids||[])birthsSent.delete(uid);}
 // Host-owned object lighting (docs/native-renderer.md; version 4, 12 section slots). STRINGS (12): {u32 id, u32 bytes, utf8 padded to 4}
 // per string. BLOBS (11): {u32 id, u32 kind (1 periodic table, 2 transition table, 3 function curve), u32 bytes, 0, bytes padded to 16}.
@@ -110,7 +110,7 @@ function fillEffectVertices(geometry,count,out,at){
 function effectDataBytes(e){return (e.vertices||e.geometry?e.count*EFFECT_VERTEX_FLOATS*4:0)+(e.program?e.program.length*8:0);}
 function geometryRevision(geometry){let r=0;for(const name in geometry.attributes)r+=geometry.attributes[name].version|0;return r*65536+(geometry.drawRange.count|0);}
 export const EFFECT_HEADER_FLOATS=32,EFFECT_FLAG={blackPoint:1,tinting:2,lit:4,premultiplied:8,flipBase:16,flipPalette:32,flipAlpha:64,wrapBase:128,wrapAlpha:256,polygonOffset:512,twoPass:1024,viewRibbon:2048,viewVolume:4096};
-export const PARTICLE_HEADER_FLOATS=80,PARTICLE_ROW_FLOATS=36,PARTICLE_FLAG={softDepth:1,blackPoint:2,lighting:4,premultiplied:8,motionBlurAlpha:16,flipBase:32,flipAlpha:64,flipPalette:128,oriented:256,model:512,edgeFade:1024,singleSided:2048,distortion:4096};
+export const PARTICLE_HEADER_FLOATS=80,PARTICLE_ROW_FLOATS=36,PARTICLE_FLAG={softDepth:1,blackPoint:2,lighting:4,premultiplied:8,motionBlurAlpha:16,flipBase:32,flipAlpha:64,flipPalette:128,oriented:256,model:512,edgeFade:1024,singleSided:2048,distortion:4096,curved:8192,wrapBase:16384,wrapAlpha:32768,wrapPalette:65536,lasting:131072};
 // Rig record (section 6, once per skeleton): 4 words (rigId, boneCount, bytes, 0) then per bone 20 words (parent index, or -1 for a
 // root bone: no parent among the bones, or matrixAutoUpdate false, whose world matrix the pose code writes directly;
 // 0, 0, 0, inverse bind 16). Pose record (section 7, every packet): 4 words (rigId, boneBase, boneCount, 0), a root matrix
@@ -126,6 +126,7 @@ const PICTURE_PHASES=new Set(['','wt','fp','transparent','transparent-wt','trans
 // drew no arms. The host has no limit (section 5 grows).
 export const MAX_CAMERAS=40;
 import {billboardStyle} from './particle-row-layout.js';
+import {particleCurvature,particleWrap} from './particle-rows.js';
 import {resolveSortPart,sortPointWorld} from './render-model-sorting.js';
 export const MATERIAL_WORDS=52,DRAW_WORDS=32,HEADER_BYTES=32+20*16;
 // probe: set by the host for a draw whose root has a probe (host-owned lighting); the material probe bit is off in that mode.
@@ -758,13 +759,15 @@ export class NativeViewObjects{
    const h=new Float32Array(PARTICLE_HEADER_FLOATS);
    h[0]=s.count;h[1]=this.textureId(base);h[2]=this.textureId(alpha);h[3]=this.textureId(palette);
    if(!h[1]){this.skip('particle texture without a file');continue;}
-   // Mesh particles (s.oriented): their rows hold the quad's world axes; per-pixel lighting is a billboard rule (the browser's mesh
-   // variant applies only the per-vertex mode).
+   // Mesh particles (s.oriented): their rows hold the quad's world axes; the host takes the per-pixel lighting normal from those axes, a
+   // model's from its vertices, a billboard's from its plane, bent outwards when the particle has curvature (flag curved).
    const oriented=s.oriented===true,model=s.model===true&&!!s.geometry?.index&&!!s.geometry.attributes?.position&&!!s.geometry.attributes?.normal&&!!s.geometry.attributes?.uv;
    if(s.model===true&&!model){this.skip('model particle rows without model geometry');continue;}
-   const lit=u.nativeLightingEnabled?.value>.5&&u.nativeLightingSH?.value?.length===40&&!((oriented||model)&&(options[3]|0)===1);
+   const lit=u.nativeLightingEnabled?.value>.5&&u.nativeLightingSH?.value?.length===40;
    h[4]=layer.blend|0;h[5]=options[0]|0;
-   h[6]=(options[5]?PARTICLE_FLAG.softDepth:0)|(options[6]?PARTICLE_FLAG.blackPoint:0)|(lit?PARTICLE_FLAG.lighting:0)|(layer.blend===5?PARTICLE_FLAG.premultiplied:0)|(globalThis.window?.HaloPrototype?.motionBlur!==false?PARTICLE_FLAG.motionBlurAlpha:0)|(base&&base.flipY!==false?PARTICLE_FLAG.flipBase:0)|(alpha&&alpha.flipY!==false?PARTICLE_FLAG.flipAlpha:0)|(palette&&palette.flipY!==false?PARTICLE_FLAG.flipPalette:0)|(oriented?PARTICLE_FLAG.oriented:0)|(model?PARTICLE_FLAG.model|(s.edgeFade?PARTICLE_FLAG.edgeFade:0)|(s.doubleSided===false?PARTICLE_FLAG.singleSided:0):0)|(s.distortion&&(model||!oriented)?PARTICLE_FLAG.distortion:0);
+   h[6]=(options[5]?PARTICLE_FLAG.softDepth:0)|(options[6]?PARTICLE_FLAG.blackPoint:0)|(lit?PARTICLE_FLAG.lighting:0)|(layer.blend===5?PARTICLE_FLAG.premultiplied:0)|(globalThis.window?.HaloPrototype?.motionBlur!==false?PARTICLE_FLAG.motionBlurAlpha:0)|(base&&base.flipY!==false?PARTICLE_FLAG.flipBase:0)|(alpha&&alpha.flipY!==false?PARTICLE_FLAG.flipAlpha:0)|(palette&&palette.flipY!==false?PARTICLE_FLAG.flipPalette:0)|(oriented?PARTICLE_FLAG.oriented:0)|(model?PARTICLE_FLAG.model|(s.edgeFade?PARTICLE_FLAG.edgeFade:0)|(s.doubleSided===false?PARTICLE_FLAG.singleSided:0):0)|(s.distortion&&(model||!oriented)?PARTICLE_FLAG.distortion:0)|(lit&&(options[3]|0)===1&&!model&&particleCurvature(layer)>0?PARTICLE_FLAG.curved:0)|particleWrap(layer)*PARTICLE_FLAG.wrapBase;
+   // A looping effect (a map's steam, a running device) stays in the host's steady picture (NativeRenderer steadyDraw); a shot's or a blast's does not.
+   if((s.layer??layer).loopingSystemAge===true||layer.loopingSystemAge===true)h[6]+=PARTICLE_FLAG.lasting;
    h[7]=options[3]|0;
    // Model rows (particle-rows.js ModelRowCollector): the particle model as an object geometry (section 1, queued like a draw's) in word
    // 68 and the layer's near / edge fade vector in 69-72 (the host's ModelVS).

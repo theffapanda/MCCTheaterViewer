@@ -485,7 +485,7 @@ namespace MCCTheaterViewer.NativeLighting
         // Birth words: 0 life, 1 animation rate, 2 emitter size factor, 3 2^tint.w, 4-6 tint rgb, 7-9 origin, 10-12 rotated layer origin,
         // 13 local system, 14 has basis, 15-23 basis rows, 24-26 direction (rotated unless local), 27 native spawn, 28-30 spawn position,
         // 31-33 spawn velocity, 34 radius, 35 speed, 36-62 birth frame inputs (10, 11, 15 set), 63 unused.
-        public const int BirthWords = 64;
+        public const int BirthWords = 66; // 64 and 65: the quad's starting turn and turns per second
         readonly Dictionary<uint, EffectBirth> effectBirths = new(); long effectPacket;
         public int BirthCount => effectBirths.Count;
         public bool HasBirth(uint uid) => effectBirths.ContainsKey(uid);
@@ -562,7 +562,7 @@ namespace MCCTheaterViewer.NativeLighting
             double blend = l.FrameBlend ? frameNumber - Math.Floor(frameNumber) : 0;
             double uv0 = l.UvOption ? 1 / (l.StartUv + (l.EndUv - l.StartUv) * (1 + blend) / 2) : 1, uv1 = l.UvOption ? 1 / (l.StartUv + (l.EndUv - l.StartUv) * blend / 2) : 1;
             double mu = l.RandomU ? Math.Floor(256 * inputs[4]) % 2 : 0, mv = l.RandomV ? Math.Floor(256 * inputs[5]) % 2 : 0;
-            double blackPoint = V(9), palette = V(12), rotation = 2 * Math.PI * V(7);
+            double blackPoint = V(9), palette = V(12), rotation = 2 * Math.PI * (V(7) + c[64] + c[65] * age);
             // Sprite matrix: compose(position, identity quaternion, (sx, sy, 1)), then group x it.
             double x = 0, y = 0, z = 0, w = 1, x2 = x + x, y2 = y + y, z2 = z + z, xx = x * x2, xy = x * y2, xz = x * z2, yy = y * y2, yz = y * z2, zz = z * z2, wx = w * x2, wy = w * y2, wz = w * z2;
             var m = effLocal; m[0] = (1 - (yy + zz)) * sx; m[1] = (xy + wz) * sx; m[2] = (xz - wy) * sx; m[3] = 0; m[4] = (xy - wz) * sy; m[5] = (1 - (xx + zz)) * sy; m[6] = (yz + wx) * sy; m[7] = 0;

@@ -358,7 +358,7 @@ export class ReplayOverlays {
    this.prepareShots(shared.HALO_REPLAY,this.shotAssets,frame.recorderFire??null,frame.weaponState??null);this.onShotInputs?.(this); part('shot-inputs');
   }
   const local=nativeStrict?{tracks:[],impacts:[]}:this.localProjectiles?.at(frame.clock,frame.order??Infinity)||{tracks:[],impacts:[]},projectiles=nativeStrict?[]:[...(shared.HALO_REPLAY?.projectiles||[]),...local.tracks]; if(!nativeStrict&&shared.HALO_REPLAY?.projectiles){projectiles.replay=shared.HALO_REPLAY.projectiles;projectiles.replayCount=shared.HALO_REPLAY.projectiles.length;} this.flightTracks=projectiles; part('local-projectiles');
-  const detonations=[...(o.detonations||[]),...local.impacts],pod=this.missilePodEffects?.profile;
+  const detonations=[...(o.detonations||[]),...local.impacts.map(i=>Number.isInteger(i.key?.[0])?i:{...i,key:[Math.ceil(i.key[0]-1e-6),i.key[1]]})],pod=this.missilePodEffects?.profile;
   // The world camera orients velocity-aligned and vertical particles.
   const explosionState=this.explosions.update(detonations.filter(e=>!pod||e.kind!==pod.projectile&&e.projectileTagIndex!==pod.projectileTag),frame.clock,frame.order??Infinity,60,worldCamera); part('explosions');
   const missilePodState=this.missilePodEffects?.update(detonations,nativeStrict?[]:shared.HALO_REPLAY?.shots||frame.shots,nativeStrict?[]:this.localProjectiles?.shots,shared.HALO_REPLAY,frame.clock,frame.order??Infinity)||{}; part('missile-pods');

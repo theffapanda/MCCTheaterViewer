@@ -135,46 +135,61 @@
   }
   // A decoded replay track (state.js samples carry a reference to theirs): sent as its id.
   const isTrack = v => v !== null && typeof v === 'object' && Number.isInteger(v.id) && Array.isArray(v.positions) && Array.isArray(v.start) && 'lifetime' in v;
+  // A decoded film projectile (projectiles.js samples carry a reference to theirs), sent as {__projectile: index, datum, start}:
+  // both realms decode the same film. 12-17: five in flight made 816 of a message's 929 KB (73 MB/s of garbage on the render
+  // thread), and their copies missed every cache the receiver keys by the film's own object.
+  function projectileIndex(list) {
+    if (!Array.isArray(list)) return null;
+    let index = projectileIndexes.get(list);
+    if (!index || index.length !== list.length) { index = {length: list.length, at: new Map(list.map((p, i) => [p, i]))}; projectileIndexes.set(list, index); }
+    return index.at;
+  }
+  const projectileIndexes = new WeakMap();
+  const projectileMarker = (p, i) => ({__projectile: i, datum: p.datum ?? null, start: Array.isArray(p.start) ? p.start.slice(0, 2) : null});
+  // The receiver's own projectile for a marker, or null when its film does not hold that projectile there.
+  function projectileOf(list, m) { const p = list?.[m.__projectile]; return p && (p.datum ?? null) === m.datum && (p.start?.[0] ?? null) === (m.start?.[0] ?? null) && (p.start?.[1] ?? null) === (m.start?.[1] ?? null) ? p : null; }
   // Deep copy with every replay track replaced by {__track: id}. Plain data otherwise (the packet holds
   // no typed arrays or class instances apart from the members dehydrate() removes first).
   // paths (optional): every marker's key path from the root is appended, so the receiver patches those slots without a walk
   // (11-22: the receiver's walk over the ~110 KB record cost 0.31 ms a tick). A shared object is copied once; its markers are
   // listed under the first path that reached it, and the copy is shared by the receiver as well.
-  function detachTracks(value, seen = new Map(), path = null, paths = null) {
+  function detachTracks(value, seen = new Map(), path = null, paths = null, projectiles = null) {
     if (value === null || typeof value !== 'object') return value;
     if (isTrack(value)) { if (paths && path) paths.push(path.slice()); return {__track: value.id}; }
+    const shot = projectiles?.get(value); if (shot !== undefined) { if (paths && path) paths.push(path.slice()); return projectileMarker(value, shot); }
     if (seen.has(value)) return seen.get(value);
     if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return value;
-    if (Array.isArray(value)) { const out = []; seen.set(value, out); for (let i = 0; i < value.length; i++) { if (path) path.push(i); out.push(detachTracks(value[i], seen, path, paths)); if (path) path.pop(); } return out; }
+    if (Array.isArray(value)) { const out = []; seen.set(value, out); for (let i = 0; i < value.length; i++) { if (path) path.push(i); out.push(detachTracks(value[i], seen, path, paths, projectiles)); if (path) path.pop(); } return out; }
     if (value instanceof Map || value instanceof Set) throw Error('Composed packet holds a ' + value.constructor.name);
     const out = {}; seen.set(value, out);
-    for (const key of Object.keys(value)) { const v = value[key]; if (typeof v === 'function') throw Error('Composed packet holds a function at ' + key); if (path) path.push(key); out[key] = detachTracks(v, seen, path, paths); if (path) path.pop(); }
+    for (const key of Object.keys(value)) { const v = value[key]; if (typeof v === 'function') throw Error('Composed packet holds a function at ' + key); if (path) path.push(key); out[key] = detachTracks(v, seen, path, paths, projectiles); if (path) path.pop(); }
     return out;
   }
   // The inverse, over the receiver's replay: `track(id)` returns its track object or null.
   // In place: the receiver owns the structured-cloned record, so the markers are replaced where they sit instead of rebuilding
   // the graph (11-22 run 35: the rebuild was 0.34 ms a tick of the frame's 11.6 plus its garbage). Shared references stay shared.
-  function attachTracks(value, track, seen = new Set(), paths = null) {
+  function attachTracks(value, track, seen = new Set(), paths = null, projectile = null) {
     if (Array.isArray(paths)) {
       for (const p of paths) {
         let o = value, k = 0; for (; k < p.length - 1 && o !== null && typeof o === 'object'; k++) o = o[p[k]];
         if (o === null || typeof o !== 'object' || p.length === 0) continue;
-        const slot = p[p.length - 1], m = o[slot]; if (m !== null && typeof m === 'object' && Number.isInteger(m.__track)) o[slot] = track(m.__track);
+        const slot = p[p.length - 1], m = o[slot]; if (m !== null && typeof m === 'object') { if (Number.isInteger(m.__track)) o[slot] = track(m.__track); else if (projectile && Number.isInteger(m.__projectile)) o[slot] = projectile(m); }
       }
       return value;
     }
     if (value === null || typeof value !== 'object') return value;
     if (value.__track !== undefined && Number.isInteger(value.__track) && Object.keys(value).length === 1) return track(value.__track);
+    if (projectile && Number.isInteger(value.__projectile)) return projectile(value);
     if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return value;
     if (seen.has(value)) return value;
     seen.add(value);
-    if (Array.isArray(value)) { for (let i = 0; i < value.length; i++) value[i] = attachTracks(value[i], track, seen); return value; }
-    for (const key in value) value[key] = attachTracks(value[key], track, seen);
+    if (Array.isArray(value)) { for (let i = 0; i < value.length; i++) value[i] = attachTracks(value[i], track, seen, null, projectile); return value; }
+    for (const key in value) value[key] = attachTracks(value[key], track, seen, null, projectile);
     return value;
   }
   // The transferable form of a compose() result. Everything the receiver owns a copy of is replaced
   // (tracks, the recorder simulation, the equipment table, scene assets); closures are described.
-  function dehydrate(composed, {readiness = null, assetsSerial = null} = {}) {
+  function dehydrate(composed, {readiness = null, assetsSerial = null, projectiles = null} = {}) {
     const frame = composed.frame, f = {...frame};
     delete f.recorderFire; delete f.equipment; delete f.rate; delete f.weaponState; delete f.visuals; delete f.weaponProfile;
     delete f.orbitOverlay; delete f.followCamera; delete f.orbitCamera;
@@ -186,7 +201,7 @@
     if (frame.overlays) { f.overlays = detachOverlays(frame.overlays); delete f.overlays.groundWeapons; }
     const s = composed.scope;
     const trackPaths = [];
-    return {schema: 'halo3-composed-frame/v1', clock: frame.clock, order: frame.order, readiness, assetsSerial, frame: detachTracks(f, new Map(), [], trackPaths), trackPaths,
+    return {schema: 'halo3-composed-frame/v1', clock: frame.clock, order: frame.order, readiness, assetsSerial, frame: detachTracks(f, new Map(), [], trackPaths, projectileIndex(projectiles)), trackPaths,
       trackId: composed.track.id, bodyTrackId: composed.bodyTrack.id, death: !!composed.death,
       weaponProfileId: composed.weaponProfile?.id ?? null, profileId: composed.profile?.id ?? null, selectedProfileId: composed.selectedProfile?.id ?? null,
       scope: s ? {zoomSupported: !!s.zoomSupported, zoomIdentity: s.zoomIdentity ?? null, levels: s.zoomDefinition?.levels ?? null} : null};
@@ -245,5 +260,5 @@
     if (expected.overlays?.detonations !== actual.overlays?.detonations) identity.push('overlays.detonations');
     return {equal: !diff && !identity.length, diff, identity};
   }
-  root.HaloComposerHost = {POSE_WRITTEN, installRealm, createDocument, attach, sampleOverlays, detachOverlays, sampleEnvironment, completeOverlays, controlsKey, isTrack, detachTracks, attachTracks, dehydrate, normalize, firstDifference, compareFrames};
+  root.HaloComposerHost = {POSE_WRITTEN, installRealm, createDocument, attach, sampleOverlays, detachOverlays, sampleEnvironment, completeOverlays, controlsKey, isTrack, detachTracks, attachTracks, projectileOf, dehydrate, normalize, firstDifference, compareFrames};
 })(globalThis);

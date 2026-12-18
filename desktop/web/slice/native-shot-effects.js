@@ -16,6 +16,10 @@ const Native=globalThis.HaloNativeFunctions;
 const BUCKET=120;
 function timeBuckets(count,interval){const buckets=new Map();for(let n=0;n<count;n++){const span=interval(n);if(!span)continue;const lo=Math.floor(span[0]/BUCKET),hi=Math.floor(span[1]/BUCKET);if(!(hi-lo<1e6))return null;for(let b=lo;b<=hi;b++){let list=buckets.get(b);if(!list)buckets.set(b,list=[]);list.push(n);}}return buckets;}
 const NO_ITEMS=[];
+// The contrail key of a shot's layer, built once per shot (decoded shots never change).
+const shotLayerIds=new WeakMap();
+function shotLayerId(shot,layerIndex){let ids=shotLayerIds.get(shot);if(!ids)shotLayerIds.set(shot,ids=[]);
+ return ids[layerIndex]??='shot:'+JSON.stringify([shot.lifetime,shot.weaponTagIndex,shot.barrel||0,shot.clock,shot.order,layerIndex]);}
 // Effects move step 3 (12-11): in the host view the host builds the ribbon vertices (NlContrails.cs) from one f64 record per contrail:
 // 0-2 origin, 3-5 unit direction, 6 distance, 7 path offset, 8-10 eye, 11 size, 12 cos, 13 sin, 14-16 colour x intensity, 17 alpha,
 // 18 edge alpha, 19 time, 20 segments, 21 strips, 22 shape (0 other, 1 aligned ribbon, 2 cross, 3 ngon), 23 sides, 24-25 tiling,
@@ -140,7 +144,7 @@ diffuseColor*=nativeTexel;`);};material.customProgramCacheKey=()=>`native-contra
     // Keep the native origin below; only unresolved rays use the muzzle.
     const firstPerson=shot.lifetime===firstPersonLifetime;
     // Reconstructed shots from separate lifetimes may share a film tick/order.
-    commands.push({id:'shot:'+JSON.stringify([shot.lifetime,shot.weaponTagIndex,shot.barrel||0,shot.clock,shot.order,layerIndex]),layer,barrel,age,origin:start?.origin??(firstPerson&&firstPersonMuzzle||shot.origin),direction:segment?.direction??shot.direction,distance:segment?.distance,approximate:shot.approximate,firstPerson,emissionCadence:cadence.source});
+    commands.push({id:shotLayerId(shot,layerIndex),layer,barrel,age,origin:start?.origin??(firstPerson&&firstPersonMuzzle||shot.origin),direction:segment?.direction??shot.direction,distance:segment?.distance,approximate:shot.approximate,firstPerson,emissionCadence:cadence.source});
    }
   }
   const P=(window.HaloHost||window.parent).HaloPlayback;
@@ -151,18 +155,22 @@ diffuseColor*=nativeTexel;`);};material.customProgramCacheKey=()=>`native-contra
    // authored trail lifetime. Avoid walking all expired film paths every frame.
    const lastPoint=track.positions[track.positions.length-1];
    if(!lastPoint||!barrel.contrails.some(layer=>lastPoint[0]>clock-layer.life*60))continue;
-   for(const [layerIndex,layer]of barrel.contrails.entries()){if(lastPoint[0]<=clock-layer.life*60)continue;let length=0;for(let i=1;i<track.positions.length;i++){
+   const trackKey='track:'+track.datum+':'+track.start.join(':')+':';
+   for(const [layerIndex,layer]of barrel.contrails.entries()){if(lastPoint[0]<=clock-layer.life*60)continue;const layerKey=trackKey+layerIndex+':';let length=0;for(let i=1;i<track.positions.length;i++){
     const a=track.positions[i-1],b=track.positions[i];if(a[7]||b[7]||b[0]<=a[0]||b[0]-a[0]>15)continue;
     const segmentLength=Math.hypot(b[3]-a[3],b[4]-a[4],b[5]-a[5]),offset=length;length+=segmentLength;
     const lo=Math.max(a[0],clock-layer.life*60),hi=Math.min(b[0],clock,track.end?.[0]??clock);if(hi<=lo||hi===b[0]&&!P.beforeOrAt(b,clock,order))continue;
     // Do not connect through an attachment transition or extrapolate missing film deltas.
     if((track.transitions||[]).some(t=>t[0]>=a[0]&&t[0]<=b[0]))continue;
     const origin=a.slice(3,6).map((v,j)=>v+(b[j+3]-v)*(lo-a[0])/(b[0]-a[0])),end=a.slice(3,6).map((v,j)=>v+(b[j+3]-v)*(hi-a[0])/(b[0]-a[0])),direction=end.map((v,j)=>v-origin[j]),distance=Math.hypot(...direction);if(distance<1e-8)continue;
-    commands.push({id:'track:'+track.datum+':'+track.start.join(':')+':'+layerIndex+':'+i,layer,barrel,age:(clock-(lo+hi)/2)/60,origin,direction,distance,pathOffset:offset+segmentLength*(lo-a[0])/(b[0]-a[0]),recorded:!track.reconstructed,approximate:!!track.reconstructed});
+    commands.push({id:layerKey+i,layer,barrel,age:(clock-(lo+hi)/2)/60,origin,direction,distance,pathOffset:offset+segmentLength*(lo-a[0])/(b[0]-a[0]),recorded:!track.reconstructed,approximate:!!track.reconstructed});
    }}
   }
   if(this.checking)this.commandIds=commands.map(c=>c.id);
   const cameraBasis=(window.HaloHost||window.parent).HaloRenderer.basis(camera),view=new T.Vector3(cameraBasis[2],cameraBasis[5],cameraBasis[8]),normalizedView=view.clone().normalize(),eye=new T.Vector3(...(camera.center||[0,0,0])).addScaledVector(view,camera.safeDistance??camera.distance??0);
+  // Nothing reads the per-trail input report in the viewer: HaloPrototype.contrailInputDiagnostics=true builds it (12-17: a report per
+  // trail per draw was the largest allocation of a fight, and the state copied to the page carried it).
+  const report=window.HaloPrototype?.contrailInputDiagnostics===true,inputs=this.contrailInputs??=new Array(16),value=j=>Native.evaluateProperty(valueGpu,j,inputs);let valueGpu=null;
   for(const command of commands){
     const {id,layer,barrel,age}=command;active.add(id);if(command.recorded)recorded++;else visible++;if(command.approximate)approximate++;
     let item=this.instances.get(id);
@@ -171,7 +179,8 @@ diffuseColor*=nativeTexel;`);};material.customProgramCacheKey=()=>`native-contra
     if(!item){const geometry=new T.BufferGeometry();let material=this.acquireMaterial(layer);if(!material){material=this.createMaterial(layer);}
      const mesh=new T.Mesh(geometry,material);mesh.frustumCulled=false;item={geometry,material,mesh,layer};this.instances.set(id,item);this.group.add(mesh);
     }
-    const inputs=Array(16).fill(.5);inputs[0]=age/layer.life;inputs[6]=clock/60;inputs[7]=0;inputs[11]=barrel.initialVelocity;inputs[12]=1;
+    inputs.fill(.5);valueGpu=layer.gpu;inputs[0]=age/layer.life;inputs[6]=clock/60;inputs[7]=0;inputs[11]=barrel.initialVelocity;inputs[12]=1;
+    if(report){
     // Report missing dependencies without changing approximate submissions or
     // passing sparse values into an evaluator that supplies its own defaults.
     const populatedInputs=[];for(const index of [0,6,7,11,12])populatedInputs[index]=inputs[index];
@@ -179,7 +188,8 @@ diffuseColor*=nativeTexel;`);};material.customProgramCacheKey=()=>`native-contra
     const tracerStatus=command.recorded?{status:'not-applicable',eligible:null}:nativeTracerEligibility(barrel.roundsBetweenTracers);
     const diagnostic={id,propertyInputs:dependencyStatus,tracer:tracerStatus,emissionCadence:command.emissionCadence??'recorded-projectile-path',firstPersonOwner:!!command.firstPerson,edgeFadeSource:command.firstPerson?'viewer-first-person-visibility-fallback':'authored-edge-fade',nativeEligibility:'unknown',nativeInputsCertified:false,scope:'Approximate submitted contrail only; native point membership and accepted input values unresolved'};
     item.mesh.userData.nativeInputEligibility=diagnostic;inputDiagnostics.push(diagnostic);
-    const value=j=>Native.evaluateProperty(layer.gpu,j,inputs),size=value(1),color=Native.mapRange(layer.gpu,5,value(5)),alpha=value(6)*value(7),intensity=value(9);
+    }
+    const size=value(1),color=Native.mapRange(layer.gpu,5,value(5)),alpha=value(6)*value(7),intensity=value(9);
     item.material.userData.nativeContrailUniforms.nativePaletteV.value=value(10);item.material.userData.nativeContrailUniforms.nativeBlackPoint.value=value(8);
     const origin=new T.Vector3(...command.origin),direction=new T.Vector3(...command.direction).normalize(),distance=command.distance??(this.clipRay?this.clipRay(origin,direction,barrel.maximumRange):barrel.maximumRange);
     const profileAngle=Math.acos(Math.min(1,Math.abs(normalizedView.dot(direction))))*180/Math.PI,edgeFaded=!command.firstPerson&&!!layer.appearanceFlags?.includes('EdgeFaded'),edgeFade=edgeFaded?Native.clamp((profileAngle-layer.edgeFadeCutoff)/Math.max(layer.edgeFadeRange,1e-5)):1;

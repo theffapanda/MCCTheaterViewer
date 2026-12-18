@@ -89,30 +89,39 @@ export function nativeLandingImpact(contacts,origin,velocity,radius){
 }
 
 const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],add=(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]],mul=(a,s)=>[a[0]*s,a[1]*s,a[2]*s],dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],len=a=>Math.hypot(a[0],a[1],a[2]);
-function closestOnTriangle(p,a,b,c){
- const ab=sub(b,a),ac=sub(c,a),ap=sub(p,a),d1=dot(ab,ap),d2=dot(ac,ap);if(d1<=0&&d2<=0)return a;
- const bp=sub(p,b),d3=dot(ab,bp),d4=dot(ac,bp);if(d3>=0&&d4<=d3)return b;
- const vc=d1*d4-d3*d2;if(vc<=0&&d1>=0&&d3<=0)return add(a,mul(ab,d1/(d1-d3)));
- const cp=sub(p,c),d5=dot(ab,cp),d6=dot(ac,cp);if(d6>=0&&d5<=d6)return c;
- const vb=d5*d2-d1*d6;if(vb<=0&&d2>=0&&d6<=0)return add(a,mul(ac,d2/(d2-d6)));
- const va=d3*d6-d5*d4;if(va<=0&&d4-d3>=0&&d5-d6>=0)return add(b,mul(sub(c,b),(d4-d3)/((d4-d3)+(d5-d6))));
- const k=1/(va+vb+vc);return add(a,add(mul(ab,vb*k),mul(ac,vc*k)));
+// Closest points of a segment and a triangle in plain numbers (12-17: the array version made ~60 small arrays per candidate
+// triangle of every simulated tick). Same arithmetic in the same order, so the results are bit-identical.
+// Results: ct* = closest point on the triangle, cs*/cp* = the pair of closestSegments, best* = the kept pair and its distance.
+let ct0=0,ct1=0,ct2=0,cs0=0,cs1=0,cs2=0,cp0=0,cp1=0,cp2=0,bs0=0,bs1=0,bs2=0,bt0=0,bt1=0,bt2=0,bestDistance=Infinity;
+function closestOnTriangle(p0,p1,p2,a,b,c){
+ const a0=a[0],a1=a[1],a2=a[2],b0=b[0],b1=b[1],b2=b[2],c0=c[0],c1=c[1],c2=c[2];
+ const ab0=b0-a0,ab1=b1-a1,ab2=b2-a2,ac0=c0-a0,ac1=c1-a1,ac2=c2-a2,ap0=p0-a0,ap1=p1-a1,ap2=p2-a2,d1=ab0*ap0+ab1*ap1+ab2*ap2,d2=ac0*ap0+ac1*ap1+ac2*ap2;if(d1<=0&&d2<=0){ct0=a0;ct1=a1;ct2=a2;return;}
+ const bp0=p0-b0,bp1=p1-b1,bp2=p2-b2,d3=ab0*bp0+ab1*bp1+ab2*bp2,d4=ac0*bp0+ac1*bp1+ac2*bp2;if(d3>=0&&d4<=d3){ct0=b0;ct1=b1;ct2=b2;return;}
+ const vc=d1*d4-d3*d2;if(vc<=0&&d1>=0&&d3<=0){const s=d1/(d1-d3);ct0=a0+ab0*s;ct1=a1+ab1*s;ct2=a2+ab2*s;return;}
+ const cq0=p0-c0,cq1=p1-c1,cq2=p2-c2,d5=ab0*cq0+ab1*cq1+ab2*cq2,d6=ac0*cq0+ac1*cq1+ac2*cq2;if(d6>=0&&d5<=d6){ct0=c0;ct1=c1;ct2=c2;return;}
+ const vb=d5*d2-d1*d6;if(vb<=0&&d2>=0&&d6<=0){const s=d2/(d2-d6);ct0=a0+ac0*s;ct1=a1+ac1*s;ct2=a2+ac2*s;return;}
+ const va=d3*d6-d5*d4;if(va<=0&&d4-d3>=0&&d5-d6>=0){const s=(d4-d3)/((d4-d3)+(d5-d6));ct0=b0+(c0-b0)*s;ct1=b1+(c1-b1)*s;ct2=b2+(c2-b2)*s;return;}
+ const k=1/(va+vb+vc),u=vb*k,w=vc*k;ct0=a0+(ab0*u+ac0*w);ct1=a1+(ab1*u+ac1*w);ct2=a2+(ab2*u+ac2*w);
 }
 function closestSegments(p1,q1,p2,q2){
- const d1=sub(q1,p1),d2=sub(q2,p2),r=sub(p1,p2),a=dot(d1,d1),e=dot(d2,d2),g=dot(d2,r);let s,t;
- if(a<=1e-12&&e<=1e-12)return [p1,p2];
+ const d10=q1[0]-p1[0],d11=q1[1]-p1[1],d12=q1[2]-p1[2],d20=q2[0]-p2[0],d21=q2[1]-p2[1],d22=q2[2]-p2[2],r0=p1[0]-p2[0],r1=p1[1]-p2[1],r2=p1[2]-p2[2];
+ const a=d10*d10+d11*d11+d12*d12,e=d20*d20+d21*d21+d22*d22,g=d20*r0+d21*r1+d22*r2;let s,t;
+ if(a<=1e-12&&e<=1e-12){cs0=p1[0];cs1=p1[1];cs2=p1[2];cp0=p2[0];cp1=p2[1];cp2=p2[2];return;}
  if(a<=1e-12){s=0;t=Math.min(1,Math.max(0,g/e));}
- else{const c=dot(d1,r);if(e<=1e-12){t=0;s=Math.min(1,Math.max(0,-c/a));}
-  else{const b=dot(d1,d2),den=a*e-b*b;s=den>1e-12?Math.min(1,Math.max(0,(b*g-c*e)/den)):0;t=(b*s+g)/e;if(t<0){t=0;s=Math.min(1,Math.max(0,-c/a));}else if(t>1){t=1;s=Math.min(1,Math.max(0,(b-c)/a));}}}
- return [add(p1,mul(d1,s)),add(p2,mul(d2,t))];
+ else{const c=d10*r0+d11*r1+d12*r2;if(e<=1e-12){t=0;s=Math.min(1,Math.max(0,-c/a));}
+  else{const b=d10*d20+d11*d21+d12*d22,den=a*e-b*b;s=den>1e-12?Math.min(1,Math.max(0,(b*g-c*e)/den)):0;t=(b*s+g)/e;if(t<0){t=0;s=Math.min(1,Math.max(0,-c/a));}else if(t>1){t=1;s=Math.min(1,Math.max(0,(b-c)/a));}}}
+ cs0=p1[0]+d10*s;cs1=p1[1]+d11*s;cs2=p1[2]+d12*s;cp0=p2[0]+d20*t;cp1=p2[1]+d21*t;cp2=p2[2]+d22*t;
 }
-function closestSegmentTriangle(s0,s1,a,b,c){
- const n=cross(sub(b,a),sub(c,a)),d0=dot(sub(s0,a),n),d1=dot(sub(s1,a),n);
- if(d0*d1<0){const x=add(s0,mul(sub(s1,s0),d0/(d0-d1))),q=closestOnTriangle(x,a,b,c);if(len(sub(q,x))<1e-7)return [x,x,0];}
- let best=null;const consider=(ps,pt)=>{const d=len(sub(ps,pt));if(!best||d<best[2])best=[ps,pt,d];};
- consider(s0,closestOnTriangle(s0,a,b,c));consider(s1,closestOnTriangle(s1,a,b,c));
- for(const [u,w] of [[a,b],[b,c],[c,a]]){const [ps,pt]=closestSegments(s0,s1,u,w);consider(ps,pt);}
- return best;
+function keepCloser(s0,s1,s2,t0,t1,t2){const d=Math.hypot(s0-t0,s1-t1,s2-t2);if(d<bestDistance){bestDistance=d;bs0=s0;bs1=s1;bs2=s2;bt0=t0;bt1=t1;bt2=t2;}}
+// [point on the segment, point on the triangle, distance], or null when the distance is above `limit`.
+function closestSegmentTriangle(s0,s1,a,b,c,limit){
+ const u0=b[0]-a[0],u1=b[1]-a[1],u2=b[2]-a[2],w0=c[0]-a[0],w1=c[1]-a[1],w2=c[2]-a[2],n0=u1*w2-u2*w1,n1=u2*w0-u0*w2,n2=u0*w1-u1*w0;
+ const d0=(s0[0]-a[0])*n0+(s0[1]-a[1])*n1+(s0[2]-a[2])*n2,d1=(s1[0]-a[0])*n0+(s1[1]-a[1])*n1+(s1[2]-a[2])*n2;
+ if(d0*d1<0){const k=d0/(d0-d1),x0=s0[0]+(s1[0]-s0[0])*k,x1=s0[1]+(s1[1]-s0[1])*k,x2=s0[2]+(s1[2]-s0[2])*k;closestOnTriangle(x0,x1,x2,a,b,c);if(Math.hypot(ct0-x0,ct1-x1,ct2-x2)<1e-7){const x=[x0,x1,x2];return [x,x,0];}}
+ bestDistance=Infinity;
+ closestOnTriangle(s0[0],s0[1],s0[2],a,b,c);keepCloser(s0[0],s0[1],s0[2],ct0,ct1,ct2);closestOnTriangle(s1[0],s1[1],s1[2],a,b,c);keepCloser(s1[0],s1[1],s1[2],ct0,ct1,ct2);
+ closestSegments(s0,s1,a,b);keepCloser(cs0,cs1,cs2,cp0,cp1,cp2);closestSegments(s0,s1,b,c);keepCloser(cs0,cs1,cs2,cp0,cp1,cp2);closestSegments(s0,s1,c,a);keepCloser(cs0,cs1,cs2,cp0,cp1,cp2);
+ return bestDistance>limit?null:[[bs0,bs1,bs2],[bt0,bt1,bt2],bestDistance];
 }
 // Contacts of an upright pill standing at `feet`. triangles(min, max, visit(a, b, c, twoSided))
 // supplies candidate collision triangles (plain [x, y, z] arrays, wound to face their plane).
@@ -121,7 +130,7 @@ export function nativePillContacts(triangles,feet,radius,height,reach){
  if(typeof triangles!=='function')throw Error('Collision triangle provider required');
  const s0=[feet[0],feet[1],feet[2]+radius],s1=[feet[0],feet[1],feet[2]+Math.max(radius,height-radius)],R=radius+reach,out=[];
  triangles([feet[0]-R,feet[1]-R,feet[2]-reach],[feet[0]+R,feet[1]+R,feet[2]+height+reach],(a,b,c,twoSided=false)=>{
-  const hit=closestSegmentTriangle(s0,s1,a,b,c);if(!hit||hit[2]>R)return;
+  const hit=closestSegmentTriangle(s0,s1,a,b,c,R);if(!hit)return;
   const fn=cross(sub(b,a),sub(c,a)),fl=len(fn);if(!(fl>0))return;const face=mul(fn,1/fl);
   if(!twoSided&&dot(sub(hit[0],a),face)<-1e-6)return;
   const normal=hit[2]>1e-6?mul(sub(hit[0],hit[1]),1/hit[2]):face;
@@ -273,6 +282,7 @@ export function nativeMeleeLungeExit(velocity,reference){
 // leftFoot, rightFoot} world positions of the pre-IK pose or null, anchor(tick) -> film row position
 // or null, anchorRate (fraction of the difference removed per tick, 0 disables), start {position,
 // velocity, yaw}.
+const MOTION_ROWS=[['positions',3],['velocities',3],['facings',1],['bodies',1],['programs',1],['groundeds',1],['impacts',1],['landings',3],['requests',3],['teleports',1]];
 export class NativePlayerMotion{
  constructor(begin,inputs,{triangles,pose=null,anchor=null,anchorRate=0,anchorLag=0,anchorDeadband=0,anchorVerticalDeadband=null,start,rate=60,biped=NATIVE_MP_SPARTAN_MOTION,trace=null,hosted=false,pushes=null,melee=null,teleport=null}={}){
   // teleport(tick) -> null, or {position, forward} when a teleporter sends this unit on that tick (sendTeleport).
@@ -612,6 +622,18 @@ export class NativePlayerMotion{
  rows(from=0){
   const n=this.length,count=Math.max(0,n-from);
   return {from,count,positions:this.positions.slice(3*from,3*n),velocities:this.velocities.slice(3*from,3*n),facings:this.facings.slice(from,n),bodies:this.bodies.slice(from,n),programs:this.programs.slice(from,n),groundeds:this.groundeds.slice(from,n),impacts:this.impacts.slice(from,n),landings:this.landings.slice(3*from,3*n),requests:this.requests.slice(3*from,3*n),teleports:this.teleports.slice(from,n)};
+ }
+ // Everything the next step reads besides the rows (plain data, structured-clone safe), for adopt() in another realm. The
+ // contact lists share their contact objects; cloned together they still do.
+ resumeState(){return {begin:this.begin,length:this.length,state:this.state,fresh:this.fresh,contacts:this.contacts,contactCache:this.contactCache,contactAge:this.contactAge,touched:this.touched,anchorApplied:this.anchorApplied,contactTick:this.contactTick};}
+ // Take over a simulation of this same life run in another realm (source: its ShippedPlayerMotion rows; resume: its
+ // resumeState at exactly those rows): the next step continues as if every tick had been stepped here.
+ adopt(source,resume){
+  if(this.hosted||this.live!=null||!resume?.state||resume.begin!==this.begin||source?.begin!==this.begin||resume.length!==source.length||!(resume.length>this.length))return false;
+  const n=resume.length;if(n>this.capacity){let c=Math.max(256,this.capacity);while(c<n)c*=2;this.grow(c);}
+  for(const [k,width] of MOTION_ROWS)this[k].set(source[k].subarray(0,n*width));
+  for(const k of ['state','fresh','contacts','contactCache','contactAge','touched','anchorApplied','contactTick'])this[k]=resume[k];
+  this.length=n;return true;
  }
  landing(tick){return motionLanding(this,tick);}
  // Position, velocity and motor program of a simulated tick (or of the tick being stepped, during its pose call), else null.

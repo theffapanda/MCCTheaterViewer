@@ -1,5 +1,5 @@
 import * as T from './three.module.js';
-import {equipmentParticleBirths,equipmentParticleState} from './equipment-particles.js';
+import {equipmentParticleBirths,equipmentParticleState,COLLIDING_FIRST_AGE} from './equipment-particles.js';
 import {nativeEquipmentParticle,equipmentModelFade} from './equipment-scene.js';
 import {ModelRowCollector,poseModelParticle} from './particle-rows.js';
 import {rowStride} from './particle-row-layout.js';
@@ -38,7 +38,7 @@ export class ParticleDebris{
    if(elapsed>=births.end)continue;
    const placed=place(entry);if(!placed||placed.restricted)continue;
    const mode=placed.firstPerson?'first':'third';let state=entry.states.get(mode);if(!state)entry.states.set(mode,state=new Map());
-   for(const birth of births){const seconds=elapsed-birth.born;if(seconds<0||seconds>=birth.life)continue;
+   for(const birth of births){const seconds=elapsed-birth.born;if(seconds<COLLIDING_FIRST_AGE||seconds>=birth.life)continue;
     for(let copy=0;copy<placed.copies;copy++){
      stats.live++;const id=birth.index+':'+copy;let one=state.get(id);
      // "Tint from lightmap": the lighting at the casing's birth; it changes once, when the map's lighting has loaded.

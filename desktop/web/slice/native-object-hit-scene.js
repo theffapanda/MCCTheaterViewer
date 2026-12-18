@@ -198,7 +198,7 @@ export class NativeObjectHitScene extends NativeImpactScene{
   const local={trackId:target.id,kind,nodeName:surface.node,position:new T.Vector3(...surface.position).applyMatrix4(inv).toArray(),
    normal:new T.Vector3(...surface.normal).transformDirection(inv).toArray(),direction:new T.Vector3(...direction).transformDirection(inv).toArray()};
   const unresolved=[...result.unresolved,...(late?['pose-sampled-after-creation']:[]),...(impactSource?[impactSource]:[])];
-  return {records:result.records.map(r=>({...r,attachment:local,approximate:true,unresolved}))};
+  return {records:result.records.map(r=>({...r,lead:candidate.flying||shot.recorderFire?1:0,attachment:local,approximate:true,unresolved}))};
  }
  recordSupported(){return true;}
  resolveLayer(record,definition,layerIndex,e,context){

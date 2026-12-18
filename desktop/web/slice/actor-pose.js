@@ -33,12 +33,15 @@ import { unitActionPhase, unitHeatAction, unitRoundAction } from './animations.j
 import { blendDeathEntry } from './corpse-ragdoll-gate.js';
 export function createActorPoseSystem(env){
 const window=env.window,embedded=env.embedded;
+const workerTicking=env.workerTicking??(()=>false);
 const motionSource=env.motionSource??(()=>'local'),tileDraw=env.tileDraw??(()=>false);
 // env.machineSupport() -> MachineCollision | null (slice/machine-collision.js): device machines in their pose of a tick.
 const machineSupport=env.machineSupport??(()=>null);
 // env.placedSupport() -> {query(box, callback), key} | null (machine-physics-shapes.js createPlacedSupport): the physics
 // shapes of placed scenery, which the structure collision does not hold (a player on Blackout's wall shelves had no floor).
 const placedSupport=env.placedSupport??(()=>null);
+// env.crateSupport() -> {query(box, callback), key} | null: the page's authored crate triangles (the pose worker only).
+const crateSupport=env.crateSupport??(()=>null);
 const data=env.data,mapData=env.mapData,mapMesh=env.mapMesh,mapCollision=env.mapCollision,collisionSource=env.collisionSource,bipedCamera=env.bipedCamera,playerGroundingIndex=env.playerGroundingIndex,weaponBundles=env.weaponBundles,animationLibrary=env.animationLibrary,actors=env.actors;
 const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z),q=()=>new T.Quaternion(),axisZ=v(0,0,1);
 let crouchTimelines=new Map(),crouchReplay=null;
@@ -66,7 +69,7 @@ function withBodyStance(frame,track,clock,library){const stance=bodyStance(track
 // while moving or airborne; its turns become the action's direction. A clip set without decoded
 // turns (dual wield, carry) faces the recorded aim, as before.
 const locomotionTimelines=new Map(),facingTimelines=new Map();let locomotionReplay=null,locomotionCamera=null,locomotionSource=null;
-let groundingReplay=null,groundingSource=null,groundingObjects=false,groundingMachines=null,groundingPlaced=null,groundingWorld=null,groundingIndex=null,groundingSampleKey=null;
+let groundingReplay=null,groundingSource=null,groundingObjects=false,groundingMachines=null,groundingPlaced=null,groundingCrates=null,groundingWorld=null,groundingIndex=null,groundingSampleKey=null;
 const groundingTimelines=new Map();
 // Authored crates the map pass still draws (unchanged scenario placements, e.g. Citadel's Forge crates) are
 // neither in the authored collision world nor among the placed-object models, so players ran through them
@@ -78,7 +81,22 @@ const groundingTimelines=new Map();
 // upright shape is not where it stands after its hinges are loosened, and the machine support answers for it at every tick.
 const posedCrateKeys=()=>{const rows=machineSupport()?.scene?.rows,keys=new Set();if(rows)for(const row of rows)if(row.block==='crates')keys.add('crates:'+row.placement.index);return keys;};
 let crateParts=null,cratePartsMap=null,cratePartsRows=null;const crateScratch=[];let crateDepth=0;
+// The pose worker's crates (12-17): the page's own baked triangles of the parts above, exported once (authoredCrateExport), so
+// both realms' support queries return the same corners in the same order. The worker built them from the crate models instead,
+// whose corners differ in the last float digits: a life that touched a crate ended up to 0.11 units apart between the realms.
+let crateExport=null;
+function authoredCrateExport(){
+ const map=mapData(),mesh=mapCollision()?.mesh,rows=machineSupport()?.scene?.rows??null,geometry=mesh?.geometry;if(!geometry?.index||!map?.scenarioObjectGeometry)return null;
+ const e=crateExport;if(e&&e.map===map&&e.rows===rows&&e.geometry===geometry)return e.value;
+ const posed=posedCrateKeys(),parts=map.scenarioObjectGeometry.parts.filter(p=>p.scenarioPlacement?.kind==='crates'&&!posed.has('crates:'+p.scenarioPlacement.index)).sort((x,y)=>x.start-y.start),source=geometry.attributes.position,index=geometry.index.array;
+ const positions=new Float32Array(parts.reduce((n,p)=>n+p.count,0)*3),list=[];let at=0;
+ for(const p of parts){const first=at/3;for(let i=p.start;i<p.start+p.count;i++){const v=index[i];positions[3*at]=source.getX(v);positions[3*at+1]=source.getY(v);positions[3*at+2]=source.getZ(v);at++;}list.push([p.scenarioPlacement.index,first,at/3]);}
+ let h=2166136261;const bits=new Uint32Array(positions.buffer);for(let i=0;i<bits.length;i++){h^=bits[i];h=Math.imul(h,16777619)>>>0;}
+ const value=positions.length?{parts:list,positions,key:list.length+'.'+positions.length/9+'.'+h.toString(16)}:null;
+ crateExport={map,rows,geometry,value};return value;
+}
 function authoredCrateTriangles(box,callback){
+ const exported=crateSupport();if(exported)return exported.query(box,callback);
  const map=mapData(),render=mapCollision();if(!render?.tree?.queryTriangleIds)return;
  const rows=machineSupport()?.scene?.rows??null;
  if(cratePartsMap!==map||cratePartsRows!==rows){cratePartsMap=map;cratePartsRows=rows;const posed=posedCrateKeys();crateParts=(map?.scenarioObjectGeometry?.parts||[]).filter(p=>p.scenarioPlacement?.kind==='crates'&&!posed.has('crates:'+p.scenarioPlacement.index)).map(p=>[p.start/3,(p.start+p.count)/3]).sort((x,y)=>x[0]-y[0]);}
@@ -106,9 +124,9 @@ function livingCollision(){
  // Placed scenery with a physics model (placedSupport) is support in every query, with or without a tick: it does not move.
  // Scenery only: crates keep the paths above (their drawn triangles), and scenery without a physics model stays unsolid.
  // Only with an authored collision source, like the machines.
- const source=collisionSource()??null,objects=typeof mapMesh().userData.environmentTriangles==='function',machines=machineSupport()??null,placed=placedSupport()??null;
- if((machines!==groundingMachines||placed!==groundingPlaced)&&source===groundingSource&&objects===groundingObjects){groundingMachines=machines;groundingPlaced=placed;groundingTimelines.clear();locomotionTimelines.clear();facingTimelines.clear();bodyPoseHistories.clear();legBaseMemo.clear();}
- if(source!==groundingSource||objects!==groundingObjects){groundingMachines=machines;groundingPlaced=placed;
+ const source=collisionSource()??null,objects=typeof mapMesh().userData.environmentTriangles==='function',machines=machineSupport()??null,placed=placedSupport()??null,crates=crateSupport()??null;
+ if((machines!==groundingMachines||placed!==groundingPlaced||crates!==groundingCrates)&&source===groundingSource&&objects===groundingObjects){groundingMachines=machines;groundingPlaced=placed;groundingCrates=crates;groundingTimelines.clear();locomotionTimelines.clear();facingTimelines.clear();bodyPoseHistories.clear();legBaseMemo.clear();}
+ if(source!==groundingSource||objects!==groundingObjects){groundingMachines=machines;groundingPlaced=placed;groundingCrates=crates;
   if(groundingWorld&&groundingWorld!==mapCollision())groundingWorld.mesh.geometry.dispose();
   groundingSource=source;groundingObjects=objects;groundingWorld=source?playerCollisionWorld(source):mapCollision();
   if(groundingWorld!==mapCollision()){const world=groundingWorld,ma=new T.Vector3(),mb=new T.Vector3(),mc=new T.Vector3();world.mesh.userData.environmentTriangles=(box,callback)=>{mapMesh().userData.environmentTriangles?.(box,callback);authoredCrateTriangles(box,callback);placedSupport()?.query(box,callback);
@@ -457,8 +475,9 @@ function eliteStance(track,clock,bundle){
 // The callers reach this several times per draw (eye, pose inputs, legs): with a slice per call the draw rate fell from
 // about 80 to 41 a second for the 1.5-3 s of a catch-up. One slice, then none for NATIVE_MOTION_REST_MS, whoever asks.
 const NATIVE_MOTION_NEAR=12,NATIVE_MOTION_SLICE_MS=2.5,NATIVE_MOTION_REST_MS=6;let nativeMotionSliceEnd=-Infinity;
-function nativeMotionCatchUp(motion,target){
+function nativeMotionCatchUp(motion,target,track=null){
  const started=performance.now();let done=motion.begin+motion.length-1;
+ if(done<target&&track&&awaitMotionHandover(track,motion))return false;
  if(started-nativeMotionSliceEnd<NATIVE_MOTION_REST_MS)return done>=target;
  while(done<target){done=Math.min(target,done+4);motion.fill(done);if(performance.now()-started>=NATIVE_MOTION_SLICE_MS)break;}
  nativeMotionSliceEnd=performance.now();
@@ -474,6 +493,43 @@ const nativeMotions=new Map(),nativeOwnerSlots=new WeakMap(),nativeOwnerAnchors=
 // and reads the mirror while that simulation is catching up (after a POV change or a forward seek).
 const shippedMotions=new Map(),motionWatch=new Map(),motionBlends=new Map(),motionStats={shipments:0,rows:0,gaps:0,tileReads:0,tileWaits:0,localReads:0,mirrorAssists:0};
 const MOTION_WATCH_MS=2000;
+// Hand-over (12-17): after a jump the worker re-simulates the life from its spawn in its own idle time, and this realm's
+// simulation takes the finished rows and stepping state (NativePlayerMotion.adopt) instead of stepping the same ticks
+// again in slices of the draws (they were ~2.5-5 ms of every draw for up to 1.5 s after a jump). Until then the film
+// rows answer, as during the slices. Only while the worker is being asked for ticks (playing), and only for the same support world; with no
+// progress for MOTION_HANDOVER_MS, or a refused hand-over, the slices here run as before. HaloPrototype.motionHandover=false
+// keeps the slices; motionHandoverCheck=true steps the life here too and compares it (motionStats.handoverCheck).
+const MOTION_HANDOVER_MS=400,motionHandovers=new Map();Object.assign(motionStats,{handovers:0,handoverTicks:0,handoversRefused:0,handoverTimeouts:0,handoverMs:0,handoverCheck:null});
+function awaitMotionHandover(track,motion){
+ if(motion.hosted||window.HaloPrototype?.motionHandover===false||motionSource()!=='worker'||!workerTicking())return false;
+ const now=performance.now();let w=motionHandovers.get(track.id);
+ if(!w||w.motion!==motion||now-w.asked>1000)motionHandovers.set(track.id,w={motion,since:now,asked:now,progress:now,length:-1,failed:false});
+ w.asked=now;motionWatch.set(track.id,now);if(w.failed)return false;
+ const mirror=shippedMotions.get(track.id),length=mirror?.lifetime===track.lifetime?mirror.motion?.length??0:0;
+ if(length!==w.length){w.length=length;w.progress=now;}
+ if(now-w.progress>MOTION_HANDOVER_MS){w.failed=true;motionStats.handoverTimeouts++;return false;}
+ return true;
+}
+function takeMotionHandover(id,mirror,resume,supportKey){
+ const w=motionHandovers.get(id),entry=nativeMotions.get(id),motion=entry&&!entry.error?entry.motion:null;
+ if(!w||!motion||w.motion!==motion||w.failed)return;
+ const before=motion.length;
+ if(!mirror.motion||supportKey==null||supportKey!==env.supportKey?.()){w.failed=true;motionStats.handoversRefused++;return;}
+ if(before>=mirror.motion.length){motionHandovers.delete(id);return;}
+ if(window.HaloPrototype?.motionHandoverCheck===true){motionStats.handoverCheck=compareMotionHandover(id,motion,mirror.motion,resume,motionStats.handoverCheck);motionHandovers.delete(id);return;}
+ if(!motion.adopt(mirror.motion,resume)){w.failed=true;motionStats.handoversRefused++;return;}
+ motionStats.handovers++;motionStats.handoverTicks+=motion.length-before;motionStats.handoverMs=performance.now()-w.since;motionHandovers.delete(id);
+}
+// Check: the same ticks stepped here against the worker's rows and state.
+function compareMotionHandover(id,motion,source,resume,total){
+ const c=total??{lives:0,ticks:0,differentTicks:0,maxPosition:0,list:[]},had=motion.length;motion.fill(source.begin+source.length-1);c.lives++;c.ticks+=source.length;
+ let first=-1,max=0,count=0;const widths={positions:3,velocities:3,facings:1,bodies:1,programs:1,groundeds:1,requests:3};
+ const differ=i=>Object.keys(widths).filter(k=>{for(let j=0;j<widths[k];j++)if(source[k][i*widths[k]+j]!==motion[k][i*widths[k]+j])return true;return false;});
+ for(let i=0;i<source.length;i++){if(!differ(i).length)continue;count++;if(first<0)first=i;for(let k=0;k<3;k++)max=Math.max(max,Math.abs(source.positions[3*i+k]-motion.positions[3*i+k]));}
+ c.differentTicks+=count;c.maxPosition=Math.max(c.maxPosition,max);
+ const row=(m,i)=>({p:[...m.positions.subarray(3*i,3*i+3)],v:[...m.velocities.subarray(3*i,3*i+3)],r:[...m.requests.subarray(3*i,3*i+3)],f:m.facings[i],b:m.bodies[i],g:m.groundeds[i],a:m.programs[i]});
+ if(c.list.length<24)c.list.push({id,begin:source.begin,ticks:source.length,had,count,max,first:first<0?null:source.begin+first,fields:first<0?null:differ(first),worker:first<0?null:row(source,first),local:first<0?null:row(motion,first)});return c;
+}
 // Hosted player body (slice/hosted-player-body.js): in a realm with the native bridge, the film owner's life is
 // moved by halo3.dll's own Havok body instead of the fitted contact model, its rows produced ahead of the clock
 // one bridge exchange per tick. Until they reach the clock the reader takes the worker's mirror or the film rows
@@ -725,7 +781,7 @@ function ownerLunges(replay,track,timeline,sampling,rate){
 let nativeMotionSerial=0;
 function nativeMotionEntry(track){
  const replay=(window.HaloHost||window.parent).HALO_REPLAY,owner=filmOwnerSlot(replay)===track.slot,anchoring=owner?filmOwnerAnchor(replay,track.slot):NATIVE_MOTION_ANCHOR_OTHER;
- const collision=livingCollision(),machines=machineSupport(),key=[replay,collision,machines,placedSupport()??null];
+ const collision=livingCollision(),machines=machineSupport(),key=[replay,collision,machines,placedSupport()??null,crateSupport()??null];
  if(!nativeMotionKey||key.some((x,i)=>x!==nativeMotionKey[i])){nativeMotions.clear();nativeMotionKey=key;}
  let entry=nativeMotions.get(track.id);
  // The owner's life waits for the push table (one fetch per session); the caller reads the film rows meanwhile.
@@ -798,7 +854,7 @@ function ownerSimEntry(track,clock){
  const done=m.begin+m.length-1;
  if(m.hosted){hostedBodies?.request(entry,tick);return needed<=done?entry:null;}
  if(needed>done){
-  try{if(needed-done>NATIVE_MOTION_NEAR){if(!nativeMotionCatchUp(m,needed))return null;}else m.fill(needed);}catch(error){entry.error=error.message;return null;}
+  try{if(needed-done>NATIVE_MOTION_NEAR){if(!nativeMotionCatchUp(m,needed,track))return null;}else m.fill(needed);}catch(error){entry.error=error.message;return null;}
  }
  return entry;
 }
@@ -824,6 +880,21 @@ function withOwnerSim(track,clock,run){
  const outer=ownerSim;ownerSim={track,motion:entry.motion,serial:entry.serial};
  try{return run();}finally{ownerSim=outer;}
 }
+// The eye's blend from the film row to the simulated position, once a life's simulation has caught up (12-17).
+// It used to advance by 1/NATIVE_MOTION_BLEND on every call: two or three calls a draw, so its length followed the draw rate,
+// the calls of one draw used different weights, and a stopped view was left part-way until something else drew it (the
+// picture then crept on each redraw of the same tick). Now it runs on the wall clock, NATIVE_MOTION_BLEND_MS in all (what 20
+// calls came to at 60 draws a second), and a stopped film takes the simulated position at once: there is no motion to hide the
+// step in. HaloPrototype.nativeMotionBlendByCalls=true: the per-call blend.
+const NATIVE_MOTION_BLEND_MS=150,NATIVE_MOTION_BLEND_STEP_MS=50;
+function motionBlendNext(holder,weight){
+ const w=typeof window!=='undefined'?window:null;
+ if(w?.HaloPrototype?.nativeMotionBlendByCalls===true)return Math.min(1,weight+1/NATIVE_MOTION_BLEND);
+ let running=true;try{const t=(w?.HaloHost||w?.parent)?.HaloTransport;if(t&&t.running===false)running=false;}catch{}
+ const now=performance.now(),last=holder.blendAt;holder.blendAt=now;
+ if(!running)return 1;
+ return Math.min(1,weight+(weight>0&&last!=null?Math.min(now-last,NATIVE_MOTION_BLEND_STEP_MS):0)/NATIVE_MOTION_BLEND_MS+(weight>0?0:1e-3));
+}
 function nativePlayerPositionNow(track,clock,filmPosition,entry,owner,report){
  const motion=entry.motion,target=Math.min(Math.floor(clock)+1,entry.last),done=motion.begin+motion.length-1;
  try{
@@ -833,12 +904,12 @@ function nativePlayerPositionNow(track,clock,filmPosition,entry,owner,report){
     const mirror=shippedMotions.get(track.id);if(mirror?.motion&&mirror.lifetime===track.lifetime&&mirror.motion.at(Math.min(clock,mirror.last))){motionStats.mirrorAssists++;return nativePlayerPositionShipped(track,clock,filmPosition,mirror,report);}
     return report({status:'catching-up',source:'hosted',hosted:hostedBodies?{status:hostedBodies.status,failed:hostedBodies.failed,stats:{...hostedBodies.stats}}:null,trackId:track.id,simulated:motion.length,remaining:target-done});}
   }
-  else if(target-done>NATIVE_MOTION_NEAR&&!nativeMotionCatchUp(motion,target)){entry.blend=0;
+  else if(target-done>NATIVE_MOTION_NEAR&&!nativeMotionCatchUp(motion,target,track)){entry.blend=0;
    // While this simulation catches up, the worker's mirror of the same life answers when its rows reach the clock.
    const mirror=shippedMotions.get(track.id);if(mirror?.motion&&mirror.lifetime===track.lifetime&&mirror.motion.at(Math.min(clock,mirror.last))){motionStats.mirrorAssists++;return nativePlayerPositionShipped(track,clock,filmPosition,mirror,report);}
    return report({status:'catching-up',trackId:track.id,simulated:motion.length,remaining:target-(motion.begin+motion.length-1)});}
   const state=motion.at(Math.min(clock,entry.last));if(!state)return report({status:'outside-life',trackId:track.id});
-  entry.blend=Math.min(1,entry.blend+1/NATIVE_MOTION_BLEND);
+  entry.blend=motionBlendNext(entry,entry.blend);
   const w=entry.blend,position=filmPosition?[0,1,2].map(k=>filmPosition[k]+(state.position[k]-filmPosition[k])*w):state.position;
   window.slicePreview.nativePlayerMotion={status:'native',source:motion.hosted?'hosted':'local',movementTraits:entry.movementTraits??null,hosted:motion.hosted&&hostedBodies?{status:hostedBodies.status,stats:{...hostedBodies.stats}}:null,owner,anchor:owner?{rate:motion.anchorRate,lag:motion.anchorLag,deadband:motion.anchorDeadband,measured:nativeOwnerAnchors.get((window.HaloHost||window.parent).HALO_REPLAY)?.measured??null}:null,trackId:track.id,tick:state.tick,simulated:motion.length,blend:w,position:state.position,filmPosition:filmPosition?[...filmPosition]:null,airborne:state.airborne,grounded:state.grounded,landing:motion.landing?.(state.tick)??null,
    difference:filmPosition?Math.hypot(state.position[0]-filmPosition[0],state.position[1]-filmPosition[1],state.position[2]-filmPosition[2]):null};
@@ -852,7 +923,7 @@ function nativePlayerPositionShipped(track,clock,filmPosition,mirror,report){
  if(clock<m.begin||clock>mirror.last)return report({status:'outside-life',source:'worker',trackId:track.id});
  const state=m.at(Math.min(clock,mirror.last));
  if(!state){motionBlends.set(track.id,0);return report({status:'catching-up',source:'worker',trackId:track.id,simulated:m.length,remaining:Math.max(0,Math.min(Math.floor(clock)+1,mirror.last)-m.last)});}
- const w=Math.min(1,(motionBlends.get(track.id)??0)+1/NATIVE_MOTION_BLEND);motionBlends.set(track.id,w);
+ const w=motionBlendNext(mirror,motionBlends.get(track.id)??0);motionBlends.set(track.id,w);
  const position=filmPosition?[0,1,2].map(k=>filmPosition[k]+(state.position[k]-filmPosition[k])*w):state.position;
  window.slicePreview.nativePlayerMotion={status:'native',source:'worker',owner:!!mirror.owner,anchor:mirror.anchor??null,trackId:track.id,tick:state.tick,simulated:m.length,blend:w,position:state.position,filmPosition:filmPosition?[...filmPosition]:null,airborne:state.airborne,grounded:state.grounded,landing:m.landing?.(state.tick)??null,
   difference:filmPosition?Math.hypot(state.position[0]-filmPosition[0],state.position[1]-filmPosition[1],state.position[2]-filmPosition[2]):null};
@@ -879,18 +950,31 @@ function simulatedPlayerState(track,tick){
 function nativeMotionTracks(){
  const now=performance.now(),ids=[];for(const [id,at] of motionWatch){if(now-at>MOTION_WATCH_MS)motionWatch.delete(id);else ids.push(id);}
  const resend={};for(const id of ids){const mirror=shippedMotions.get(id);if(mirror&&mirror.resend!==false&&mirror.resend!=null)resend[id]=mirror.resend;}
- return {ids,resend};
+ const handover=[];for(const [id,w] of motionHandovers){if(now-w.asked>1000)motionHandovers.delete(id);else if(!w.failed)handover.push(id);}
+ return {ids,resend,handover};
+}
+// Worker side, between ticks: keep stepping the watched lives that have not reached the last clock asked for. True while any is behind.
+function nativeMotionContinue(ids,clock,budgetMs){
+ const started=performance.now();
+ for(const id of ids||[]){
+  const entry=nativeMotions.get(id),motion=entry&&!entry.error?entry.motion:null;if(!motion||motion.hosted||motion.live!=null||!(clock>=motion.begin&&clock<=entry.last))continue;
+  const target=Math.min(Math.floor(clock)+1,entry.last);let done=motion.begin+motion.length-1;
+  try{while(done<target){done=Math.min(target,done+4);motion.fill(done);if(performance.now()-started>=budgetMs){nativeMotionSliceEnd=performance.now();return true;}}}catch(error){entry.error=error.message;}
+ }
+ return false;
 }
 // Worker side: the watched lives' states at this clock and their rows not shipped yet (entry.sent), from the
 // same simulations the body poses use (withOwnerSim). tracks = the packet's lives at this clock.
-function nativeMotionShipment(ids,clock,tracks){
+function nativeMotionShipment(ids,clock,tracks,handover=null){
  const replay=(window.HaloHost||window.parent).HALO_REPLAY,byTrack={},transfer=[];
  for(const id of ids||[]){
   const track=(tracks||[]).find(t=>t.id===id);if(!track){byTrack[id]={id,status:'unavailable',reason:'no life at this tick',lifetime:null,serial:null,begin:null,last:null,rows:null};continue;}
   let status=null;try{nativePlayerPosition(track,clock,null);status=window.slicePreview.nativePlayerMotion;}catch(error){byTrack[id]={id:track.id,status:'failed',reason:String(error?.message??error),lifetime:track.lifetime,serial:null,begin:null,last:null,rows:null};continue;}
   const entry=nativeMotions.get(track.id),motion=entry?.motion??null;
   const record={id:track.id,status:status?.status??'unknown',reason:status?.reason??null,remaining:status?.remaining??null,lifetime:track.lifetime,serial:entry?.serial??null,begin:motion?.begin??null,length:motion?.length??null,last:entry?.last??null,owner:replay?filmOwnerSlot(replay)===track.slot:false,anchor:status?.anchor??null,rows:null};
-  if(motion){const from=Number.isInteger(entry.sent)&&entry.sent<=motion.length?entry.sent:0,rows=motion.rows(from);if(rows.count>0){record.rows=rows;transfer.push(rows.positions.buffer,rows.velocities.buffer,rows.facings.buffer,rows.bodies.buffer,rows.programs.buffer,rows.groundeds.buffer,rows.impacts.buffer,rows.landings.buffer,rows.requests.buffer,rows.teleports.buffer);}entry.sent=motion.length;}
+  if(motion){const from=Number.isInteger(entry.sent)&&entry.sent<=motion.length?entry.sent:0,rows=motion.rows(from);if(rows.count>0){record.rows=rows;transfer.push(rows.positions.buffer,rows.velocities.buffer,rows.facings.buffer,rows.bodies.buffer,rows.programs.buffer,rows.groundeds.buffer,rows.impacts.buffer,rows.landings.buffer,rows.requests.buffer,rows.teleports.buffer);}entry.sent=motion.length;
+   // The stepping state behind exactly the rows shipped so far, once the life has reached this clock (see the hand-over above).
+   if(handover?.includes(id)&&!motion.hosted&&motion.live==null&&motion.begin+motion.length-1>=Math.min(Math.floor(clock),entry.last))record.resume=motion.resumeState();}
   byTrack[id]=record;
  }
  return {clock,byTrack,transfer};
@@ -907,6 +991,7 @@ function acceptNativeMotion(shipment){
   if(record.rows&&mirror.motion){if(mirror.motion.append(record.rows)){mirror.resend=false;motionStats.rows+=record.rows.count;}else if(mirror.resend===false){mirror.resend=mirror.motion.length;motionStats.gaps++;}}
   // Rows this mirror never saw (a shipment dropped before the embed listened, or ignored): ask for them from here.
   if(mirror.motion&&Number.isInteger(record.length)&&mirror.motion.length<record.length&&mirror.resend===false){mirror.resend=mirror.motion.length;motionStats.gaps++;}
+  if(record.resume&&mirror.motion?.length===record.resume.length)takeMotionHandover(id,mirror,record.resume,shipment.supportKey);
  }
 }
 function marker(rig,name){return rig.data.markers.find(m=>m.name===name)?.instances[0]
@@ -995,6 +1080,6 @@ function prefillTimelines(budgetMs=4,clock=null){
  return {state:order.length?'filling':'complete',filled,remaining:order.length};
 }
 const prefillStatus=()=>({...prefill.stats,created:prefill.created.size,done:prefill.done.size,lives:prefill.lives?.length??0,ticks:prefill.ticks});
-return {simulatedPlayerState,prefillTimelines,prefillStatus,crouchTimelineFor,bodyStance,withBodyStance,livingCollision,bodyAirborne,bodyPoseAirborne,nativeLegBase,bodyLandingBlend,groundFitTimeline,applyGroundFit,nativeLocomotion,bodyPoseHistory,rewindOwnerSim,bodyInputsAt,nativeBodyFacing,eliteStance,bodyUnitAction,unitHeatSpan,filmOwnerSlot,nativeMotionEntry,nativeMotionPose,nativeMotionPoseOffsets,ownerSimMotion,ownerSimTag,withOwnerSim,nativePlayerPosition,nativeMotionTracks,nativeMotionShipment,nativeMotionResend,acceptNativeMotion,motionStats,shippedMotions,marker,rowAt,poseStandardBody,
+return {simulatedPlayerState,prefillTimelines,prefillStatus,nativeMotionContinue,authoredCrateExport,crouchTimelineFor,bodyStance,withBodyStance,livingCollision,bodyAirborne,bodyPoseAirborne,nativeLegBase,bodyLandingBlend,groundFitTimeline,applyGroundFit,nativeLocomotion,bodyPoseHistory,rewindOwnerSim,bodyInputsAt,nativeBodyFacing,eliteStance,bodyUnitAction,unitHeatSpan,filmOwnerSlot,nativeMotionEntry,nativeMotionPose,nativeMotionPoseOffsets,ownerSimMotion,ownerSimTag,withOwnerSim,nativePlayerPosition,nativeMotionTracks,nativeMotionShipment,nativeMotionResend,acceptNativeMotion,motionStats,shippedMotions,marker,rowAt,poseStandardBody,
  get locomotionSource(){return locomotionSource;},get groundingTimelines(){return groundingTimelines;},get facingTimelines(){return facingTimelines;},get locomotionTimelines(){return locomotionTimelines;}};
 }
