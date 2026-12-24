@@ -78,7 +78,6 @@
       }
     } finally { db.close(); }
   }
-  async function clearCache() { const db = await cacheDB(); try { const tx = db.transaction(['replays', 'recent'], 'readwrite'); tx.objectStore('replays').clear(); tx.objectStore('recent').clear(); await done(tx); } finally { db.close(); } }
   // Shared buffers the host posts (App.cs "renderer-enable": PostSharedBufferToScript with {channel}); the native 3D view
   // writes its per-tick object packet into 'native-view' (slice/native-view-objects.js) and the host reads it in place.
   const sharedBuffers = new Map();
@@ -86,7 +85,7 @@
   // A nested frame (slice/embed.html reads this object through HaloHost) may ask here while the buffer landed on the page or
   // the parent frame: fall through the same-origin parents.
   const sharedBuffer = name => { const own = sharedBuffers.get(name); if (own) return own; try { if (window.parent !== window) return window.parent.MCCDesktop?.sharedBuffer?.(name) ?? null; } catch { /* cross-origin parent */ } return null; };
-  window.MCCDesktop = { native, clearCache, sharedBuffer };
+  window.MCCDesktop = { native, sharedBuffer };
   // Film switcher (index.html #filmSwitcher): the film name in the header opens the catalog grouped by map, the
   // current map first. Map preparation state (map-storage-report "full") marks other maps ready or first open; it is
   // read once, when the menu first opens (the report digests installed map files).
@@ -253,7 +252,6 @@
     // counts the dropped kinds back in.
     window.HaloFrameServices?.dropPhysicsRecords(result.replay);
     window.HALO_REPLAY = result.replay; window.HALO_MAP = result.map;
-    await native('status', { text: `${film.name} \u00b7 ${result.replay.players.length} players \u00b7 ${result.map.hasGeometry ? '3D map ready' : 'Tracks only'}` });
   } };
 })();
 

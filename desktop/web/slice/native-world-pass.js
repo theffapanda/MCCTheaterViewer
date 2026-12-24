@@ -45,6 +45,8 @@ function readinessOwnerPath(object){const names=[];for(let node=object;node&&nam
 
 // Part 2: the material binding walk runs in full at least this often while native-only draws skip it.
 const BINDINGS_FULL_EVERY=60;
+// Most programs one pass keeps alive (retainProgram).
+const RETAINED_PROGRAMS=1024;
 export class NativeWorldPass {
  constructor(renderer,{getBuffers}={}){this.renderer=renderer;this.getBuffers=getBuffers;this.materials=new Map();this.updated=new Set();this.target=new T.WebGLRenderTarget(1,1,{count:2,depthBuffer:false,stencilBuffer:false});this.preparedObjects=new WeakMap();this.readyPrograms=new WeakMap();this.readyMaterialKeys=new WeakMap();this.materialKeys=new WeakMap();this.nextMaterialKey=0;this.context=renderer.getContext();this.contextCanvas=this.context.canvas||renderer.domElement;this.invalidateContext=()=>{this.contextInvalidated=true;this.preparationGeneration=(this.preparationGeneration||0)+1;};this.contextCanvas?.addEventListener('webglcontextlost',this.invalidateContext);this.contextCanvas?.addEventListener('webglcontextrestored',this.invalidateContext);}
  register(material,contract){
@@ -52,6 +54,33 @@ export class NativeWorldPass {
   if(this.materials.has(material))return;
   const entry=installSceneRadiance(material,contract);this.readinessRevision=(this.readinessRevision||0)+1;const release=()=>{this.readinessRevision=(this.readinessRevision||0)+1;this.releaseRevision=(this.releaseRevision||0)+1;(this.releasedAt??=new WeakMap()).set(material,this.releaseRevision);this.materials.delete(material);this.materialKeys.delete(material);material.removeEventListener('dispose',release);};
   material.addEventListener('dispose',release);this.materials.set(material,{entry,release});
+ }
+ // Three deletes a program with the last material that uses it. An effect whose materials all ended (a contrail, an overflow
+ // particle) then had its program linked again by the next one: the readiness gate dropped that draw, a preparation relinked the
+ // same source, and the draw was made again (12-21: 17-25 times in 5 s of an Assembly fight, 7-11% of the frame thread). The pass
+ // holds one use of every program it has checked until it is disposed, so a later material finds it ready.
+ // HaloPrototype.retainPrograms=false leaves the lifetime to three. Status: HaloWorldReadiness().
+ retainProgram(program){
+  if(globalThis.window?.HaloPrototype?.retainPrograms===false||!program.program||!(program.usedTimes>0))return;
+  const held=this.retainedPrograms??=new Set();if(held.has(program)||held.size>=RETAINED_PROGRAMS)return;held.add(program);program.usedTimes++;
+ }
+ releaseRetainedPrograms(){
+  const held=this.retainedPrograms;if(!held)return;this.retainedPrograms=null;const programs=this.renderer.info?.programs;
+  for(const program of held){if(--program.usedTimes>0)continue;
+   const i=programs?programs.indexOf(program):-1;if(i>=0){programs[i]=programs[programs.length-1];programs.pop();}program.destroy();}
+ }
+ // Why the gate refused a draw: counts, and the last 32 refusals with up to 4 of their drawables.
+ noteReadinessMiss(objects,scene,camera,scan){
+  const s=this.readinessMisses??={count:0,noProgram:0,unready:0,keyChanged:0,unregistered:0,last:[]};s.count++;
+  const row={at:Math.round(performance.now()),pending:objects.length,objects:[]};
+  try{const actual=this.inspectPrograms(objects.slice(0,4),scene,camera);
+   for(const object of objects.slice(0,4)){const materials=[].concat(object.material||[]),programs=actual?.get(object)??[];
+    const why=materials.some(m=>!this.materials.has(m))?'unregistered':programs.some(p=>!p.program)?'noProgram':programs.some(p=>this.readyPrograms.get(p.program)!==p.program.program)?'unready':'keyChanged';
+    s[why]++;const m=materials[0],source=m?.userData?.nativeParticleSource?.layer??m?.userData?.nativeContrailSource?.layer;
+    row.objects.push([why,m?.userData?.nativeContrailSource?'contrail':m?.type??null,object.name||m?.name||readinessOwnerPath(object)||null,String(source?.texture??source?.source??'').slice(0,120)]);}
+  }catch(error){row.error=String(error?.message??error);}
+  s.last.push(row);if(s.last.length>32)s.last.shift();
+  if(globalThis.window)globalThis.window.HaloWorldReadiness=()=>({misses:this.readinessMisses,checks:this.readinessChecks,retained:this.retainedPrograms?.size??0,programs:this.renderer.info?.programs?.length??null});
  }
  checkContext(){if(this.disposed||this.contextInvalidated||this.renderer.getContext()!==this.context||this.context.isContextLost())throw Error('World shader preparation cancelled or context invalidated');}
  materialKey(material,scan){
@@ -433,6 +462,7 @@ export class NativeWorldPass {
    if(programs?.length)this.fastReadyVariants.set(object,{key:keys.get(object),programs});
   }
   const ready=readyCount+newlyReady.size===objects.length;
+  if(!ready)this.noteReadinessMiss(pending.filter(object=>!newlyReady.has(object)),scene,camera,scan);
   this.readinessSnapshot={scene,camera,ready,revision:this.readinessRevision||0,handles:this.readinessHandleScan,width:this.contextCanvas.width,height:this.contextCanvas.height};this.readinessHandleScan=null;
   // Per size (11-20): tiles at cell size and the full-size presentation alternate; each size keeps its snapshot.
   (this.readinessSnapshots??=new Map()).set(this.contextCanvas.width+'x'+this.contextCanvas.height,this.readinessSnapshot);
@@ -512,7 +542,7 @@ export class NativeWorldPass {
     // limit) must not take the whole world down. Its materials give up their
     // lowest-impact optional texture feature and recompile on the next preparation,
     // or are hidden when they have nothing left to drop; the rest keeps preparing.
-    for(const program of pendingPrograms){checkCurrent();program.getUniforms();program.getAttributes();if(program.diagnostics?.runnable===false){const actions=[...(programOwners.get(program)||[])].map(material=>{const dropped=material.userData?.trimNativeSamplers?.();if(!dropped)material.visible=false;return {material:material.name||material.type,action:dropped?'dropped '+dropped:'hidden'};});const failure={program:program.name,log:program.diagnostics.programLog||'',actions};(this.programFailures??=[]).push(failure);if(this.programFailures.length>64)this.programFailures.shift();gpuLog('warn','World program failed to link ('+failure.log.trim()+'): '+actions.map(a=>a.material+' '+a.action).join(', '));continue;}this.readyPrograms.set(program,program.program);}
+    for(const program of pendingPrograms){checkCurrent();program.getUniforms();program.getAttributes();if(program.diagnostics?.runnable===false){const actions=[...(programOwners.get(program)||[])].map(material=>{const dropped=material.userData?.trimNativeSamplers?.();if(!dropped)material.visible=false;return {material:material.name||material.type,action:dropped?'dropped '+dropped:'hidden'};});const failure={program:program.name,log:program.diagnostics.programLog||'',actions};(this.programFailures??=[]).push(failure);if(this.programFailures.length>64)this.programFailures.shift();gpuLog('warn','World program failed to link ('+failure.log.trim()+'): '+actions.map(a=>a.material+' '+a.action).join(', '));continue;}this.readyPrograms.set(program,program.program);this.retainProgram(program);}
     const completedConfiguration=this.configurationKey(scene,camera),completedScan=new Map();
     if(completedConfiguration===configuration)for(const object of batch){const key=this.objectKey(object,configuration,completedScan);if(key!==submittedKeys.get(object))continue;let ready=this.preparedObjects.get(object);if(!ready)this.preparedObjects.set(object,ready=new Set());if(ready.size>=16)ready.delete(ready.values().next().value);ready.add(key);for(const material of [].concat(object.material||[])){let keys=this.readyMaterialKeys.get(material);if(!keys)this.readyMaterialKeys.set(material,keys=new Set());if(keys.size>=16)keys.delete(keys.values().next().value);keys.add(this.materialKey(material,completedScan));}}
     batchTimings.push({batchIndex,objects:Math.min(32,objects.length-start),elapsedMs:performance.now()-batchStartedAt});
@@ -730,5 +760,5 @@ export class NativeWorldPass {
    foregroundPass.renderTransparent(scene,submit);
   }finally{for(const material of active)setSceneRadiance(material,profile,false);for(const [material,visible]of unsupported)material.visible=visible;if(this.bindless)this.bindless.captureOnly=false;r.setRenderTarget(previous);r.autoClear=clear;r.resetState();}
  }
- dispose(){this.disposed=true;this.preparationGeneration=(this.preparationGeneration||0)+1;this.contextCanvas?.removeEventListener('webglcontextlost',this.invalidateContext);this.contextCanvas?.removeEventListener('webglcontextrestored',this.invalidateContext);for(const[material,{release}]of this.materials){material.removeEventListener('dispose',release);releaseSceneRadiance(material);}this.materials.clear();this.preparedObjects=new WeakMap();this.readyPrograms=new WeakMap();this.readyMaterialKeys=new WeakMap();this.renderer.setRenderTargetFramebuffer(this.target,undefined);this.target.dispose();}
+ dispose(){this.disposed=true;this.preparationGeneration=(this.preparationGeneration||0)+1;this.contextCanvas?.removeEventListener('webglcontextlost',this.invalidateContext);this.contextCanvas?.removeEventListener('webglcontextrestored',this.invalidateContext);for(const[material,{release}]of this.materials){material.removeEventListener('dispose',release);releaseSceneRadiance(material);}this.materials.clear();this.releaseRetainedPrograms();this.preparedObjects=new WeakMap();this.readyPrograms=new WeakMap();this.readyMaterialKeys=new WeakMap();this.renderer.setRenderTargetFramebuffer(this.target,undefined);this.target.dispose();}
 }

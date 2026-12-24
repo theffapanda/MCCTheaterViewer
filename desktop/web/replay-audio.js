@@ -452,7 +452,7 @@
   if(groundAudio?.schema==='halo3-recorded-vehicle-ground-audio/v1'&&groundAudio.mapHash===scene.mapHash&&groundAudio.filmHash===replay.film?.sha256){
    cues.push(...groundAudio.records);stats.vehicleGroundAudio=groundAudio.stats;
   }
-  const vehicleShots=root.HaloVehicleWeaponAudio?.collect(replay,scene,index);
+  const vehicleShots=root.HaloVehicleWeaponAudio?.collect(replay,scene,index,timeline?.weaponLoopInputs?.recorderFire?.vehicleShots);
   stats.vehicleWeaponAudio=vehicleShots?.stats??{matchedOnsets:0,reason:'Vehicle weapon audio module unavailable'};
   for(const shot of vehicleShots?.onsets||[]){
    const vehicle=shot.vehicle,source={vehicleId:vehicle.id,vehicleMapHash:scene.mapHash,vehiclePositions:vehicle.states.filter(s=>s.position),vehicleParents:vehicle.states.filter(s=>s.parent!==undefined),vehiclePlacement:vehicle.scenarioPlacement?.position};

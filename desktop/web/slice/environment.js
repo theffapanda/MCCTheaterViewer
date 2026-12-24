@@ -46,6 +46,17 @@ export function nativeEnvironmentState(state,local,environment=null,lighting=nul
 }
 function rotation(pose){if(pose.orientation){const {forward,left,up}=pose.orientation;return new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(new T.Vector3(...forward),new T.Vector3(...left),new T.Vector3(...up)));}const [yaw,pitch,roll]=pose.rotation||[0,0,0];return new T.Quaternion().setFromAxisAngle(new T.Vector3(1,0,0),roll).multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,-1,0),pitch)).multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,0,1),yaw));}
 function markerPosition(definition,name){if(!name||name==='invalid')return new T.Vector3();const marker=definition.markers.find(m=>m.name===name)?.instances[0];if(!marker)return null;const p=new T.Vector3(...marker.position);let bone=marker.bone,visited=new Set();while(bone>=0&&definition.bones[bone]){if(visited.has(bone))return null;visited.add(bone);const b=definition.bones[bone];p.multiply(new T.Vector3(...b.scale)).applyQuaternion(new T.Quaternion(...b.rotation)).add(new T.Vector3(...b.position));bone=b.parent;}return p;}
+// The spawn points this game uses (the film's variant or the scenario defaults hold every mode's): an initial spawn point's kind names
+// its mode, and a variant placement carries its own engine flags (0 = every mode), the same bits. Forge and unknown modes keep all.
+const INITIAL_SPAWN_BIT={ctf:1,slayer:2,oddball:4,koth:8,territories:32,assault:64,vip:128,infection:256},SPAWN_ENGINE_BIT={1:1,2:2,3:4,4:8,6:128,7:16,8:32,9:64,10:256};
+export function spawnPointInGame(replay,point){
+ const bit=SPAWN_ENGINE_BIT[replay?.gameVariant?.engineType];if(!bit)return true;
+ const kind=/\\([a-z]+)_initial_spawn_point$/.exec(point.tagPath||'')?.[1],own=kind&&INITIAL_SPAWN_BIT[kind];if(own&&own!==bit)return false;
+ const scene=replay.mapVariant?.scene,index=/^spawn:(\d+)$/.exec(point.id||'')?.[1];if(index===undefined||!scene)return true;
+ let flags=spawnFlags.get(scene);if(!flags)spawnFlags.set(scene,flags=new Map([...(scene.objects||[]),...(scene.retainedDefaults||[])].map(p=>[p.variantIndex,p.properties?.engineFlags])));
+ const value=flags.get(Number(index));return !Number.isInteger(value)||!(value&0x3ff)||!!(value&bit);
+}
+const spawnFlags=new WeakMap();
 export class Environment {
  constructor(scene,mapHash,refresh=()=>{},{authoredCrates=false}={}){
   this.mapHash=mapHash;this.scene=scene;this.effects=new GrenadeEffects(scene);this.ready=false;this.stats={visible:0,pending:true};
@@ -86,6 +97,7 @@ export class Environment {
  }
   update(state={objects:[],responses:[],replaced:[]},camera=null){
   if(state.spawnPointsFallback)state={...state,objects:[...state.objects,...(this.profile?.placements||[]).filter(p=>{const d=this.profile.definitions[p.tagIndex];return d?.editorOnly&&/\\(?:respawn_point|[^\\]*initial_spawn_point)$/.test(d.tagPath);}).map(p=>({...p,id:'spawn-default:'+p.kind+':'+p.index,tagPath:this.profile.definitions[p.tagIndex].tagPath,mapHash:this.mapHash,editorMarker:true,scale:1}))]};
+   if(state.showSpawnPoints){const replay=(window.HaloHost||window.parent)?.HALO_REPLAY||window.HALO_REPLAY;state={...state,objects:state.objects.filter(o=>!o.editorMarker||spawnPointInGame(replay,o))};}
    this.state=state;const objects=this.models?.update(state.objects,camera)||{visible:0,unsupported:state.objects.length},authored=this.authored?.update(state.authored||[],camera,false),wreckage=this.updateWreckage(state.wreckage,camera),events=[];if(this.models)invalidateEnvironmentCollision(this.models.group);this.lightRequests=[];let unsupportedResponses=0;
   if(this.ready)for(const e of state.responses||[]){if(e.unsupported||!e.pose?.position){unsupportedResponses++;continue;}const native=this.profile.definitions[e.tagIndex];if(!native)continue;
    // Native response type 1 plays DelayEffect; type 0 executes both transitions.

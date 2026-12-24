@@ -33,6 +33,18 @@
   }
   const pair=[project(a),project(b)];return pair.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y))?pair:null;
  }
+ const KINDS=['allyBias','enemyBias','enemyForbid','death'],COLORS={allyBias:'#91dba0',enemyBias:'#e2b477',enemyForbid:'#ff7886',death:'#c3a2e3'};
+ // The host's zone rows (NativeRenderer.cs SetInfluence): x, y, bottom, top, full radius, falloff radius, kind, 0; heights clipped to the floor slice.
+ const ZONE_LIMIT=96;
+ function zoneRows(zones,zBounds=[-Infinity,Infinity]){
+  const rows=[];
+  for(const z of zones){
+   if(!finite(z.position)||!valid(z.settings)||z.settings.falloffRadius<=0||rows.length>=ZONE_LIMIT*8)continue;
+   const lo=Math.max(z.position[2]+z.settings.lower,zBounds[0]),hi=Math.min(z.position[2]+z.settings.upper,zBounds[1]);if(lo>hi)continue;
+   rows.push(z.position[0],z.position[1],lo,hi,z.settings.fullRadius,z.settings.falloffRadius,KINDS.indexOf(z.kind),0);
+  }
+  return rows;
+ }
  function placements(replay,profile,focus){
   const v=replay.mapVariant,scene=v?.scene,hash=replay.map?.sha256;
   if(v&&(v.status!=='decoded'||!scene||scene.mapHash!==hash))return {points:[],note:'Spawn variant unresolved; no default placements substituted.'};
@@ -76,33 +88,47 @@
   return result;
  }
  function attach({replay,map,element,invalidate}){
-  const profile=root.HaloSpawnInfluenceData?.maps?.[map.sourceMapHash];let visible=false,chosen=null,lastPanel='',hitPoints=[];
+  const profile=root.HaloSpawnInfluenceData?.maps?.[map.sourceMapHash];let visible=false,chosen=null,lastPanel='',hitPoints=[],hostZones=[];
   const status=document.createElement('p'),legend=document.createElement('p'),select=document.createElement('select'),score=document.createElement('strong'),terms=document.createElement('div'),note=document.createElement('p');
   status.className=note.className='hint';legend.className='spawn-influence-legend';legend.textContent='Green: ally · Amber: enemy · Red: exclusion · Dashed purple: recent death extent';
-  select.id='spawnInfluencePoint';select.setAttribute('aria-label','Inspect spawn influence');score.id='spawnInfluenceScore';terms.id='spawnInfluenceTerms';note.textContent='Partial proximity estimate, not a spawn prediction. Linear radial falloff is assumed. Zones, natural weight, hazards, objectives, random bias and obstruction tests are not included. 3D wireframes show outer influence bounds through walls; floor slices clip their height. Death outlines add no score; decay and queue behavior are unverified.';
+  select.id='spawnInfluencePoint';select.setAttribute('aria-label','Inspect spawn influence');score.id='spawnInfluenceScore';terms.id='spawnInfluenceTerms';note.textContent='Partial proximity estimate, not a spawn prediction. Linear radial falloff is assumed. Zones, natural weight, hazards, objectives, random bias and obstruction tests are not included. Zones ignore walls; a stronger tint means stronger influence, the outline is the outer limit, and floor slices clip their height. Death outlines add no score; decay and queue behavior are unverified.';
   const title=document.createElement('h2');title.textContent='Spawn influence';element.append(title,status,legend,select,score,terms,note);
   select.onchange=()=>{chosen=select.value;lastPanel='';invalidate();};
-  function setVisible(on){visible=on;element.hidden=!on;if(!on){hitPoints=[];root.HaloSpawnInfluenceDebug={visible:false};}}
+  function setVisible(on){visible=on;element.hidden=!on;if(!on){hitPoints=[];hostZones=[];root.HaloSpawnInfluenceDebug={visible:false};}}
+  // input.host: the host's Direct3D view draws the zones in the world (zones()); input.marker(id,q,radius,paint,position,sig): it takes the
+  // points as its own sprites. Without them everything is drawn on ctx.
   function draw(ctx,camera,bounds,w,h,input){
    if(!visible)return;
    const result=evaluate({replay,profile,...input}),project=p=>root.HaloRenderer.project(p,camera,w,h),inBounds=p=>p.position.every((v,i)=>v>=bounds[i][0]&&v<=bounds[i][1]);
    const points=result.points.filter(inBounds);
    if(!points.some(p=>p.id===chosen))chosen=points[0]?.id||null;
    ctx.save();let segmentsDrawn=0;
-   for(const i of [...result.influencers,...result.deaths.map(d=>({...d,kind:'death'}))]){
+   const zones=[...result.influencers,...result.deaths.map(d=>({...d,kind:'death'}))];hostZones=input.host?zoneRows(zones,bounds[2]):[];
+   if(!input.host)for(const i of zones){
     if(i.position[2]+i.settings.upper<bounds[2][0]||i.position[2]+i.settings.lower>bounds[2][1])continue;
     const q=project(i.position),radius=i.settings.falloffRadius*camera.scale;if(radius<=0)continue;
-    ctx.strokeStyle={allyBias:'#91dba0',enemyBias:'#e2b477',enemyForbid:'#ff7886',death:'#c3a2e3'}[i.kind];ctx.lineWidth=1.2;ctx.setLineDash(i.kind==='death'?[5,5]:i.kind==='enemyBias'?[3,5]:[]);
+    ctx.strokeStyle=COLORS[i.kind];ctx.lineWidth=1.2;ctx.setLineDash(i.kind==='death'?[5,5]:i.kind==='enemyBias'?[3,5]:[]);
     ctx.beginPath();
     if(camera.mode==='3d'){
      for(const [a,b] of cylinderSegments(i.position,i.settings,bounds[2])){const pair=projectSegment(a,b,project,camera.perspective);if(!pair)continue;ctx.moveTo(pair[0].x,pair[0].y);ctx.lineTo(pair[1].x,pair[1].y);segmentsDrawn++;}
-    }else ctx.arc(q.x,q.y,radius,0,Math.PI*2);
+    }else{
+     // Strength across the zone: even inside the full radius, then falling to nothing at the outer one.
+     const fill=ctx.createRadialGradient(q.x,q.y,0,q.x,q.y,radius);fill.addColorStop(0,COLORS[i.kind]+'38');fill.addColorStop(Math.min(1,i.settings.fullRadius/i.settings.falloffRadius),COLORS[i.kind]+'38');
+     if(i.settings.fullRadius<i.settings.falloffRadius)fill.addColorStop(1,COLORS[i.kind]+'00');
+     ctx.arc(q.x,q.y,radius,0,Math.PI*2);ctx.fillStyle=fill;ctx.fill();
+    }
     ctx.stroke();
    }
    ctx.setLineDash([]);hitPoints=[];const labels=[];
    for(const p of points){const q=project(p.position);if(q.visible===false||q.x<0||q.y<0||q.x>w||q.y>h)continue;
-    const active=p.id===chosen;ctx.beginPath();ctx.arc(q.x,q.y,active?7:4,0,Math.PI*2);ctx.fillStyle=p.delta===null||Math.abs(p.delta)<.01?'#bdc6d0':p.delta<0?'#ff8491':'#a3e49a';ctx.fill();if(active){ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.stroke();}
-    if(active||!labels.some(l=>Math.hypot(q.x-l.x,q.y-l.y)<30)){ctx.font='10px Segoe UI, sans-serif';ctx.fillText(String(result.points.indexOf(p)+1),q.x+9,q.y+4);labels.push(q);}
+    const active=p.id===chosen,tint=p.delta===null||Math.abs(p.delta)<.01?'#bdc6d0':p.delta<0?'#ff8491':'#a3e49a';
+    const label=active||!labels.some(l=>Math.hypot(q.x-l.x,q.y-l.y)<30)?String(result.points.indexOf(p)+1):'';if(label)labels.push(q);
+    const paint=(c,x,y)=>{
+     c.beginPath();c.arc(x,y,active?7:4,0,Math.PI*2);c.lineWidth=active?4.5:3;c.strokeStyle='#0b151ecc';c.stroke();c.fillStyle=tint;c.fill();
+     if(active){c.strokeStyle='#fff';c.lineWidth=1.5;c.stroke();}
+     if(label){c.font='600 10px Segoe UI, sans-serif';c.lineJoin='round';c.lineWidth=3;c.strokeStyle='#0b151ecc';c.strokeText(label,x+10,y+4);c.fillStyle=tint;c.fillText(label,x+10,y+4);}
+    };
+    if(input.marker)input.marker('spawn:'+p.id,q,[12,12,label?34:12,12],paint,p.position,tint+'|'+active+'|'+label);else paint(ctx,q.x,q.y);
     hitPoints.push({x:q.x,y:q.y,spawnId:p.id});
    }
    ctx.restore();const point=points.find(p=>p.id===chosen),signature=JSON.stringify([points.map(p=>[p.id,p.delta]),chosen,result.note,result.focus?.name,result.omitted]);
@@ -116,7 +142,7 @@
    }
    root.HaloSpawnInfluenceDebug={visible:true,mode:camera.mode,segmentsDrawn,mapHash:map.sourceMapHash,clock:input.clock,order:Number.isFinite(input.order)?input.order:'end-of-clock',selected:input.selected,points:points.length,totalPoints:result.points.length,chosen,delta:point?.delta??null,terms:point?.terms||[],influencers:result.influencers.length,deathExtents:result.deaths.length,omitted:result.omitted,note:result.note,hits:hitPoints};
   }
-  return {setVisible,draw,hits:()=>hitPoints,select(id){chosen=id;lastPanel='';invalidate();}};
+  return {setVisible,draw,zones:()=>visible?hostZones:[],hits:()=>hitPoints,select(id){chosen=id;lastPanel='';invalidate();}};
  }
- root.HaloSpawnInfluence={weight,cylinderSegments,projectSegment,placements,deathSettings,evaluate,attach};if(typeof module!=='undefined'&&module.exports)module.exports=root.HaloSpawnInfluence;
+ root.HaloSpawnInfluence={weight,zoneRows,cylinderSegments,projectSegment,placements,deathSettings,evaluate,attach};if(typeof module!=='undefined'&&module.exports)module.exports=root.HaloSpawnInfluence;
 })(globalThis);

@@ -63,8 +63,8 @@ export function countOutcomes(records){
 // Not traced in halo3.dll yet: whether the tag angle is the cone's half angle (drawn so) and where between the two bounds
 // each round of a burst sits, so both bounds are drawn (outer rim = upper bound, inner rim = lower bound).
 // Per weapon tag path, per barrel: the barrel's "error angle" bounds in degrees (H3EK tool.exe export-tag-to-xml of every weapon
-// tag in animated/weapon-definitions.json, 12-08). [0,0] = no spread in the weapon tag: the round is drawn as a line only (the
-// shotgun is one of these: its pellet spread is not in the weapon or projectile tag fields read here).
+// tag in animated/weapon-definitions.json, 12-08). [0,0] = no spread in the weapon tag: the round is drawn as a line only, unless
+// its projectile has a conical spread (shotgun, mauler: pelletsOf in burstConeStates).
 export const BARREL_ERROR_DEGREES={
  "objects\\characters\\flood_ranged\\weapon\\flood_ranged_weapon":[[0,0]],
  "objects\\characters\\hunter\\hunter_particle_cannon\\hunter_particle_cannon":[[0,0]],
@@ -130,13 +130,20 @@ export const BARREL_ERROR_DEGREES={
  "objects\\weapons\\turret\\plasma_cannon\\plasma_cannon_integrated":[[0.3,0.7]]
 };
 const ROUND_COLORS=[[.35,.85,1],[1,.85,.3],[1,.45,.8]];
+// Tint for a round that reached its maximum range without hitting anything.
+const EXPIRED=[1,.42,.37];
 // errorOf(shot) -> [lower, upper] degrees or null (weapon not shown). burstGap: ticks between rounds of one burst at most.
-export function burstConeStates(shots,clock,order,resolve,errorOf,{rate=60,seconds=1,segments=20,burstGap=6}={}){
+// pelletsOf(shot, record) -> {directions, spread (radians)} or null: a projectile with a conical spread (shotgun, mauler; its
+// weapon tag error is 0). The engine runs the projectile once per pellet (shot-spread.js), so the cone is the conical block's
+// spread (its half angle: angle = value^exponent * spread, value <= 1) and each pellet is drawn as its own ray, cut at the
+// round's distance (pellet hits are not resolved one by one here).
+export function burstConeStates(shots,clock,order,resolve,errorOf,{rate=60,seconds=1,segments=20,burstGap=6,pelletsOf=null}={}){
  const duration=seconds*rate,states=[];let lo=0,hi=shots?.length||0;
  while(lo<hi){const mid=(lo+hi)>>>1;if(shots[mid].clock<=clock)lo=mid+1;else hi=mid;}
  for(let i=lo-1;i>=0&&clock-shots[i].clock<duration;i--){
   const shot=shots[i];if(shot.clock===clock&&(shot.order??0)>order)continue;
-  const error=errorOf(shot);if(!error)continue;const record=resolve(shot);if(!record||!(record.distance>0))continue;
+  let error=errorOf(shot);if(!error)continue;const record=resolve(shot);if(!record||!(record.distance>0))continue;
+  const pellets=pelletsOf?.(shot,record)??null;if(pellets)error=[0,pellets.spread*180/Math.PI];
   // The round's place in its burst: earlier rounds of the same shooter and weapon, each within burstGap ticks of the next.
   let index=0,last=shot.clock;for(let k=i-1;k>=0&&last-shots[k].clock<=burstGap;k--){const p=shots[k];if(p.datum===shot.datum&&p.weaponTagIndex===shot.weaponTagIndex){index++;last=p.clock;}}
   const fade=.3+.7*(1-(clock-shot.clock)/duration),expired=record.outcome==='expired',color=ROUND_COLORS[index%ROUND_COLORS.length].map(v=>v*fade);
@@ -147,6 +154,7 @@ export function burstConeStates(shots,clock,order,resolve,errorOf,{rate=60,secon
   states.push({tracer:true,halfWidth:.02,range:record,position:record.end,trail:[record.origin,record.end],color,round:{index,expired,degrees:error},cone:{origin:record.origin,rim:outer,index,expired,alpha:.14*fade,degrees:error}});
   states.push({tracer:true,halfWidth:.02,position:record.end,trail:outer,color:endColor});
   if(error[0]>0)states.push({tracer:true,halfWidth:.02,position:record.end,trail:inner,color:endColor});
+  for(const d of pellets?.directions||[]){const end=record.origin.map((x,j)=>x+d[j]*record.distance);states.push({tracer:true,halfWidth:.01,position:end,trail:[record.origin,end],color:endColor});}
  }
  return states;
 }

@@ -1264,8 +1264,8 @@ internal sealed class NativeRenderer : IDisposable
         lock (gate)
         {
             UiPhase = full ? "snapshot.full" : "snapshot";
-            if (!full) return new { status = Status, frameError = FrameError, frameErrors = FrameErrors, frames = Frames, drawn = Drawn, skipped = Skipped, lastFrameMs = LastFrameMs, draws = DrawsPerFrame, views = ViewsDrawn, overlayDeferred = OverlayDeferred, cameraSet, clock = pendingClock, exposure = pendingExposure, meter = meterResults.ToArray(), hostMs = Bridge.TryGetValue("message", out var bm) ? Math.Round(bm.Last, 2) : -1, overlayItems = OverlayItemsDrawn, fpStores = fpStores.Count, fpFrames = fpFrames.Count, fpPictures = fpPictures.Count, fpCompose = new { tracks = fpComposedTracks, rows = fpComposedRows, missing = fpComposeMissing, ms = Math.Round(fpComposeMs, 3) }, hudFrames = hudFrames.Count, tileHud = TileHudLayersDrawn, tileFlashes = TileFlashesDrawn, tileShield = TileShieldLayersDrawn, pageTileHud = PageTileHudLayersDrawn, pageFrames = pageFrames.Count, fpDraws = FpDrawsPerFrame, rangeSkips = RangeSkips, fpGaps = fpGapCount, fpGapLast, fpHidden = fpHiddenCount, fpHiddenLast, hud =new { layers = hud.Current.LayerCount, runs = hud.Current.RunCount, textures = hud.Textures.Count, drawn = HudLayersDrawn, packets = hud.Packets, missing = hud.MissingCount }, pageHud = new { layers = pageHud.Current.LayerCount, runs = pageHud.Current.RunCount, textures = pageHud.Textures.Count, drawn = PageHudLayersDrawn, packets = pageHud.Packets, missing = pageHud.MissingCount }, record = RecordState, recordSaved = RecordSaved, particles = ParticleSystemsDrawn, particleRows = ParticleRowsDrawn, distortionRows = DistortionRowsDrawn, spriteDistortionRows = SpriteDistortionRows, distortionApplied = DistortionApplied, effects = EffectMeshesDrawn, effectVertices = EffectVerticesDrawn, shields = ShieldDrawsDrawn, scopePasses = ScopePassesDrawn, mapHidden = new { set = mapHidden.Count, skipped = MapPartsHidden }, scenarioProbeParts = ScenarioProbeParts, machineRanges = MachineRangesBound, machinesPosed = MachineRangesPosed, machineUploads = MachineUploads, machineError = MachineError,patchyFog = PatchyFogDraws, motionBlur = MotionBlurApplied, lensFlares = lensFlareResult, tileLensFlares = TileFlareResults(), flares = new { draws = LensFlareDraws, tests = LensFlareTests, results = LensFlareResults, textures = scene?.LensFlareTexturesLoaded ?? 0, error = scene?.LensFlareError }, decorators = new { sets = scene?.DecoratorSets.Count ?? 0, streams = scene?.DecoratorVertices != null, error = scene?.DecoratorError, binds = decoratorDraws }, simpleLights = SimpleLightsPerFrame, shadowJobs = ShadowJobsDrawn, shadowCasters = ShadowCasterDraws, transparents = new { entries = TransparentEntriesLast, runs = TransparentRunsLast, nativeSortParts = scene?.NativeSortParts ?? 0, objectNative = TransparentObjectNativeLast }, hudLdr = HudLdrLayersDrawn };
-            return new { status = Status, frameError = FrameError, frameErrors = FrameErrors, frames = Frames, lastFrameMs = LastFrameMs, draws = DrawsPerFrame, hiddenDraws = HiddenDraws, provisionalWaits = ProvisionalWaits, provisionalWaitTimeouts = ProvisionalWaitTimeouts, cellDraws = CellDraws, heldDraws = HeldDraws, blinks = BlinkCount, blinkLog = BlinkSnapshot(), blinkError = BlinkError, fpGaps = fpGapCount, fpGapLog = FpGapSnapshot(), fpHidden = fpHiddenCount, fpHiddenLog = FpHiddenSnapshot(), fpVisLog = FpVisSnapshot(), fpComposeLog = FpComposeSnapshot(), width, height, record = RecordState, recordSaved = RecordSaved, scene = scene?.Directory, postReceived = post.Received, grading = new[] { gradingViews[0] != null, gradingViews[1] != null }, parts = scene?.Parts.Length ?? 0, materials = scene?.Materials.Length ?? 0, lighting = scene?.HasLighting ?? false, atlases = scene?.Atlases.Count ?? 0, texturesLoaded = scene?.TexturesLoaded ?? 0, texturesFailed = scene?.TexturesFailed ?? 0, objectTerrains = scene?.ObjectTerrains.Count ?? 0, objectTerrainsRefused = scene?.ObjectTerrainsRefused ?? 0, textureErrors = scene?.TextureErrors.Take(8).ToArray(), cameraSet, clock = pendingClock, exposure = pendingExposure, ablate = AblateMask, profileExposure = post.Exposure, reflectionCubes = scene?.ReflectionCubes.Count ?? 0, terrainMaterials = scene?.Materials.Count(m => m.HasTerrain) ?? 0, probes = scene?.Probes.Count ?? 0, probeParts = scene?.Parts.Count(p => p.SingleProbe >= 0) ?? 0, transparents = new { entries = TransparentEntriesLast, runs = TransparentRunsLast, nativeSortParts = scene?.NativeSortParts ?? 0, objectNative = TransparentObjectNativeLast }, tangents = scene?.Tangents != null, normalMaps = scene?.Materials.Count(m => m.Normal != null) ?? 0, environmentMaterials = scene?.Materials.Count(m => m.HasEnvironment) ?? 0, meter = meterResults.ToArray(), hud = new { layers = hud.Current.LayerCount, runs = hud.Current.RunCount, textures = hud.Textures.Count, drawn = HudLayersDrawn, packets = hud.Packets, missing = hud.MissingCount }, pageHud = new { layers = pageHud.Current.LayerCount, runs = pageHud.Current.RunCount, textures = pageHud.Textures.Count, drawn = PageHudLayersDrawn, packets = pageHud.Packets, missing = pageHud.MissingCount }, exposureWeight = scene?.ExposureWeight != null, bridge = BridgeSnapshot(), objects = ObjectsSnapshot(), particles = ParticleSystemsDrawn, particleRows = ParticleRowsDrawn, distortionRows = DistortionRowsDrawn, spriteDistortionRows = SpriteDistortionRows, distortionApplied = DistortionApplied, simpleLights = SimpleLightsPerFrame, shadowJobs = ShadowJobsDrawn, shadowCasters = ShadowCasterDraws, shadows = shadowStatus };
+            if (!full) return new { status = Status, heatDraws = HeatDraws, heatError = HeatError, influenceDraws = InfluenceDraws, influenceError = InfluenceError, frameError = FrameError, frameErrors = FrameErrors, frames = Frames, drawn = Drawn, skipped = Skipped, lastFrameMs = LastFrameMs, draws = DrawsPerFrame, views = ViewsDrawn, overlayDeferred = OverlayDeferred, cameraSet, clock = pendingClock, exposure = pendingExposure, meter = meterResults.ToArray(), hostMs = Bridge.TryGetValue("message", out var bm) ? Math.Round(bm.Last, 2) : -1, overlayItems = OverlayItemsDrawn, fpStores = fpStores.Count, fpFrames = fpFrames.Count, fpPictures = fpPictures.Count, fpCompose = new { tracks = fpComposedTracks, rows = fpComposedRows, missing = fpComposeMissing, ms = Math.Round(fpComposeMs, 3) }, hudFrames = hudFrames.Count, tileHud = TileHudLayersDrawn, tileFlashes = TileFlashesDrawn, tileShield = TileShieldLayersDrawn, pageTileHud = PageTileHudLayersDrawn, pageFrames = pageFrames.Count, fpDraws = FpDrawsPerFrame, rangeSkips = RangeSkips, fpGaps = fpGapCount, fpGapLast, fpHidden = fpHiddenCount, fpHiddenLast, hud =new { layers = hud.Current.LayerCount, runs = hud.Current.RunCount, textures = hud.Textures.Count, drawn = HudLayersDrawn, packets = hud.Packets, missing = hud.MissingCount }, pageHud = new { layers = pageHud.Current.LayerCount, runs = pageHud.Current.RunCount, textures = pageHud.Textures.Count, drawn = PageHudLayersDrawn, packets = pageHud.Packets, missing = pageHud.MissingCount }, record = RecordState, recordSaved = RecordSaved, particles = ParticleSystemsDrawn, particleRows = ParticleRowsDrawn, distortionRows = DistortionRowsDrawn, spriteDistortionRows = SpriteDistortionRows, distortionApplied = DistortionApplied, effects = EffectMeshesDrawn, effectVertices = EffectVerticesDrawn, shields = ShieldDrawsDrawn, scopePasses = ScopePassesDrawn, mapHidden = new { set = mapHidden.Count, skipped = MapPartsHidden }, scenarioProbeParts = ScenarioProbeParts, machineRanges = MachineRangesBound, machinesPosed = MachineRangesPosed, machineUploads = MachineUploads, machineError = MachineError,patchyFog = PatchyFogDraws, motionBlur = MotionBlurApplied, lensFlares = lensFlareResult, tileLensFlares = TileFlareResults(), flares = new { draws = LensFlareDraws, tests = LensFlareTests, results = LensFlareResults, textures = scene?.LensFlareTexturesLoaded ?? 0, error = scene?.LensFlareError }, decorators = new { sets = scene?.DecoratorSets.Count ?? 0, streams = scene?.DecoratorVertices != null, error = scene?.DecoratorError, binds = decoratorDraws }, simpleLights = SimpleLightsPerFrame, shadowJobs = ShadowJobsDrawn, shadowCasters = ShadowCasterDraws, transparents = new { entries = TransparentEntriesLast, runs = TransparentRunsLast, nativeSortParts = scene?.NativeSortParts ?? 0, objectNative = TransparentObjectNativeLast }, hudLdr = HudLdrLayersDrawn };
+            return new { status = Status, heatDraws = HeatDraws, heatError = HeatError, influenceDraws = InfluenceDraws, influenceError = InfluenceError, frameError = FrameError, frameErrors = FrameErrors, frames = Frames, lastFrameMs = LastFrameMs, draws = DrawsPerFrame, hiddenDraws = HiddenDraws, provisionalWaits = ProvisionalWaits, provisionalWaitTimeouts = ProvisionalWaitTimeouts, cellDraws = CellDraws, heldDraws = HeldDraws, blinks = BlinkCount, blinkLog = BlinkSnapshot(), blinkError = BlinkError, fpGaps = fpGapCount, fpGapLog = FpGapSnapshot(), fpHidden = fpHiddenCount, fpHiddenLog = FpHiddenSnapshot(), fpVisLog = FpVisSnapshot(), fpComposeLog = FpComposeSnapshot(), width, height, record = RecordState, recordSaved = RecordSaved, scene = scene?.Directory, postReceived = post.Received, grading = new[] { gradingViews[0] != null, gradingViews[1] != null }, parts = scene?.Parts.Length ?? 0, materials = scene?.Materials.Length ?? 0, lighting = scene?.HasLighting ?? false, atlases = scene?.Atlases.Count ?? 0, texturesLoaded = scene?.TexturesLoaded ?? 0, texturesFailed = scene?.TexturesFailed ?? 0, objectTerrains = scene?.ObjectTerrains.Count ?? 0, objectTerrainsRefused = scene?.ObjectTerrainsRefused ?? 0, textureErrors = scene?.TextureErrors.Take(8).ToArray(), cameraSet, clock = pendingClock, exposure = pendingExposure, ablate = AblateMask, profileExposure = post.Exposure, reflectionCubes = scene?.ReflectionCubes.Count ?? 0, terrainMaterials = scene?.Materials.Count(m => m.HasTerrain) ?? 0, probes = scene?.Probes.Count ?? 0, probeParts = scene?.Parts.Count(p => p.SingleProbe >= 0) ?? 0, transparents = new { entries = TransparentEntriesLast, runs = TransparentRunsLast, nativeSortParts = scene?.NativeSortParts ?? 0, objectNative = TransparentObjectNativeLast }, tangents = scene?.Tangents != null, normalMaps = scene?.Materials.Count(m => m.Normal != null) ?? 0, environmentMaterials = scene?.Materials.Count(m => m.HasEnvironment) ?? 0, meter = meterResults.ToArray(), hud = new { layers = hud.Current.LayerCount, runs = hud.Current.RunCount, textures = hud.Textures.Count, drawn = HudLayersDrawn, packets = hud.Packets, missing = hud.MissingCount }, pageHud = new { layers = pageHud.Current.LayerCount, runs = pageHud.Current.RunCount, textures = pageHud.Textures.Count, drawn = PageHudLayersDrawn, packets = pageHud.Packets, missing = pageHud.MissingCount }, exposureWeight = scene?.ExposureWeight != null, bridge = BridgeSnapshot(), objects = ObjectsSnapshot(), particles = ParticleSystemsDrawn, particleRows = ParticleRowsDrawn, distortionRows = DistortionRowsDrawn, spriteDistortionRows = SpriteDistortionRows, distortionApplied = DistortionApplied, simpleLights = SimpleLightsPerFrame, shadowJobs = ShadowJobsDrawn, shadowCasters = ShadowCasterDraws, shadows = shadowStatus };
         }
     }
     // Diagnostics (renderer-memory, 11-28 VRAM/RAM session): where the host's private bytes are. The managed heap
@@ -4368,6 +4368,81 @@ float4 Fxaa(VSOut i) : SV_Target {
         ctx.PixelShader.SetShaderResource(0, null); ctx.PixelShader.SetShaderResource(1, null);
         ctx.OutputMerger.SetRenderTargets(depthView, sceneLdrView, sceneHdrView, normalView); ctx.OutputMerger.SetBlendState(blendOpaque); ctx.OutputMerger.SetDepthStencilState(depthState); ctx.Rasterizer.State = cullBack;
     }
+    // Presence heatmap ("renderer-heat"): the page sends the volume while its heatmap is on in the 3D orbit view and clears it otherwise.
+    private sealed class HeatVolume { public int X, Y, Z; public byte[] Values = Array.Empty<byte>(); public float[] Origin = new float[3], Extent = new float[3]; public float[] Ramp = new float[20]; }
+    private HeatVolume? heatPending, heatShown; private bool heatChanged; private Texture3D? heatTexture; private ShaderResourceView? heatView; private PixelShader? heatPixelShader; private Buffer? heatConstants; private BlendState? heatBlend;
+    public int HeatDraws; public string? HeatError;
+    public object SetHeat(int x, int y, int z, byte[] values, float[] origin, float[] extent, float[] ramp)
+    {
+        if (x < 1 || y < 1 || z < 1 || x > 512 || y > 512 || z > 512 || values.Length != (long)x * y * z) throw new ArgumentException("Heat volume size does not match its data");
+        if (origin.Length != 3 || extent.Length != 3 || ramp.Length != 15 || extent.Any(v => !(v > 0))) throw new ArgumentException("Heat volume bounds or colours are not valid");
+        var h = new HeatVolume { X = x, Y = y, Z = z, Values = values, Origin = origin, Extent = extent };
+        // sRGB colours to the linear values the sRGB scene targets take.
+        for (int i = 0; i < 5; i++) for (int c = 0; c < 3; c++) h.Ramp[i * 4 + c] = (float)Math.Pow(ramp[i * 3 + c] / 255.0, 2.2);
+        lock (gate) { heatPending = h; heatChanged = true; } Invalidate(); return new { x, y, z };
+    }
+    public void ClearHeat() { lock (gate) { heatPending = null; heatChanged = true; } Invalidate(); }
+    private void DrawHeat(DeviceContext ctx, ViewParams vp)
+    {
+        var dev = device; if (dev == null) return;
+        lock (gate)
+        {
+            if (heatChanged)
+            {
+                heatChanged = false; heatShown = heatPending; heatView?.Dispose(); heatView = null; heatTexture?.Dispose(); heatTexture = null;
+            }
+        }
+        var h = heatShown; if (h == null || heatPixelShader == null || heatConstants == null || heatBlend == null || fogVertexShader == null || flareNoDepth == null || depthResource == null || normalResource == null || camoScene == null || sceneLdr == null || sceneLdrView == null || sceneHdrView == null || vp.W < 1 || vp.H < 1) return;
+        if (heatView == null)
+        {
+            var handle = GCHandle.Alloc(h.Values, GCHandleType.Pinned);
+            try
+            {
+                heatTexture = new Texture3D(dev, new Texture3DDescription { Width = h.X, Height = h.Y, Depth = h.Z, MipLevels = 1, Format = Format.R8_UNorm, Usage = ResourceUsage.Immutable, BindFlags = BindFlags.ShaderResource }, new[] { new DataBox(handle.AddrOfPinnedObject(), h.X, h.X * h.Y) });
+                heatView = new ShaderResourceView(dev, heatTexture);
+            }
+            finally { handle.Free(); }
+        }
+        var c = new float[48]; Matrix.Invert(vp.View * vp.Projection).ToArray().CopyTo(c, 0);
+        c[16] = vp.X; c[17] = vp.Y; c[18] = vp.W; c[19] = vp.H; Array.Copy(h.Origin, 0, c, 20, 3); c[23] = post.HdrScale; Array.Copy(h.Extent, 0, c, 24, 3); c[27] = 0.72f; Array.Copy(h.Ramp, 0, c, 28, 20);
+        var box = ctx.MapSubresource(heatConstants, 0, MapMode.WriteDiscard, MapFlags.None); try { Marshal.Copy(c, 0, box.DataPointer, c.Length); } finally { ctx.UnmapSubresource(heatConstants, 0); }
+        ctx.OutputMerger.SetRenderTargets(null, sceneLdrView, sceneHdrView); ctx.CopyResource(sceneLdr, camoScene);
+        ctx.OutputMerger.SetBlendState(heatBlend); ctx.OutputMerger.SetDepthStencilState(flareNoDepth);
+        ctx.Rasterizer.State = cullNone; ctx.Rasterizer.SetViewport(vp.X, vp.Y, vp.W, vp.H, 0, 1);
+        ctx.InputAssembler.InputLayout = null; ctx.InputAssembler.PrimitiveTopology = PrimitiveTopology.TriangleList;
+        // The patchy fog VS covers the viewport from SV_VertexID (its other outputs unused by this PS).
+        ctx.VertexShader.Set(fogVertexShader); ctx.PixelShader.Set(heatPixelShader); ctx.VertexShader.SetConstantBuffer(1, heatConstants); ctx.PixelShader.SetConstantBuffer(1, heatConstants);
+        ctx.PixelShader.SetShaderResource(0, depthResource); ctx.PixelShader.SetShaderResource(1, normalResource); ctx.PixelShader.SetShaderResource(2, camoSceneResource); ctx.PixelShader.SetShaderResource(3, heatView); ctx.PixelShader.SetSampler(0, linearClamp);
+        ctx.Draw(6, 0); HeatDraws++;
+        for (int k = 0; k < 4; k++) ctx.PixelShader.SetShaderResource(k, null);
+        ctx.OutputMerger.SetRenderTargets(depthView, sceneLdrView, sceneHdrView, normalView); ctx.OutputMerger.SetBlendState(blendOpaque); ctx.OutputMerger.SetDepthStencilState(depthState); ctx.Rasterizer.State = cullBack;
+    }
+    // Spawn influence ("renderer-influence"): the page sends the zones around living players and recent deaths while the overlay is on in the
+    // 3D orbit view, 8 floats each {x, y, z bottom, z top, full radius, falloff radius, kind, 0}, and clears them otherwise.
+    public const int InfluenceMax = 96; private float[]? influencePending, influenceShown; private PixelShader? influencePixelShader; private Buffer? influenceConstants;
+    public int InfluenceDraws; public string? InfluenceError;
+    public object SetInfluence(float[] zones)
+    {
+        if (zones.Length % 8 != 0 || zones.Length > InfluenceMax * 8 || zones.Any(v => float.IsNaN(v) || float.IsInfinity(v))) throw new ArgumentException("Spawn influence zones are not valid");
+        lock (gate) influencePending = zones.Length == 0 ? null : zones; Invalidate(); return new { zones = zones.Length / 8 };
+    }
+    private void DrawInfluence(DeviceContext ctx, ViewParams vp)
+    {
+        lock (gate) influenceShown = influencePending;
+        var zones = influenceShown; if (zones == null || influencePixelShader == null || influenceConstants == null || heatBlend == null || fogVertexShader == null || flareNoDepth == null || depthResource == null || normalResource == null || camoScene == null || sceneLdr == null || sceneLdrView == null || sceneHdrView == null || vp.W < 1 || vp.H < 1) return;
+        var c = new float[24 + InfluenceMax * 8]; Matrix.Invert(vp.View * vp.Projection).ToArray().CopyTo(c, 0);
+        c[16] = vp.X; c[17] = vp.Y; c[18] = vp.W; c[19] = vp.H; c[20] = post.HdrScale; c[21] = zones.Length / 8; Array.Copy(zones, 0, c, 24, zones.Length);
+        var box = ctx.MapSubresource(influenceConstants, 0, MapMode.WriteDiscard, MapFlags.None); try { Marshal.Copy(c, 0, box.DataPointer, c.Length); } finally { ctx.UnmapSubresource(influenceConstants, 0); }
+        ctx.OutputMerger.SetRenderTargets(null, sceneLdrView, sceneHdrView); ctx.CopyResource(sceneLdr, camoScene);
+        ctx.OutputMerger.SetBlendState(heatBlend); ctx.OutputMerger.SetDepthStencilState(flareNoDepth);
+        ctx.Rasterizer.State = cullNone; ctx.Rasterizer.SetViewport(vp.X, vp.Y, vp.W, vp.H, 0, 1);
+        ctx.InputAssembler.InputLayout = null; ctx.InputAssembler.PrimitiveTopology = PrimitiveTopology.TriangleList;
+        ctx.VertexShader.Set(fogVertexShader); ctx.PixelShader.Set(influencePixelShader); ctx.VertexShader.SetConstantBuffer(1, influenceConstants); ctx.PixelShader.SetConstantBuffer(1, influenceConstants);
+        ctx.PixelShader.SetShaderResource(0, depthResource); ctx.PixelShader.SetShaderResource(1, normalResource); ctx.PixelShader.SetShaderResource(2, camoSceneResource);
+        ctx.Draw(6, 0); InfluenceDraws++;
+        for (int k = 0; k < 3; k++) ctx.PixelShader.SetShaderResource(k, null);
+        ctx.OutputMerger.SetRenderTargets(depthView, sceneLdrView, sceneHdrView, normalView); ctx.OutputMerger.SetBlendState(blendOpaque); ctx.OutputMerger.SetDepthStencilState(depthState); ctx.Rasterizer.State = cullBack;
+    }
     private void DrawLensFlares(DeviceContext ctx, Scene? s, ViewParams vp)
     {
         // Every view of a frame adds to the counts. The main view reads the frame's plan (post) under key -1; a tile its own plan
@@ -4635,6 +4710,85 @@ PSOut PS(VSOut i) {
   float3 inscatter = atmosphere[1].xyz * atmosphere[5].xyz * pow(atmosphere[2].w - atmosphere[6].x * c, -1.5) * extinction;
   inscatter *= smoothstep(0.03, 0.3, scene - 1.0);
   PSOut o; o.ldr = float4(inscatter * fogParams.x, extinction); o.hdr = float4(inscatter * fogParams.x / fogParams.y, extinction); return o;
+}
+";
+    // Presence heatmap over the 3D orbit view (viewer feature, no engine source): the scene depth unprojected to world positions, the
+    // page's heat volume (heatmap.js, floors kept apart) sampled there, and the colour mixed over the lit surface with its shading kept.
+    // Only upward faces take it. The receiver normal's alpha says whose pixel it is: 1 map and scenery (tinted), 0.75 a living player's
+    // rows, 0.875 any other row of a player's rig (a body): those stay as drawn.
+    private const string HeatSource = @"
+cbuffer Heat : register(b1) { float4x4 inverseViewProjection; float4 viewRect; float4 originScale; float4 extentStrength; float4 ramp[5]; }
+Texture2D<float> sceneDepth : register(t0); Texture2D sceneNormal : register(t1); Texture2D sceneColor : register(t2); Texture3D heatVolume : register(t3); SamplerState linearClamp : register(s0);
+struct PSOut { float4 ldr : SV_Target0; float4 hdr : SV_Target1; };
+PSOut PS(float4 position : SV_Position) {
+  int3 px = int3(int2(position.xy), 0); float4 normal = sceneNormal.Load(px); float d = sceneDepth.Load(px);
+  if (normal.a < 0.95 || d >= 1.0) discard;
+  float2 rel = (position.xy - viewRect.xy) / viewRect.zw;
+  float4 w = mul(inverseViewProjection, float4(rel.x * 2.0 - 1.0, 1.0 - rel.y * 2.0, d * 2.0 - 1.0, 1.0));
+  float3 uv = (w.xyz / w.w - originScale.xyz) / extentStrength.xyz;
+  if (any(uv < 0.0) || any(uv > 1.0)) discard;
+  float density = heatVolume.SampleLevel(linearClamp, uv, 0).r;
+  float weight = extentStrength.w * min(1.0, density * 8.0) * smoothstep(0.15, 0.55, normal.z * 2.0 - 1.0);
+  if (density < 0.005 || weight <= 0.0) discard;
+  float t = saturate(density) * 4.0; int k = min((int)t, 3); float3 heat = lerp(ramp[k].rgb, ramp[k + 1].rgb, t - k);
+  float shade = dot(sceneColor.Load(px).rgb, float3(0.2126, 0.7152, 0.0722));
+  float3 c = saturate(heat * (0.3 + 1.4 * shade));
+  PSOut o; o.ldr = float4(c, weight); o.hdr = float4(c / originScale.w, weight); return o;
+}
+";
+    // Spawn influence over the 3D orbit view (viewer feature, no engine source; the zones are the map's own spawn settings). Each zone is an
+    // upright cylinder. Where a surface lies inside it the ground is tinted by the zone's strength there (full inside the full radius,
+    // linear to 0 at the falloff radius) and outlined at the falloff radius; its side is a faint sheet, brightest at the bottom, that the
+    // scene hides where something stands in front. Zones of one kind merge: strongest tint, outline of the union.
+    // Kinds: 0 ally, 1 enemy, 2 exclusion, 3 recent death (dashed outline). Players keep their own pixels but take the sheets in front.
+    private const string InfluenceSource = @"
+cbuffer Influence : register(b1) { float4x4 inverseViewProjection; float4 viewRect; float4 options; float4 zones[192]; }
+Texture2D<float> sceneDepth : register(t0); Texture2D sceneNormal : register(t1); Texture2D sceneColor : register(t2);
+struct PSOut { float4 ldr : SV_Target0; float4 hdr : SV_Target1; };
+static const float3 kindColor[4] = { float3(0.10, 0.80, 0.22), float3(1.00, 0.46, 0.05), float3(1.00, 0.06, 0.08), float3(0.52, 0.20, 1.00) };
+static const float kindFill[4] = { 0.42, 0.40, 0.46, 0.30 };
+float3 unproject(float2 pixel, float z) {
+  float2 rel = (pixel - viewRect.xy) / viewRect.zw; float4 w = mul(inverseViewProjection, float4(rel.x * 2.0 - 1.0, 1.0 - rel.y * 2.0, z, 1.0)); return w.xyz / w.w;
+}
+void under(inout float4 sum, float3 color, float alpha) { float a = alpha * (1.0 - sum.a); sum += float4(color * a, a); }
+PSOut PS(float4 position : SV_Position) {
+  int3 px = int3(int2(position.xy), 0); float d = sceneDepth.Load(px); float4 normal = sceneNormal.Load(px); int count = (int)options.y;
+  bool sky = d >= 1.0, ground = !sky && normal.a > 0.95;
+  float zEnd = sky ? 0.9999 : d * 2.0 - 1.0;
+  float3 start = unproject(position.xy, -1.0), hit = unproject(position.xy, zEnd), ray = hit - start;
+  float pixelSize = length(unproject(position.xy + float2(1, 0), zEnd) - hit);
+  float up = smoothstep(0.15, 0.55, normal.z * 2.0 - 1.0), a = dot(ray.xy, ray.xy);
+  float4 tint = 0, edge = 1e9, sheet = 0, dash = 1;
+  [loop] for (int i = 0; i < count; i++) {
+    float4 z0 = zones[i * 2], z1 = zones[i * 2 + 1]; int kind = (int)z1.z; float4 mask = float4(kind == 0, kind == 1, kind == 2, kind == 3);
+    float height = max(z0.w - z0.z, 1e-3);
+    if (ground && hit.z >= z0.z && hit.z <= z0.w) {
+      float2 rel = hit.xy - z0.xy; float r = length(rel);
+      float w = r <= z1.x ? 1.0 : saturate((z1.y - r) / max(z1.y - z1.x, 1e-4)); if (r > z1.y) w = 0.0;
+      tint = max(tint, mask * w);
+      float sd = r - z1.y; if (kind == 3 && sd < edge.w) dash.w = frac(atan2(rel.y, rel.x) * 3.8197186) < 0.55 ? 1.0 : 0.0; // 24 dashes a turn
+      edge = min(edge, mask > 0.5 ? sd.xxxx : (float4)1e9);
+    }
+    // The side: |start.xy + t ray.xy - centre| = radius, the crossings in front of the surface (t < 1) and between bottom and top.
+    if (a > 1e-10) {
+      float2 o = start.xy - z0.xy; float b = dot(o, ray.xy), c = dot(o, o) - z1.y * z1.y, disc = b * b - a * c;
+      if (disc > 0.0) {
+        float root = sqrt(disc);
+        [unroll] for (int side = -1; side <= 1; side += 2) {
+          float t = (-b + side * root) / a; float level = (start.z + t * ray.z - z0.z) / height;
+          if (t > 0.0 && t < 0.99995 && level >= 0.0 && level <= 1.0) sheet = max(sheet, mask * (0.05 + 0.15 * (1.0 - level) * (1.0 - level)));
+        }
+      }
+    }
+  }
+  float lineWidth = max(0.035, pixelSize * 1.25); float4 sum = 0;
+  float shade = 0.3 + 1.4 * dot(sceneColor.Load(px).rgb, float3(0.2126, 0.7152, 0.0722));
+  static const int order[4] = { 2, 1, 0, 3 }; int k;
+  [unroll] for (k = 0; k < 4; k++) under(sum, kindColor[order[k]], sheet[order[k]]);
+  [unroll] for (k = 0; k < 4; k++) under(sum, kindColor[order[k]], 0.85 * dash[order[k]] * (1.0 - smoothstep(lineWidth, lineWidth + max(pixelSize, 1e-4), abs(edge[order[k]]))));
+  [unroll] for (k = 0; k < 4; k++) under(sum, saturate(kindColor[order[k]] * shade), kindFill[order[k]] * tint[order[k]] * up);
+  if (sum.a < 0.004) discard;
+  float3 color = sum.rgb / sum.a; PSOut o; o.ldr = float4(color, sum.a); o.hdr = float4(color / options.x, sum.a); return o;
 }
 ";
     // Lens flares: lens_flare_hlsl default_vs / default_ps as the browser's lens-flares.js VS / FS (transformedAxes identity, 141248670),
@@ -5527,7 +5681,7 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
   // (natively their lighting pass follows the shadow pass and overwrites them).
   // A living player's rows (DRAW_FLAG.heat 1024) write 0.75: still object coverage for the receiver (> 0.5), and the heat mask the
   // weapon viewfinder pass (ScopeSource) reads.
-  PSOut o; o.nrm = float4(n * 0.5 + 0.5, head1.w == 0 ? ((drawFlags & 1024) != 0 ? 0.75 : 1.0) : 0.0);
+  PSOut o; o.nrm = float4(n * 0.5 + 0.5, head1.w == 0 ? ((drawFlags & 1024) != 0 ? 0.75 : asint(drawPad.y) != -1 ? 0.875 : 1.0) : 0.0); // 0.875: a player's rig that is not living (HeatSource)
   if ((flags & 1024) != 0) { o.ldr = float4(rgb, alpha); o.hdr = o.ldr; return o; }
   if ((flags & 256) != 0) rgb *= lighting.w;
   rgb = max(rgb * ((flags & 512) != 0 ? 1.0 : eyeExposure.w), 0.0);
@@ -5542,7 +5696,7 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
         (HudSource, "PremultiplyPS", "ps_5_0"), (HudSource, "BlobPS", "ps_5_0"), (HudSource, "BlobApplyPS", "ps_5_0"), (ParticleSource, "VS", "vs_5_0"), (ParticleSource, "PS", "ps_5_0"), (ParticleSource, "ModelVS", "vs_5_0"),
         (EffectSource, "VS", "vs_5_0"), (EffectSource, "PS", "ps_5_0"), (ShieldSource, "VS", "vs_5_0"), (ShieldSource, "PS", "ps_5_0"), (MotionBlurSource, "VS", "vs_5_0"), (MotionBlurSource, "StaticAlpha", "ps_5_0"),
         (MotionBlurSource, "Blur", "ps_5_0"), (ParticleSource, "DistortVS", "vs_5_0"), (ParticleSource, "DistortPS", "ps_5_0"), (MotionBlurSource, "Displace", "ps_5_0"), (ParticleSource, "DistortSpriteVS", "vs_5_0"), (PatchyFogSource, "VS", "vs_5_0"),
-        (PatchyFogSource, "PS", "ps_5_0"), (ScopeSource, "PS", "ps_5_0"), (LensFlareSource, "VS", "vs_5_0"), (LensFlareSource, "PS", "ps_5_0"), (LensFlareSource, "BoxVS", "vs_5_0"), (ShadowSource, "CasterVS", "vs_5_0"),
+        (PatchyFogSource, "PS", "ps_5_0"), (HeatSource, "PS", "ps_5_0"), (InfluenceSource, "PS", "ps_5_0"), (ScopeSource, "PS", "ps_5_0"), (LensFlareSource, "VS", "vs_5_0"), (LensFlareSource, "PS", "ps_5_0"), (LensFlareSource, "BoxVS", "vs_5_0"), (ShadowSource, "CasterVS", "vs_5_0"),
         (ShadowSource, "CasterPS", "ps_5_0"), (ShadowSource, "VolumeVS", "vs_5_0"), (ShadowSource, "ReceiverPS", "ps_5_0")
     };
     private void CreateShaders()
@@ -5673,6 +5827,12 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
         using var pfps = Shaders.Compile(PatchyFogSource, "PS", "ps_5_0");
         fogVertexShader = new VertexShader(dev, pfvs); fogPixelShader = new PixelShader(dev, pfps);
         fogConstants = new Buffer(dev, 116 * 4, ResourceUsage.Dynamic, BindFlags.ConstantBuffer, CpuAccessFlags.Write, ResourceOptionFlags.None, 0);
+        // Presence heatmap (HeatSource PS over the patchy fog VS), 12 float4 of constants, straight alpha on colour; the targets' alpha is kept.
+        using (var htps = Shaders.Compile(HeatSource, "PS", "ps_5_0")) heatPixelShader = new PixelShader(dev, htps);
+        using (var inps = Shaders.Compile(InfluenceSource, "PS", "ps_5_0")) influencePixelShader = new PixelShader(dev, inps);
+        influenceConstants = new Buffer(dev, (24 + InfluenceMax * 8) * 4, ResourceUsage.Dynamic, BindFlags.ConstantBuffer, CpuAccessFlags.Write, ResourceOptionFlags.None, 0);
+        heatConstants = new Buffer(dev, 48 * 4, ResourceUsage.Dynamic, BindFlags.ConstantBuffer, CpuAccessFlags.Write, ResourceOptionFlags.None, 0);
+        { var desc = new BlendStateDescription { IndependentBlendEnable = false }; ref var t = ref desc.RenderTarget[0]; t.IsBlendEnabled = true; t.RenderTargetWriteMask = ColorWriteMaskFlags.Red | ColorWriteMaskFlags.Green | ColorWriteMaskFlags.Blue; t.BlendOperation = BlendOperation.Add; t.AlphaBlendOperation = BlendOperation.Add; t.SourceBlend = BlendOption.SourceAlpha; t.DestinationBlend = BlendOption.InverseSourceAlpha; t.SourceAlphaBlend = BlendOption.Zero; t.DestinationAlphaBlend = BlendOption.One; heatBlend = new BlendState(dev, desc); }
         // Weapon viewfinder image (ScopeSource PS over the patchy fog VS), 6 float4 of constants.
         using (var scps = Shaders.Compile(ScopeSource, "PS", "ps_5_0")) scopePixelShader = new PixelShader(dev, scps);
         scopeConstants = new Buffer(dev, 24 * 4, ResourceUsage.Dynamic, BindFlags.ConstantBuffer, CpuAccessFlags.Write, ResourceOptionFlags.None, 0);
@@ -5929,6 +6089,8 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
         foreach (var d in new IDisposable?[] { shieldVertexShader, shieldPixelShader, shieldLayout, shieldBlend }) d?.Dispose(); shieldVertexShader = null; shieldPixelShader = null; shieldLayout = null; shieldBlend = null;
         foreach (var d in new IDisposable?[] { blurVertexShader, blurPixelShader, staticAlphaShader, blurConstants, alphaOnlyBlend, blurSourceView, blurSource, distortVertexShader, distortPixelShader, displacePixelShader, distortBlend, distortResource, distortTargetView, distortTarget }) d?.Dispose(); distortVertexShader = null; distortPixelShader = null; displacePixelShader = null; distortBlend = null; distortResource = null; distortTargetView = null; distortTarget = null; distortionDrawn = false; blurVertexShader = null; blurPixelShader = null; staticAlphaShader = null; blurConstants = null; alphaOnlyBlend = null; blurSourceView = null; blurSource = null; blurSeq = -1; blurHaveCurrent = blurHavePrevious = false;
         foreach (var d in new IDisposable?[] { fogVertexShader, fogPixelShader, fogConstants, fogBlend }) d?.Dispose(); fogVertexShader = null; fogPixelShader = null; fogConstants = null; fogBlend = null;
+        influencePixelShader?.Dispose(); influencePixelShader = null; influenceConstants?.Dispose(); influenceConstants = null;
+        foreach (var d in new IDisposable?[] { heatPixelShader, heatConstants, heatBlend, heatView, heatTexture }) d?.Dispose(); heatPixelShader = null; heatConstants = null; heatBlend = null; heatView = null; heatTexture = null;
         scopePixelShader?.Dispose(); scopePixelShader = null; scopeConstants?.Dispose(); scopeConstants = null; scopeImage = null;
         foreach (var t in scopeTargets.Values) { t.resource.Dispose(); t.view.Dispose(); t.texture.Dispose(); } scopeTargets.Clear();
         foreach (var d in new IDisposable?[] { flareVertexShader, flarePixelShader, flareBoxVertexShader, flareBoxLayout, flareConstants, flareBoxVertices, flareBlend, flareNoDepth }) d?.Dispose(); flareVertexShader = null; flarePixelShader = null; flareBoxVertexShader = null; flareBoxLayout = null; flareConstants = null; flareBoxVertices = null; flareBlend = null; flareNoDepth = null; lensFlareBoxCapacity = 0;
@@ -6789,6 +6951,9 @@ float4 PremultiplyPS(VSOut i) : SV_Target { int2 p = int2(i.position.xy) - 1; if
             if (cameraSet)
             {
                 objectDraws += DrawObjects(ctx, store, frame, s, s == null, vp, 1);
+                // The presence heatmap on the lit ground, under the decals and shadows; players are drawn already and keep their own pixels.
+                if (vp.Main) { FramePhase = "draw.heat"; try { DrawHeat(ctx, vp); } catch (Exception ex) { HeatError = ex.Message; heatShown = null; } }
+                if (vp.Main) { FramePhase = "draw.influence"; try { DrawInfluence(ctx, vp); } catch (Exception ex) { InfluenceError = ex.Message; lock (gate) influencePending = null; } }
                 FramePhase = "draw.decals"; if (frame.Effects.Count > 0 && (SkipMask & 8) == 0) DrawEffects(ctx, store, frame, s, vp, true, ref effectMeshes, ref effectVerticesDrawn);
                 // Projected shadow receivers run after the world's opaque rows and before any transparent or first-person row, in every
                 // view (main, blur phases, tiles): until 11-28 they followed the view's transparent rows, so a shadow could darken glass.

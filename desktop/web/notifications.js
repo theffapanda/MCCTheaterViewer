@@ -22,6 +22,7 @@
   }
   events.sort((a,b)=>a.key[0]-b.key[0]||a.key[1]-b.key[1]);return {events,unsupported};
  }
+ const FLASH_CONTEXT=['self','friend','enemy','neutral'];
  function notice(e,selected){
   const viewer=selected==null?null:e.players.find(p=>p.identifier===selected);
   if(selected!=null&&!viewer)return null;
@@ -37,13 +38,13 @@
   const tokens={'#cause_player':e.cause?.name,'#effect_player':e.effect?.name,'#cause_team':e.binding.teams[e.teams.cause],'#effect_team':e.binding.teams[e.teams.effect]};
   let unresolved=false;const text=row.text.replace(/#[a-z_]+/g,token=>{const value=tokens[token];if(value==null){unresolved=true;return token;}return value;});
   if(unresolved)return null;
-  // Message flash relation (skin "msg flash self/friend/enemy/neutral", native-kill-feed.js), as native
-  // frames of Cyberdyne 6eef7f40 show it: self when the viewer is the cause or effect player ("You
-  // killed", "killed you"); enemy when the cause team is not the viewer's ("Red Team took the lead!",
-  // an enemy killing a teammate). Friend for the viewer's own cause team and neutral without a cause
-  // team follow the same rule but were not observed.
+  // Message flash (skin "msg flash self/friend/enemy/neutral", native-kill-feed.js): the response row's authored
+  // display context (+0xC: 0 self, 1 friendly, 2 enemy, 3 neutral), which the response handler passes to the
+  // message post as its flash type (MCC 18011B84D: movsx r8d, word [row+0xC] -> 1802D3F2C). Native frames of
+  // Cyberdyne 6eef7f40 agree: "You killed" / "killed you" self, "Red Team took the lead!" (all audience) and an
+  // enemy killing a teammate (effect team audience) enemy. A row without the field falls back to the relation.
   const causeTeam=e.teams.cause??e.cause?.team??null;
-  const flash=!viewer?null:viewer.slot===e.slots.cause||viewer.slot===e.slots.effect?'self':causeTeam!=null&&viewer.team!=null?(causeTeam===viewer.team?'friend':'enemy'):'neutral';
+  const flash=FLASH_CONTEXT[row.context]??(!viewer?'neutral':viewer.slot===e.slots.cause||viewer.slot===e.slots.effect?'self':causeTeam!=null&&viewer.team!=null?(causeTeam===viewer.team?'friend':'enemy'):'neutral');
   return {key:e.key,recordedKey:e.recordedKey,text,opacity:1,flash,source:'recorded-event/authored-notification',stringId:row.stringId,sourceBit:e.sourceBit,
    category:e.category,eventId:e.eventId,audience:row.audience,priority:row.priority||0,subPriority:row.subPriority||0,
    causePlayerId:e.cause?.identifier??null,effectPlayerId:e.effect?.identifier??null,provenance:e.binding.provenance};

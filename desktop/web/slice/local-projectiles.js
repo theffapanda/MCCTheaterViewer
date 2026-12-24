@@ -51,8 +51,9 @@ export class LocalProjectiles {
   // Rounds the film has no impact for (flying-round-hits.js). Missile pod and brute shot rounds end through their detonations.
   // HaloPrototype.flyingRoundHits=false flies every round to the map as before and creates no effects for them.
   this.flights=globalThis.window?.HaloPrototype?.flyingRoundHits===false?[]:this.shots.filter(s=>roundCollidesLocally(s.barrel)&&!missile(s.barrel)&&!bruteShot(s.barrel));
-  this.unitHits=matchRoundUnitHits({rounds:this.flights,events:replay.events,tracks:replay.tracks,pathOf:shot=>this.path(shot),
-   damageOf:shot=>weaponState?.weapons?.[shot.input?.weaponTagIndex]?.projectileDamage?.[shot.input?.barrel||0]?.impactDamage?.tagIndex});
+  this.unitHits=matchRoundUnitHits({rounds:this.flights,events:replay.events,tracks:replay.tracks,vehicles:replay.vehicles?.vehicles,pathOf:shot=>this.path(shot),
+   // A round without impact damage does its damage when it detonates on what it hit (the Brute Chopper's).
+   damageOf:shot=>{const damage=weaponState?.weapons?.[shot.input?.weaponTagIndex]?.projectileDamage?.[shot.input?.barrel||0];return damage?.impactDamage?.tagIndex??damage?.detonationDamage?.tagIndex;}});
  }
  // Start and unit direction of a shot's path from the film alone: the shot's own ray, else the shooter's sampled eye and command.
  path(shot){
@@ -71,7 +72,7 @@ export class LocalProjectiles {
  }
  unitRounds(){
   const rounds=[];
-  for(const [shot,hit]of this.unitHits||[]){const path=this.path(shot),toward=path&&directionToPoint(path.origin,hit.point,shot.barrel);if(!toward)continue;
+  for(const [shot,hit]of this.unitHits||[]){if(!hit.track)continue;const path=this.path(shot),toward=path&&directionToPoint(path.origin,hit.point,shot.barrel);if(!toward)continue;
    const ticks=toward.distance/shot.barrel.initialVelocity*60-startDepthTicks(shot.barrel);
    rounds.push({...hit,origin:path.origin,direction:toward.direction,key:[Math.max(shot.key[0],Math.ceil(shot.key[0]+ticks-(shot.input?.recorderFire?1:0))),shot.key[1]],barrel:shot.barrel,weaponTagIndex:shot.input?.weaponTagIndex??null,id:shot.identity});}
   return rounds;
@@ -138,7 +139,7 @@ export class LocalProjectiles {
     const native=shot.input?.nativeRay&&this.nativeStart,t0=performance.now(),start=native?this.nativeStart(shot.input,item?.stage===1)??null:null,t1=performance.now(),stage=!start?0:start.final===false?1:2;
     // Built again only when the start gets better: no depth (0), depth on the film row (1), depth on the simulated player (2).
     if(native){stats.starts++;stats.startMs+=t1-t0;}
-    if(item===undefined||stage>(item.stage??0)){item={...this.build(shot,start?.origin??null,start?.velocity??null),stage,pendingStart:!!native&&stage<2};this.cache.set(shot,item);stats.builds++;stats.buildMs+=performance.now()-t1;}
+    if(item===undefined||stage>(item.stage??0)){item={...this.build(shot,start?.origin??null,start?.velocity??shot.input?.shooterVelocity??null),stage,pendingStart:!!native&&stage<2};this.cache.set(shot,item);stats.builds++;stats.buildMs+=performance.now()-t1;}
     if(item.pendingStart)stats.pending++;
    }
    if(!item.track)continue;tracks.push(item.track);if(item.impact)impacts.push(item.impact);
@@ -158,7 +159,7 @@ export class LocalProjectiles {
    const shot=shots[this.warmCursor];this.warmCursor=(this.warmCursor+1)%n;this.warmLeft--;
    if(this.cache.get(shot)!==undefined||shot.input?.nativeRay&&this.nativeStart)continue;
    // A shot that cannot be built is left to the draw that needs it, which reports it as before.
-   try{this.cache.set(shot,{...this.build(shot,null,null),stage:0,pendingStart:false});this.warmed++;}catch{this.warmLeft=0;return;}
+   try{this.cache.set(shot,{...this.build(shot,null,shot.input?.shooterVelocity??null),stage:0,pendingStart:false});this.warmed++;}catch{this.warmLeft=0;return;}
    if(performance.now()-from>=budget)break;
   }
  }

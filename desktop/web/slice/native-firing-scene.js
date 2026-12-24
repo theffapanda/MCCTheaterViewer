@@ -44,7 +44,14 @@ export class NativeFiringScene extends NativeImpactScene{
  // Barrel flag StaggerFireAcrossMultipleMarkers: the effect is created at marker index = barrel state +0x1DE
  // (0x1803676A1 -> 0x18014D31C) and its location takes instance (index % count) of the same-named markers
  // (0x18014F921 / 0x18014F9EE; at most 16 gathered). Without a simulated counter there is no index.
+ // A gun mounted on a vehicle has no weapon model of its own: its markers are the vehicle's (context.vehicleGunMarkers).
+ vehicleMarkers(record,name,clock,context){
+  const all=record.vehicleDatum&&context.vehicleGunMarkers?.(record.vehicleDatum,record.weaponTagIndex,name,clock)||[];
+  if(!all.length||record.attach.markerIndex===null)return all;
+  return Number.isInteger(record.markerCounter)?[all[record.markerCounter%all.length]]:[];
+ }
  markerMatrix(record,name,mode,context,identity){
+  if(record.vehicleDatum)return this.vehicleMarkers(record,name,this.presentedClock,context)[0]??null;
   if(record.attach.markerIndex===null)return context.markerWorld?.(record.trackId,name,mode,context.markerFrame,identity)??null;
   if(!Number.isInteger(record.markerCounter))return null;
   const all=context.markerInstances?.(record.trackId,name,mode,context.markerFrame,identity)||[];
@@ -53,6 +60,7 @@ export class NativeFiringScene extends NativeImpactScene{
  // Without a marker index the effect has one location per same-named marker of the gun (0x18014F620, at most 16) and every layer at that
  // location is created at each of them: the assault rifle's muzzle brake vents, the sniper's and spiker's brakes.
  markerMatrices(record,name,mode,context,identity){
+  if(record.vehicleDatum)return this.vehicleMarkers(record,name,this.presentedClock,context);
   if(record.attach.markerIndex===null&&context.markerInstances){const all=context.markerInstances(record.trackId,name,mode,context.markerFrame,identity);if(all?.length)return all;}
   const one=this.markerMatrix(record,name,mode,context,identity);return one?[one]:[];
  }
@@ -70,6 +78,9 @@ export class NativeFiringScene extends NativeImpactScene{
  // Where the particles of a world-space layer are born (particle-birth-frames.js): the presented markers while it emits, kept for
  // later pictures. Returns the number of marker copies and frame(age, copy) -> marker matrix elements | null.
  birthPlace(record,layerIndex,e,mode,name,identity,clock,context){
+  // The film gives a vehicle's pose at any tick, so its particles need no kept or learned frames.
+  if(record.vehicleDatum){const at=age=>this.vehicleMarkers(record,name,record.key[0]+Math.max(0,age)*60,context);
+   return {copies:at((clock-record.key[0])/60).length||at(0).length,frame:(age,copy)=>at(age)[copy]?.elements??null};}
   const frames=this.birthFrames,key=record.id+'|'+layerIndex+'|'+mode,age=(clock-record.key[0])/60,offsetId=copy=>record.weaponTagIndex+'|'+name+'|'+mode+'|'+copy;
   const present=()=>this.markerMatrices(record,name,mode,context,identity);
   if(ParticleBirthFrames.emits(e,age)){const matrices=present();
@@ -96,11 +107,21 @@ export class NativeFiringScene extends NativeImpactScene{
    const candidates=(byDatum.get(record.sourceObjectId)||[]).filter(t=>cmp(t.start,record.key)<=0&&(!t.end||cmp(record.key,t.end)<0));
    const track=candidates.length===1?candidates[0]:null;
    if(!track)timeline.unresolved['firing-owner-lifetime']=(timeline.unresolved['firing-owner-lifetime']||0)+1;
-   return {...record,trackId:track?.id??null,lifetime:track?.lifetime??null,approximate:true};
+   // A recorded shot of a mounted gun (Gauss, Scorpion, Wraith, rocket Warthog): the vehicle its shooter sits in.
+   const vehicleDatum=record.vehicleDatum??this.seatedVehicle(track,record);
+   return {...record,...(vehicleDatum?{vehicleDatum}:{}),trackId:track?.id??null,lifetime:track?.lifetime??null,approximate:true};
   });
   return timeline;
  }
  recordSupported(record){return record.trackId!==null;}
+ // The vehicle whose gun fired a record: its shooter sits in it and carries no such weapon.
+ seatedVehicle(track,record){
+  let seat=null,row=null;for(const r of track?.attachments||[]){if(cmp(r.key,record.key)>0)break;seat=r.unitParent;}
+  if(!seat?.present)return null;
+  for(const r of track.inventory||[]){if(cmp(r.key,record.key)>0)break;row=r;}
+  if(Object.values(row?.weapons||{}).some(w=>w?.tagIndex===record.weaponTagIndex))return null;
+  return typeof seat.datum==='number'?(seat.datum>>>0).toString(16).padStart(8,'0'):seat.datum;
+ }
  resolveLayer(record,definition,layerIndex,e,context){
   if(record.attach.markerIndex!==null&&!Number.isInteger(record.markerCounter))return {restricted:true,reason:'staggered-marker-index-barrel-state'};
   if(e.coordinateSystem!==1&&e.coordinateSystem!==0)return {restricted:true,reason:'parent-particle-coordinate-system'};

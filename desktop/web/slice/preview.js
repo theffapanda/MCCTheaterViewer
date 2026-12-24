@@ -85,6 +85,7 @@ import { resolveEliteVariantMapSource } from './elite-variant-map-source.js';
 import { selectArmorMeshes,baseArmorMeshes,baseEliteArmorMeshes,prepareEliteArmorBase,buildArmorModelData,buildArmorGearData } from './armor-mesh-selection.js';
 import { createPlayerCapsule } from './player-capsule.js';
 import { alignHelmet } from './helmet.js';
+import { updateSantaHat } from './santa-hat.js';
 import {textureWithoutPixels} from './effect-preparation.js';import { ReplayOverlays } from './replay-overlays.js';import {WorldTickState} from './world-tick.js';
 import { HELD_OBJECTIVE_KINDS } from './objective-assets.js';
 import { LocalProjectiles } from './local-projectiles.js';
@@ -1157,7 +1158,7 @@ function nativeViewFrame(clockValue,{provisional=false}={}){
 // draw's posed world and view-independent effect updates (tileReuse); presentedTick identifies
 // that draw (worldTick, slice/world-tick.js, decides from the packet's world-side inputs and the async invalidations), sharedUpdates keeps the results the per-view part reads. HaloPrototype.tickReuse=false draws every view in full; HaloPrototype.tileReuse=false
 // draws every tile in full.
-let tileReuse=false,presentedTick=null,sharedUpdates=null;const worldTick=new WorldTickState();let worldTickScene=null;function worldTickContext(strict){return {scene:localWorld?.scene??null,detailed:data?.playerModels!==false,strict,inspection:$('clip').value!=='recorded',environment:{ready:replayOverlays?.environment?.ready===true,models:replayOverlays?.environment?.models?.ready===true,collisionRevision:replayOverlays?.environment?.models?.collisionRevision??null,rangeKey:mapMesh?.userData?.environmentRangeKey??null}};}
+let tileReuse=false,presentedBeanFun=null,presentedTick=null,sharedUpdates=null;const worldTick=new WorldTickState();let worldTickScene=null;function worldTickContext(strict){return {scene:localWorld?.scene??null,detailed:data?.playerModels!==false,strict,inspection:$('clip').value!=='recorded',environment:{ready:replayOverlays?.environment?.ready===true,models:replayOverlays?.environment?.models?.ready===true,collisionRevision:replayOverlays?.environment?.models?.collisionRevision??null,rangeKey:mapMesh?.userData?.environmentRangeKey??null}};}
 let deathCamera=null,deathCameraState=null,deathCameraWorld=null;
 let bipedCamera=null,firstPersonEyeState=null,firstPersonLookDownState=null;
 // Native dead-camera inputs (default on; HaloPrototype.nativeDeathCamera=false keeps the legacy
@@ -1334,6 +1335,32 @@ function shotFireInputs(shot){
  const command=shot.recorderFire?playerTimeline((window.HaloHost||window.parent).HALO_REPLAY.playerInputFrames||[],track).frame(shot.clock,Infinity)?.direction??null:null;
  return {status:'resolved',eye:[s.position[0],s.position[1],s.position[2]+eyeHeight(bipedCamera,crouchAt(crouchTimelineFor(track),shot.clock))],
   aim:command??s.aim.direction,dualWielding,hand:dualWielding&&row.secondary===shot.weaponSlot?1:0,seated:!!s.vehicleSeat,unitTag:body?.tag??null};
+}
+// Muzzle, aim and vehicle velocity of a mounted gun's simulated shot. halo3.dll 0x1803683A0: a barrel with "projectiles use weapon
+// origin" starts the round at the firing marker itself (0x180368C1A..C44), "stagger fire across multiple markers" takes instance
+// counter % count (0x18036886F), and the round leaves along the unit's aim (+0x1AC, 0x180352549..561), which is the gunner's command.
+// Sandtrap 6402BAA1, 345 Brute Chopper hits: the recorded impact points lie 0.4-0.6 wu (median) off that line. The machine gun and
+// plasma cannon turrets lack the origin flag; their round is started at the marker too, a point on the same aim line within the barrel.
+function vehicleGunInputs(shot){
+ const host=window.HaloHost||window.parent,all=host.HaloVisibleVehicleTimeline?.gunMarkers?.(shot.vehicleDatum,shot.clock,'primary_trigger');
+ if(!all?.length)return {reason:'muzzle marker or vehicle position unavailable'};
+ const track=shooterTrack(shot),direction=track?playerTimeline(host.HALO_REPLAY.playerInputFrames||[],track).frame(shot.clock,Infinity)?.direction??null:null;
+ if(!direction)return {reason:'no gunner command'};
+ return {origin:all[(shot.markerCounter??0)%all.length].position,direction,velocity:host.HaloVisibleVehicleTimeline.gunVelocity(shot.vehicleDatum,shot.clock)};
+}
+// Markers of a vehicle's mounted gun as world matrices for its firing effect; [] when `weaponTagIndex` is not a gun of that vehicle.
+let vehicleGunMarkerCache={clock:null,rows:new Map()};
+function vehicleGunMarkers(datum,weaponTagIndex,name,clock){
+ const host=window.HaloHost||window.parent;
+ if(vehicleGunMarkerCache.clock!==data?.clock)vehicleGunMarkerCache={clock:data?.clock,rows:new Map()};
+ const key=datum+'|'+weaponTagIndex+'|'+name+'|'+clock;let rows=vehicleGunMarkerCache.rows.get(key);
+ if(!rows){
+  const life=host.HALO_REPLAY?.vehicles?.vehicles?.find(v=>v.datum===datum&&v.start[0]<=clock&&(!v.end||v.end[0]>=clock));
+  const mounted=host.HaloVehiclePresentation?.mounts?.[life?.tagIndex]?.includes(weaponTagIndex);
+  rows=(mounted?host.HaloVisibleVehicleTimeline?.gunMarkers?.(datum,clock,name)??[]:[]).map(({position,orientation:b,scale})=>new T.Matrix4().makeBasis(new T.Vector3(...b.forward),new T.Vector3(...b.left),new T.Vector3(...b.up)).scale(new T.Vector3().setScalar(scale)).setPosition(...position));
+  vehicleGunMarkerCache.rows.set(key,rows);
+ }
+ return rows.map(m=>m.clone());
 }
 // A simulated shot's firing ray and shooter velocity on the frame it first shows (shot tick + 1). The film owner's rows are the
 // host's delayed view of them (up to 0.14 wu behind and below the camera in a jump), so their ray starts at the simulated player
@@ -1962,7 +1989,7 @@ const effectPreparation=new EffectPreparation(renderer,()=>{worldTick.invalidate
  await mapShotSourceReady;check();
  const replay=(window.HaloHost||window.parent).HALO_REPLAY;
  nativeImpactScene?.buildTimeline(replay?.events,replay);
- nativeFiringScene?.sync(nativeImpactScene,replay?.events,replay?.tracks,data.recorderFire?.shots??null);
+ nativeFiringScene?.sync(nativeImpactScene,replay?.events,replay?.tracks,data.recorderFire?.allShots??null);
  nativeAttachmentScene?.sync(nativeImpactScene,replay);unitAttachmentScene?.sync(nativeImpactScene,replay);
  await bipedCollisionReady;check();
  nativeObjectHitScene?.sync(nativeImpactScene,replay,bipedCollision,replayOverlays.nativeShots?.data,replayOverlays.nativeShots?.weaponTags,replayOverlays.recorderShots??null,replayOverlays.localProjectiles??null);
@@ -3727,6 +3754,8 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  const wasPending=!!window.slicePreview?.pending,strictAnimation=strictNativeAnimation();
  // One posed world per tick: keep the presented tick's world (poses, effect timelines, lighting) when this
  // draw is another view of exactly that tick; the view side below runs either way (slice/world-tick.js).
+ // The silly graphics are put on in the pose block: a toggle at a paused clock poses the tick again.
+ const beanFunKey=JSON.stringify(data?.beanFun??null);if(beanFunKey!==presentedBeanFun){presentedBeanFun=beanFunKey;worldTick.invalidate('bean-fun');}
  tileReuse=worldTick.decide(data,worldTickContext(strictAnimation),{tile:tileDraw,pending:wasPending,enabled:embedded&&window.HaloPrototype?.tickReuse!==false&&(!tileDraw||window.HaloPrototype?.tileReuse!==false)}).reuse;
  // v9: per-phase timing instrumentation for 60fps audit
  const _t={physicsStart:0,physicsEnd:0,poseStart:0,poseEnd:0,drawStart:0,drawEnd:0};
@@ -3780,7 +3809,7 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
  for(const actor of actors){
   actor.nativeCaptured=null;actor.nativePoseStatus='no-recorded-actor-sample';actor.carriedCandidates=[];actor.capsule.root.visible=false;actor.bodyFallback=false;actor.corpsePending=false;
   if(!actor.track){actor.rig.root.visible=false;actor.label.visible=false;actor.flash.visible=false;continue;}
-  bodyT0=performance.now();ensureActorBodyRig(actor,clock,data.order??Infinity);bodyMark('rig-ensure',bodyT0);bodyT0=performance.now();updateArmor(actor.rig,actor.track,clock,data.order??Infinity);actor.rig.finalizeBodyGeometry?.(localWorld?.authoredPlayback?.objects);bodyMark('rig-armor',bodyT0);bodyT0=performance.now();const isFocus=actor.track.id===data.focusTrack,s=embedded?(data.actorSamples?.[actor.track.id]??(isFocus?data.focusSample:null)):HaloPlayback.sampleTrack(actor.track,clock,{...data.samplingOptions,order:data.order??Infinity});
+  bodyT0=performance.now();ensureActorBodyRig(actor,clock,data.order??Infinity);bodyMark('rig-ensure',bodyT0);bodyT0=performance.now();updateArmor(actor.rig,actor.track,clock,data.order??Infinity);if(actor.rigVariant==='spartan')updateSantaHat(actor.rig,data.beanFun?.santaHat===true);actor.rig.finalizeBodyGeometry?.(localWorld?.authoredPlayback?.objects);bodyMark('rig-armor',bodyT0);bodyT0=performance.now();const isFocus=actor.track.id===data.focusTrack,s=embedded?(data.actorSamples?.[actor.track.id]??(isFocus?data.focusSample:null)):HaloPlayback.sampleTrack(actor.track,clock,{...data.samplingOptions,order:data.order??Infinity});
   const dead=!!(embedded&&data.deadTracks?.includes(actor.track.id)),valid=!!(s?.position&&(s.status!=='stale'||embedded)&&s.status!=='saturated coordinate');
   actor.rig.root.visible=valid&&detailed;actor.label.visible=valid&&detailed;actor.flash.visible=false;if(!valid)continue;
   if(detailed){const seatProfile=currentVehicleSeats(),seatSupport=s.vehicleSeat&&!strictAnimation?
@@ -4241,7 +4270,7 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
     ...(first||[]).map(b=>({id:'first-person-effect-sound:'+b.trackId+':'+b.key[0],key:b.key,effect:b.effect,position:b.centre,trackId:b.trackId,camera:'FirstPersonOnly'}))];
    if(base&&(responseSounds||extra.length))(window.HaloHost||window.parent).HaloReplayAudio?.setEffectSounds?.(extra.length?{...base,records:[...(base.records||[]),...extra]}:base);
   }}
- nativeFiringScene?.sync(nativeImpactScene,(window.HaloHost||window.parent).HALO_REPLAY?.events,(window.HaloHost||window.parent).HALO_REPLAY?.tracks,data.recorderFire?.shots??null);
+ nativeFiringScene?.sync(nativeImpactScene,(window.HaloHost||window.parent).HALO_REPLAY?.events,(window.HaloHost||window.parent).HALO_REPLAY?.tracks,data.recorderFire?.allShots??null);
  // The lighting subject of a presented player; held weapons use their owner's (the rig registrations below).
  const actorLightingSubject=a=>({id:'player:'+a.track.id+':'+a.track.lifetime,kind:'player',tag:a.rig.data.tag,position:[...a.sample.position],motion:a.motion?.velocity,basis:[[1,0,0],[0,1,0],[0,0,1]].map(x=>new T.Vector3(...x).applyQuaternion(a.rig.root.quaternion).toArray()),up:new T.Vector3(0,0,1).applyQuaternion(a.rig.root.quaternion).toArray(),scale:1});
  // Weapon object lighting (packed lighting_constants[10]) from the presented
@@ -4261,6 +4290,7 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
   particleSegment,ownerFrame:particleOwnerFrame,
   markerWorld:window.slicePreview.weaponMarkerWorld,markerFrame:weaponMarkerFrame,
   markerInstances:(trackId,name,mode,frame,identity)=>weaponMarkers.weaponMarkerInstances(trackId,name,mode,frame,identity),
+  vehicleGunMarkers,
   firstPersonTrackId:firstPersonEffectOwner,
   zoomLevel:data.nativeViewZoom?.level,
   parentLighting:weaponParentLighting
@@ -4988,7 +5018,7 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
   for(const [file,colorSpace] of nativeEffectTextureBindings(shotAssets))shotTextures[file]=texture(file,colorSpace==='srgb'?T.SRGBColorSpace:T.NoColorSpace);
   for(const tex of Object.values(shotTextures)){tex.wrapS=T.RepeatWrapping;tex.wrapT=T.ClampToEdgeWrapping;}
   replayOverlays.nativeShots.setAssets(shotAssets,shotTextures,replayOverlays.weaponTags,(origin,direction,maximum)=>{const ray=new T.Raycaster(origin,direction,0,maximum),hit=ray.intersectObject(mapMesh)[0];return hit?hit.distance:maximum;});
-  replayOverlays.setShotFireInputs(shotFireInputs);replayOverlays.nativeShots.barrelDepth=presentedBarrelDepth;replayOverlays.nativeShots.shotRay=presentedShotRay;replayOverlays.nativeShots.recordedHitPoint=recordedShotHitPoint;
+  replayOverlays.setShotFireInputs(shotFireInputs,vehicleGunInputs);replayOverlays.nativeShots.barrelDepth=presentedBarrelDepth;replayOverlays.nativeShots.shotRay=presentedShotRay;replayOverlays.nativeShots.recordedHitPoint=recordedShotHitPoint;
   if((window.HaloHost||window.parent).HALO_REPLAY)replayOverlays.prepareShots((window.HaloHost||window.parent).HALO_REPLAY,shotAssets);
   if((window.HaloHost||window.parent).HALO_REPLAY)replayOverlays.localProjectiles=new LocalProjectiles((window.HaloHost||window.parent).HALO_REPLAY,shotAssets,(track,clock,order)=>(window.HaloHost||window.parent).HaloPlayback.sampleTrack(track,clock,{order,interpolate:true,interpolateAim:true,staleAfter:Infinity}),(a,b)=>{const origin=v(...a),delta=v(...b).sub(origin),length=delta.length();if(!length)return null;const direction=delta.divideScalar(length);
    // A machine stands in the map mesh at its baked pose, if at all: that surface is not where the machine is at the shot's tick
@@ -5016,6 +5046,8 @@ renderer.domElement.onpointerdown=e=>{drag=[e.clientX,e.clientY];renderer.domEle
   if(shotProfile&&(window.HaloHost||window.parent).HALO_REPLAY){
    const mapShots={shots:(window.HaloHost||window.parent).HALO_REPLAY.shots||[],tracks:(window.HaloHost||window.parent).HALO_REPLAY.tracks||[],weapons:shotAssets.weapons,projectileAssets:bipedCollision?.projectiles??null,machineSegment:(a,b,tick)=>nativeMachineCollision()?.segment(a,b,tick)??null};
    nativeImpactScene?.setMapShotSource(mapShots);
+   // The range overlay's pellet cones read the projectile conical spread from the impact dispatch (MapEffects.cs).
+   replayOverlays.conicalSpreadOf=tagIndex=>{const d=nativeImpactScene?.dispatch;if(!d)return null;if(replayOverlays.conicalDispatch!==d){replayOverlays.conicalDispatch=d;replayOverlays.conicalByTag=new Map(d.projectiles.map(p=>[p.tagIndex,p.conicalSpread]));}return replayOverlays.conicalByTag.get(tagIndex)??null;};
    // Surface impacts start at the native firing rays: the recorded shots (replay-overlays.js
    // recordedShots) and the recorder shots; a round whose damage reached a unit (unitHit) leaves none, its pellets may.
    replayOverlays.onShotInputs=overlays=>{const recorded=overlays.recordedShots??mapShots.shots,rays=(overlays.recorderShots||[]).filter(s=>s.nativeRay);

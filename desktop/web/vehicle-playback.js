@@ -512,9 +512,23 @@ function create(timeline,assets,tracks=[],presentation=null,cameras=null,motion=
   }
   return {...actor,position:transform.position,status:'recorded seat/authored marker',vehicleSeat:{vehicleId:vehicle.id,vehicleDatum:datum,definitionId:vehicle.tagIndex,index:parent.seat,label:seat.Label.key,flags:seat.Flags,marker:seat.MarkerName.key,transform,camera,following,hud:presentation?.vehicles?.[vehicle.tagIndex]?.hud??null,turretPitch:vehicle.nodePose?.pitch??null,vitality:vehicle.vitality,key:row.key,runKey:runStart.key,entryKey,exitKey:exit?.key??null,exitKind,detachKey:transfer?detachKey:null,weaponType:support?.weaponType??null,integratedTags:support?.integratedTags??null,sourceBit:row.sourceBit,source:'recorded-unit-parent/authored-seat-marker',nativeVerified:false}};
  }
+ // Every marker `name` of a vehicle's model at `clock`, as world transforms in marker order (at most 16, 0x18014F620); null when the
+ // vehicle is not there. Markers authored once per region permutation at one place (the chaingun's barrel) count once.
+ function gunMarkers(datum,clock,name){
+  const vehicle=vehicleAt(clock,Infinity,datum);if(!vehicle)return null;
+  const model=models.get(defs.get(vehicle.tagIndex)?.model.id),seen=new Set(),out=[];
+  for(const m of model?.render.markers.find(g=>g.Name.key===name)?.Markers||[]){
+   if(m.PermutationIndex>=0){const id=[m.NodeIndex,...m.Translation,...m.Rotation].join();if(seen.has(id))continue;seen.add(id);}
+   const node=nodePose(model,m.NodeIndex,new Set(),vehicle.nodePose);if(!node)continue;
+   out.push(compose(vehicle,compose(node,{position:m.Translation,orientation:basis(m.Rotation),scale:1})));if(out.length===16)break;
+  }
+  return out;
+ }
+ // The recorded linear velocity of a vehicle (its ultimate parent's when it rides on another one).
+ function gunVelocity(datum,clock){const vehicle=vehicleAt(clock,Infinity,datum);return vehicle?velocityOf(ultimateParent(vehicle,d=>vehicleAt(clock,Infinity,d)).datum,[clock,Infinity]):null;}
  // followingVelocity(datum, key): the ultimate parent's recorded linear velocity for the camera
  // acceleration replay; followingCenterOfMass(instance) for diagnostics.
- return{sample,sampleActor,followingVelocity:velocityOf,followingCenterOfMass:centerOfMassOf,prefillMotion};
+ return{sample,sampleActor,followingVelocity:velocityOf,followingCenterOfMass:centerOfMassOf,prefillMotion,gunMarkers,gunVelocity};
 }
 const api={create,latest,rotate,basis,compose,nodePose,selection,turretPose,cameraTrackPose,interpolateOrientation};if(typeof module!=='undefined'&&module.exports)module.exports=api;root.HaloVehiclePlayback=api;
 })(globalThis);

@@ -16,6 +16,18 @@ const Native=globalThis.HaloNativeFunctions;
 const BUCKET=120;
 function timeBuckets(count,interval){const buckets=new Map();for(let n=0;n<count;n++){const span=interval(n);if(!span)continue;const lo=Math.floor(span[0]/BUCKET),hi=Math.floor(span[1]/BUCKET);if(!(hi-lo<1e6))return null;for(let b=lo;b<=hi;b++){let list=buckets.get(b);if(!list)buckets.set(b,list=[]);list.push(n);}}return buckets;}
 const NO_ITEMS=[];
+// Length of a recorded path up to each point (sum over the segments the contrail draws, in path order), kept per path: decoded
+// paths never change. ordered: the points' ticks never go back, so the segments of a time span can be found directly.
+const pathLengths=new WeakMap();
+const pathSegment=(a,b)=>!(a[7]||b[7]||b[0]<=a[0]||b[0]-a[0]>15);
+function pathLength(positions){
+ let path=pathLengths.get(positions);if(path&&path.before.length===positions.length)return path;
+ const before=new Float64Array(positions.length);let length=0,ordered=true;
+ for(let i=1;i<positions.length;i++){const a=positions[i-1],b=positions[i];before[i]=length;if(!(b[0]>=a[0]))ordered=false;if(pathSegment(a,b))length+=Math.hypot(b[3]-a[3],b[4]-a[4],b[5]-a[5]);}
+ path={before,ordered};pathLengths.set(positions,path);return path;
+}
+// First segment (index of its end point) that ends after the tick.
+function firstSegmentAfter(positions,tick){let lo=1,hi=positions.length;while(lo<hi){const mid=(lo+hi)>>>1;if(positions[mid][0]>tick)hi=mid;else lo=mid+1;}return lo;}
 // The contrail key of a shot's layer, built once per shot (decoded shots never change).
 const shotLayerIds=new WeakMap();
 function shotLayerId(shot,layerIndex){let ids=shotLayerIds.get(shot);if(!ids)shotLayerIds.set(shot,ids=[]);
@@ -83,7 +95,9 @@ diffuseColor*=nativeTexel;`);};material.customProgramCacheKey=()=>`native-contra
   return material;
  }
  acquireMaterial(layer){const idle=this.materialPools.get(layer);if(!idle?.length)return null;this.idleMaterials--;return idle.pop();}
- releaseMaterial(layer,material){let idle=this.materialPools.get(layer);if(this.idleMaterials>=64||(idle?.length||0)>=4){material.dispose();return;}if(!idle){idle=[];this.materialPools.set(layer,idle);}idle.push(material);this.idleMaterials++;}
+ // Idle materials are kept for the next burst: a new one costs three a program lookup and uniforms on its first use, and a disposed
+ // one voids the readiness gate's shortcut. (4 a layer, 64 in all, until 12-21: a fight made and disposed them all the time; HaloPrototype.effectMaterialPool=false restores that.)
+ releaseMaterial(layer,material){let idle=this.materialPools.get(layer);const small=window.HaloPrototype?.effectMaterialPool===false;if(this.idleMaterials>=(small?64:2048)||(idle?.length||0)>=(small?4:256)){material.dispose();return;}if(!idle){idle=[];this.materialPools.set(layer,idle);}idle.push(material);this.idleMaterials++;}
  clear(){if(this.warmup)markEffectResourcesChanged();for(const item of this.instances.values()){item.geometry.dispose();item.material.dispose();this.group.remove(item.mesh);}this.instances.clear();for(const mesh of this.warmup?.children||[]){mesh.geometry.dispose();mesh.material.dispose();}this.warmup?.removeFromParent();this.warmup=null;this.beams.clear();for(const idle of this.materialPools.values())for(const material of idle)material.dispose();this.materialPools.clear();this.idleMaterials=0;this.phases=new WeakMap();this.nativeStarts=new WeakMap();this.nativeHits=new WeakMap();}
  setBeamStateProvider(provider){this.beams.setStateProvider(provider);this.beams.reconstructed=false;}
  remove(key,item){item.geometry.dispose();this.releaseMaterial(item.layer,item.material);this.group.remove(item.mesh);this.instances.delete(key);}
@@ -100,7 +114,8 @@ diffuseColor*=nativeTexel;`);};material.customProgramCacheKey=()=>`native-contra
    index=this.trackIndex={replay,length:replay.length,data:this.data,tags:projectileTags,buckets,list:[]};
   }
   if(!index.buckets)return null;
-  const list=index.list;list.length=0;for(const n of index.buckets.get(Math.floor(clock/BUCKET))||NO_ITEMS)list.push(replay[n]);
+  const list=index.list;list.length=0;list.recorded=0;for(const n of index.buckets.get(Math.floor(clock/BUCKET))||NO_ITEMS)list.push(replay[n]);
+  list.recorded=list.length;
   for(let n=replay.length;n<tracks.length;n++)list.push(tracks[n]);return list;
  }
  update(shots,clock,order,camera,tracks,projectileTags,firstPersonLifetime=null,firstPersonMuzzle=null){
@@ -155,10 +170,12 @@ diffuseColor*=nativeTexel;`);};material.customProgramCacheKey=()=>`native-contra
    // authored trail lifetime. Avoid walking all expired film paths every frame.
    const lastPoint=track.positions[track.positions.length-1];
    if(!lastPoint||!barrel.contrails.some(layer=>lastPoint[0]>clock-layer.life*60))continue;
+   // A recorded path visits only the segments alive now; every other path (and one whose ticks go back) is walked from its start.
+   const path=trackList&&k<trackList.recorded&&window.HaloPrototype?.contrailPathIndex!==false?pathLength(track.positions):null,indexed=path?.ordered===true;
    const trackKey='track:'+track.datum+':'+track.start.join(':')+':';
-   for(const [layerIndex,layer]of barrel.contrails.entries()){if(lastPoint[0]<=clock-layer.life*60)continue;const layerKey=trackKey+layerIndex+':';let length=0;for(let i=1;i<track.positions.length;i++){
-    const a=track.positions[i-1],b=track.positions[i];if(a[7]||b[7]||b[0]<=a[0]||b[0]-a[0]>15)continue;
-    const segmentLength=Math.hypot(b[3]-a[3],b[4]-a[4],b[5]-a[5]),offset=length;length+=segmentLength;
+   for(const [layerIndex,layer]of barrel.contrails.entries()){if(lastPoint[0]<=clock-layer.life*60)continue;const layerKey=trackKey+layerIndex+':';let length=0;for(let i=indexed?firstSegmentAfter(track.positions,clock-layer.life*60):1;i<track.positions.length;i++){
+    const a=track.positions[i-1],b=track.positions[i];if(indexed&&a[0]>=clock)break;if(!pathSegment(a,b))continue;
+    const segmentLength=Math.hypot(b[3]-a[3],b[4]-a[4],b[5]-a[5]),offset=indexed?path.before[i]:length;length+=segmentLength;
     const lo=Math.max(a[0],clock-layer.life*60),hi=Math.min(b[0],clock,track.end?.[0]??clock);if(hi<=lo||hi===b[0]&&!P.beforeOrAt(b,clock,order))continue;
     // Do not connect through an attachment transition or extrapolate missing film deltas.
     if((track.transitions||[]).some(t=>t[0]>=a[0]&&t[0]<=b[0]))continue;

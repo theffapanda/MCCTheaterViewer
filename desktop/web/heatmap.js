@@ -69,6 +69,12 @@
         }
       }
       const sigma = Math.max(.5, radius / cell), reach = Math.ceil(sigma * 3);
+      // The 3D orbit view reads only the volume: the X/Y raster below is the 2D view's.
+      if (volume) {
+        this.volume = volume; this.smoothVolume(volume, radius); this.key = key;
+        return this.result = { seconds, outsideSeconds, players: contributors.size, peakSecondsPerSquareUnit: null,
+          peakSecondsPerCubicUnit: volume.peak / volume.cell.reduce((a, b) => a * b, 1) };
+      }
       const kernel = Array.from({ length: reach * 2 + 1 }, (_, i) => Math.exp(-.5 * ((i - reach) / sigma) ** 2));
       const total = kernel.reduce((a, b) => a + b, 0);
       for (let i = 0; i < kernel.length; i++) kernel[i] /= total;
@@ -94,10 +100,9 @@
         pixels.data[i * 4 + 3] = Math.round(215 * Math.min(1, intensity * 8));
       }
       this.context.putImageData(pixels, 0, 0);
-      this.volume = volume;
-      if (volume) this.smoothVolume(volume, radius);
+      this.volume = null;
       this.result = { seconds, outsideSeconds, players: contributors.size, peakSecondsPerSquareUnit: peak / (cell * cell),
-        peakSecondsPerCubicUnit: volume ? volume.peak / volume.cell.reduce((a, b) => a * b, 1) : null };
+        peakSecondsPerCubicUnit: null };
       this.key = key;
       return this.result;
     }
@@ -118,11 +123,13 @@
         const kernel = Array.from({ length: reach * 2 + 1 }, (_, i) => Math.exp(-.5 * ((i - reach) / sigma) ** 2));
         const total = kernel.reduce((a, b) => a + b, 0);
         for (let i = 0; i < kernel.length; i++) kernel[i] /= total;
+        // Spread each occupied cell (most of the map is empty); the kernel is symmetric, so this equals gathering per cell.
+        target.fill(0);
         for (let i = 0; i < source.length; i++) {
+          const value = source[i];
+          if (value === 0) continue;
           const coordinate = Math.floor(i / stride) % size[axis];
-          let value = 0;
-          for (let k = Math.max(-reach, -coordinate); k <= Math.min(reach, size[axis] - 1 - coordinate); k++) value += source[i + k * stride] * kernel[k + reach];
-          target[i] = value;
+          for (let k = Math.max(-reach, -coordinate); k <= Math.min(reach, size[axis] - 1 - coordinate); k++) target[i + k * stride] += value * kernel[k + reach];
         }
         [source, target] = [target, source];
       }

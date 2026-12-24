@@ -279,9 +279,15 @@ function recorderUnitActions(track,cmds,begin,end,tps,weaponState,representation
 // q = ticks per 30 Hz tick, so every 1 + 2q = 5 ticks at 60. Spartan Laser of another player, Standoff bffc84a3
 // ticks 3009..4567: weapon +0x1B1 state 1 / 2,2 / 0,0 with +0x1B2 timer 2,1 / 2,1, 235 rounds, each one tick of
 // the unit's fire_1 action. Magazine, age and heat are not run for them (the laser's charging barrel uses none).
+// options.vehicleGuns {mounts: {vehicle tag: [weapon tags]}, vehicles: interaction asset vehicles (seat flags)}: the guns
+// mounted on the vehicle a player sits in. The unit in the gunner seat hands its control to the vehicle, whose weapon runs the same
+// weapon update. Their Continuous barrels (Brute Chopper, Ghost, Banshee and Hornet guns, chaingun, machine gun, plasma cannon and
+// anti-infantry turrets) are in no film event either (Sandtrap 6402BAA1: 0 of 5,682 weapon_fire events, no projectile object, 348
+// damage events of the chopper round). Results: vehicleShots (every player's, the recorder's included), kept out of shots because
+// those are read as shots of the hands; allShots holds both. Instant and None barrels of these guns stay with their film events.
 // options.trace(tick, slot, hand, weapon): test hook, called for a local player's weapon after its update of
 // that tick (the state halo3.dll's weapon object holds after objects_update; test-recorder-fire-recording.mjs).
-export function createRecorderFireSimulation(replay,{weaponState=null,magazineState=null,localSlots=null,lockable=null,remoteCharge=false,trace=null}={}){
+export function createRecorderFireSimulation(replay,{weaponState=null,magazineState=null,localSlots=null,lockable=null,remoteCharge=false,vehicleGuns=null,trace=null}={}){
  const tps=replay?.rate?.value??60,spt=f32(1/tps),q=Math.trunc(tps/30);
  // Player trait infinite ammo (player +0x20A): 2/3 -> 0x18036AD48 true (no age), 3 bottomless ->
  // no magazine use and no heat (0x1803669B2, 0x180366C6E, 0x18036727D). Base traits only.
@@ -311,7 +317,7 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
     for(const e of [...(t.actions||[]),...(t.overlays||[])])if(e.graphIndex!==-1||!(e.label==='fire_1'||e.label==='fire_2'||g.animations?.[e.animation]?.frameCount<=1))ok=false;}}
   graphSettles.set(tag,ok);return ok;
  }
- const result={schema:RECORDER_FIRE_SCHEMA,ticksPerSecond:tps,holdTicks,localSlots:[...local],shots:[],tracks:new Map(),remoteTracks:new Map(),unresolved:new Map(),reason:null,
+ const result={schema:RECORDER_FIRE_SCHEMA,ticksPerSecond:tps,holdTicks,localSlots:[...local],shots:[],vehicleShots:[],allShots:[],tracks:new Map(),remoteTracks:new Map(),unresolved:new Map(),reason:null,
   provenance:'native-derived: recorded commands through halo3.dll weapon update 0x18035F828; transfers from native-weapon-magazine-state records'};
  if(!local.size&&!remoteCharge){result.reason='film game options name no local player';return finish();}
  if(!defs.size){result.reason=weaponState?'weapon-state.json has no fire definitions (WeaponFireAssets export pending) or identity mismatch':'weapon-state.json unavailable';return finish();}
@@ -330,13 +336,27 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
    lock:g?.present?{fraction:g.channelA,targetDatum:g.targetDatum,subtarget:g.subtargetPresent?g.subtarget:null}:null});
  }
  const hasAnalog=[...commands.values()].some(m=>[...m.values()].some(c=>c.analog));
+ const seatFlags=new Map((vehicleGuns?.vehicles||[]).map(v=>[v.id,v.seats||[]])),vehicleLives=new Map(),gunRides=[];
+ for(const v of vehicleGuns?replay.vehicles?.vehicles||[]:[]){let l=vehicleLives.get(v.datum);if(!l)vehicleLives.set(v.datum,l=[]);l.push(v);}
  for(const track of replay.tracks||[]){
   const remote=!local.has(track.slot);
-  if(remote&&!remoteCharge||!(track.inventory||[]).length)continue;
+  if(remote&&!remoteCharge)continue;
   const cmds=commands.get(track.slot);if(!cmds)continue;
-  simulateTrack(track,cmds,remote);
+  const rides=seatRides(track);
+  if((track.inventory||[]).length)simulateTrack(track,cmds,remote,rides);
+  for(const ride of rides)if(ride.gunner)gunRides.push({...ride,track,cmds,remote});
  }
- result.shots.sort((a,b)=>a.clock-b.clock||a.trackId-b.trackId);
+ // A gun is one weapon object for the vehicle's whole life: its marker counter goes on from rider to rider.
+ const markerCounters=new Map();gunRides.sort((a,b)=>a.begin-b.begin);
+ for(const ride of gunRides)(vehicleGuns.mounts?.[ride.vehicle.tagIndex]||[]).forEach((tag,index)=>{
+  const def=mountedDefinition(tag);if(!def)return;
+  const key=ride.vehicle.id+':'+index;let counters=markerCounters.get(key);if(!counters)markerCounters.set(key,counters=[]);
+  const row={key:[ride.begin,-Infinity],primary:0,secondary:-1,weapons:{0:{tagIndex:tag,loaded:0,reserve:0,age:0}}};
+  simulateTrack({...ride.track,start:[ride.begin,-Infinity],end:[ride.end,Infinity],inventory:[row]},ride.cmds,true,[],{def,counters,index,vehicle:ride.vehicle,remote:ride.remote});
+ });
+ const byClock=(a,b)=>a.clock-b.clock||a.trackId-b.trackId;
+ result.shots.sort(byClock);result.vehicleShots.sort(byClock);
+ result.allShots=result.vehicleShots.length?[...result.shots,...result.vehicleShots].sort(byClock):result.shots;
  return finish();
  function finish(){
   result.ammoAt=(trackId,slot,clock)=>{
@@ -378,7 +398,29 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
   result.resolves=(trackId,tagIndex)=>result.tracks.has(trackId)&&!result.unresolved.has(trackId+':'+tagIndex);
   return result;
  }
- function simulateTrack(track,cmds,remote=false){
+ // The runs a track spends in a vehicle seat: {begin, end (exclusive), vehicle, seat, armed, gunner}. armed: the seat allows hand
+ // weapons (passengers); in every other seat they are holstered and the trigger is the vehicle's.
+ function seatRides(track){
+  const rides=[],rows=track.attachments||[],stop=track.end?track.end[0]:Infinity;if(!vehicleGuns)return rides;
+  for(let i=0;i<rows.length;i++){
+   const parent=rows[i].unitParent;if(!parent?.present)continue;
+   const datum=typeof parent.datum==='number'?(parent.datum>>>0).toString(16).padStart(8,'0'):parent.datum;
+   const begin=Math.max(rows[i].key[0],track.start[0]),end=Math.min(rows[i+1]?.key[0]??Infinity,stop),last=rides.at(-1);
+   if(last&&last.end===begin&&last.datum===datum&&last.seat===parent.seat){last.end=end;continue;}
+   if(!(end>begin))continue;
+   const vehicle=(vehicleLives.get(datum)||[]).find(v=>v.start[0]<=begin&&(!v.end||v.end[0]>begin)),flags=seatFlags.get(vehicle?.tagIndex)?.[parent.seat]?.Flags;
+   if(flags!==undefined)rides.push({begin,end,datum,vehicle,seat:parent.seat,armed:/AllowsWeapons/.test(flags),gunner:/\bGunner\b/.test(flags)&&!/BoardingSeat/.test(flags)});
+  }
+  return rides;
+ }
+ // The fire definition of a mounted gun, reduced to the triggers of its Continuous barrels (null: none). Its age is not replicated
+ // to anyone and no vehicle gun is held back by it, so none is counted.
+ function mountedDefinition(tag){
+  const def=defs.get(tag);if(!def||!def.barrels.some((b,bi)=>continuous(tag,bi)))return null;
+  const triggers=def.triggers.filter(t=>continuous(tag,t.primaryBarrel));
+  return triggers.length?{...def,triggers,barrels:def.barrels.map(b=>({...b,agePerRound:0}))}:null;
+ }
+ function simulateTrack(track,cmds,remote=false,rides=[],mount=null){
   const rows=track.inventory,begin=rows[0].key[0]>track.start[0]?rows[0].key[0]:track.start[0];
   let last=-1;for(const k of cmds.keys())if(k>last)last=k;
   let end=track.end?track.end[0]:last+1;
@@ -392,7 +434,7 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
   const unit=remote?null:recorderUnitActions(track,cmds,begin,end,tps,weaponState,representation,throwBusy);out.melees=unit?.melees??[];out.switches=unit?.switches??[];
   const reloadStarts=new Set((reloadEdges.get(track.slot)||[]).map(k=>k+1)),valid=s=>Number.isInteger(s)&&s>=0;out.reloadStarts=[];
   const transfers=remote?[]:(magazineState?.records||[]).filter(r=>r.trackId===track.id&&r.transferApplied&&r.transferTick!=null&&r.transferTick>=begin&&r.transferTick<end);
-  let controls=0,analog=[0,0],lock=null,rowIndex=-1;
+  let controls=0,analog=[0,0],lock=null,rowIndex=-1,rideIndex=0;
   const series=slot=>{let s=slots.get(slot);if(!s){s={loaded:new Int16Array(n).fill(-32768),reserve:new Int16Array(n).fill(-32768),held:new Uint8Array(n),
    age:new Float32Array(n).fill(NaN),heat:new Float32Array(n).fill(NaN),tag:new Int32Array(n).fill(-1),trigger:new Int8Array(n).fill(-1),charge:new Float32Array(n),
    triggerStates:[new Int8Array(n).fill(-1),new Int8Array(n).fill(-1)],triggerCharges:[new Float32Array(n),new Float32Array(n)],reload:new Int8Array(n).fill(-1)};slots.set(slot,s);}return s;};
@@ -518,10 +560,10 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
      for(const [slotKey,w]of Object.entries(row.weapons||{})){
       const slot=+slotKey;if(!w||w.tagIndex==null)continue;let o=weapons.get(slot);
       // Weapon +0x174..+0x178: analog cur, prev, peak, autofire mode, autofire counter (object_new zero fill).
-      if(!o||o.tagIndex!==w.tagIndex){o={tagIndex:w.tagIndex,since:tick,def:defs.get(w.tagIndex)||null,heat:{heat:0,overheated:false},hold:0,busy17E:0,loaded:w.loaded,reserve:w.reserve,shadowLoaded:w.loaded,shadowReserve:w.reserve,
+      if(!o||o.tagIndex!==w.tagIndex){o={tagIndex:w.tagIndex,since:tick,def:mount?.def??defs.get(w.tagIndex)??null,heat:{heat:0,overheated:false},hold:0,busy17E:0,loaded:w.loaded,reserve:w.reserve,shadowLoaded:w.loaded,shadowReserve:w.reserve,
         age:Number.isFinite(w.age)?f32(w.age):0,shadowAge:Number.isFinite(w.age)?f32(w.age):0,analogCur:0,analogPrev:0,analogPeak:0,analogMode:0,analogCounter:0,lockTarget:null,triggers:null,barrels:null};
        o.reason=unsupported(o.def,{analog:hasAnalog,lockable});if(o.reason)note(track,w.tagIndex,o.reason);
-       if(o.def){o.triggers=o.def.triggers.map(newTrigger);o.barrels=o.def.barrels.map(()=>newBarrel(o.def.weaponType));}
+       if(o.def){o.triggers=o.def.triggers.map(newTrigger);o.barrels=o.def.barrels.map((b,bi)=>({...newBarrel(o.def.weaponType),marker:mount?.counters[bi]??0}));}
        weapons.set(slot,o);}
       if(Number.isFinite(w.loaded))o.shadowLoaded=w.loaded;if(Number.isFinite(w.reserve))o.shadowReserve=w.reserve;
       // 0x18035D2F6..D30A: replicated age -> shadow +0x190 always, live +0x18C only without hold.
@@ -578,9 +620,12 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
      }
     }
    }
+   // In a seat without "allows weapons" the hand weapons are holstered: the trigger is the vehicle's.
+   while(rideIndex<rides.length&&rides[rideIndex].end<=tick)rideIndex++;
+   const seated=rideIndex<rides.length&&rides[rideIndex].begin<=tick&&!rides[rideIndex].armed;
    // 3. objects_update: each weapon object (held and holstered) runs 0x18035F828.
    for(const [slot,o]of weapons){
-    const hand=row&&slot===primary?0:row&&slot===row.secondary&&row.secondary>=0?1:-1;
+    const hand=seated?-1:row&&slot===primary?0:row&&slot===row.secondary&&row.secondary>=0?1:-1;
     // Unit update 0x1803628DC (before the weapon update): +0x174 = analog of hand h.
     if(hand>=0)o.analogCur=analog[hand]??0;
     const hd=heatDefs.get(o.tagIndex);
@@ -594,7 +639,7 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
     if(o.hold>0&&o.transferAt!==tick){o.hold--;if(o.hold===0){o.loaded=o.shadowLoaded;o.reserve=o.shadowReserve;o.age=o.shadowAge;}}
     if(!remote)chamberStep(o,slot,hand,tick);
     if(hand>=0&&o.def&&!o.reason)weaponUpdate(track,o,slot,hand,tick);
-    else if(!remote&&o.def&&!o.reason&&o.barrels)holsteredBarrels(o);
+    else if((!remote||seated)&&o.def&&!o.reason&&o.barrels)holsteredBarrels(o);
     if(trace&&!remote)trace(tick,slot,hand,o);
     const s=series(slot),i=tick-begin;s.loaded[i]=o.loaded;s.reserve[i]=o.reserve;s.held[i]=o.hold>0?1:0;s.age[i]=o.age;s.reload[i]=magazineBusy(o,s,slot,hand,tick);
     // Weapon tags without trigger blocks have no trigger state (primaryCharged returns 0 for them).
@@ -731,6 +776,11 @@ export function createRecorderFireSimulation(replay,{weaponState=null,magazineSt
      else if(s.rate>0){s.rate=f32(s.rate-f32(spt*b.decel));if(s.rate<0)s.rate=0;}
     });
    }
+  }
+  if(mount){
+   const o=weapons.get(0);o?.barrels?.forEach((b,bi)=>{mount.counters[bi]=b.marker;});
+   for(const shot of out.shots)result.vehicleShots.push({...shot,remote:mount.remote,source:mount.remote?shot.source:'recorder-fire-simulation',vehicleDatum:mount.vehicle.datum,vehicleId:mount.vehicle.id,vehicleTagIndex:mount.vehicle.tagIndex,mountIndex:mount.index});
+   return;
   }
   if(remote){result.remoteTracks.set(track.id,out);result.shots.push(...out.shots);return;}
   // Lag: each fired shot -> next replicated loaded decrement of that slot (diagnostic).

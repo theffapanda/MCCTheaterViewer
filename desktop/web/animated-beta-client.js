@@ -151,7 +151,7 @@
     const r = actionsResources;
     let acceptedState = null, recorderFire = null;
     try { const nativeAccessors = r.accessors.createNativeFilmAccessors(replay, {deviceAssets}); acceptedState = r.accepted.createNativeAcceptedState(replay, {accessors: nativeAccessors, weaponState}); } catch (error) { console.error('Native accepted state unavailable', error); }
-    if (nativeRecorderActions()) try { recorderFire = r.recorder.createRecorderFireSimulation(replay, {weaponState, magazineState: acceptedState?.magazineState ?? null, remoteCharge: true}); } catch (error) { console.error('Recorder fire simulation unavailable', error); }
+    if (nativeRecorderActions()) try { recorderFire = r.recorder.createRecorderFireSimulation(replay, {weaponState, magazineState: acceptedState?.magazineState ?? null, remoteCharge: true, vehicleGuns: window.HaloPrototype?.vehicleGunShots === false ? null : {mounts: window.HaloVehiclePresentation?.mounts ?? null, vehicles: window.HaloInteractionAssets?.vehicles ?? null}}); } catch (error) { console.error('Recorder fire simulation unavailable', error); }
     pageActions = window.HaloWeaponActions.create(replay, r.registry, r.metadata, {sentinelTimeline: r.sentinelTimeline, acceptedState, recorderFire, weaponState, nativeRecorderActions: nativeRecorderActions()});
     // Replay audio's weapon looping sounds read the same simulation and weapon state (recorded-weapon-loops.mjs).
     if (pageActions) pageActions.weaponLoopInputs = {recorderFire, weaponState, sceneUrl: hooks.visuals?.()?.url ?? null};

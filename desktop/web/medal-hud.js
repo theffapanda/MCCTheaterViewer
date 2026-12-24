@@ -28,7 +28,7 @@
   }
   function update(playerId,clock,order,animated){
    const medals=root.HaloMedals.sample(timeline,playerId,clock,order);host.hidden=!medals.length;label.textContent=medals.map(m=>m.definition.text||m.definition.medal).join('\n');host.dataset.events=medals.map(m=>m.eventId).join(',');host.dataset.clock=clock;
-   const top=0,w=stage.clientWidth,h=stage.clientHeight,dpr=Math.min(devicePixelRatio||1,2),L=root.HaloNativeKillFeed.layout(w,h);
+   const top=0,[w,h]=root.HaloElementSize?.(stage)??[stage.clientWidth,stage.clientHeight],dpr=Math.min(devicePixelRatio||1,2),L=root.HaloNativeKillFeed.layout(w,h);
    // Native-only 3D view (native-page-hud.js): the medals are recorded as a CHUD layer the host draws.
    const pageHud=root.HaloNativePageHud,sink=pageHud?.active()?pageHud:null,sinkLayer={order:41,primitive:'quad'};
    projection.prepare(w,h,dpr);if(host.hidden){if(sink)sink.begin('medals',sinkLayer);return;} // Prepare geometry while empty; no texture upload.

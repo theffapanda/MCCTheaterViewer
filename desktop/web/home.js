@@ -10,6 +10,7 @@
   }
   async function showLibrary(given, preferred) {
     catalog = given || await native('catalog'); $('films').replaceChildren();
+    for (const [id, folder] of [['more-movies', catalog.movies], ['more-maps', catalog.maps]]) { $(id + '-path').textContent = folder || 'Not chosen'; $(id).title = folder || ''; }
     $('coverage').textContent = `${catalog.embeddedMaps} multiplayer maps included. Ready offline.`;
     $('status').textContent = catalog.maps ? `${catalog.films.length} recordings found. Maps: ${catalog.maps}` : 'Choose your MCC halo3/maps folder to enable playback.';
     window.TheaterLauncher.render(catalog, preferred);
@@ -94,6 +95,34 @@
       $('storage-status').textContent = `Removed ${result.removed} scene version${result.removed === 1 ? '' : 's'} (${size(result.removedBytes)}).${result.skipped ? ` ${result.skipped} in use by another viewer.` : ''}`;
     } catch (error) { $('storage-status').textContent = 'Unable to clear prepared maps: ' + error.message; $('clear-storage').disabled = false; }
   };
+  // The header's More menu. Map preparation stays with its progress under "Manage maps".
+  const more = $('more'), menu = $('more-menu'), menuItems = Array.from(menu.querySelectorAll('button'));
+  function showMenu(open) { menu.hidden = !open; more.setAttribute('aria-expanded', String(open)); }
+  more.onclick = event => { showMenu(menu.hidden); if (!menu.hidden && event.detail === 0) menuItems[0].focus(); };
+  addEventListener('pointerdown', event => { if (!event.target.closest?.('.more')) showMenu(false); });
+  // Leaving by Tab or to another window closes it too.
+  menu.addEventListener('focusout', event => { if (!event.relatedTarget?.closest?.('.more')) showMenu(false); });
+  more.parentElement.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !menu.hidden) { showMenu(false); more.focus(); return; }
+    if (event.key === 'Tab') { showMenu(false); return; }
+    const at = menuItems.indexOf(document.activeElement), last = menuItems.length - 1;
+    const next = { ArrowDown: at < last ? at + 1 : 0, ArrowUp: at > 0 ? at - 1 : last, Home: 0, End: last }[event.key];
+    if (next === undefined || (menu.hidden && !event.key.startsWith('Arrow'))) return;
+    event.preventDefault(); showMenu(true); menuItems[next].focus();
+  });
+  function menuAction(id, action) {
+    $(id).onclick = async () => { more.focus(); showMenu(false); try { await action(); } catch (error) { $('status').textContent = error.message; } };
+  }
+  menuAction('more-movies', () => $('movies').click());
+  menuAction('more-maps', () => $('maps').click());
+  menuAction('check-updates', () => native('check-updates'));
+  menuAction('clear-replays', async () => { await native('clear-replay-cache'); $('status').textContent = 'Replay cache cleared. Your recordings were kept.'; });
+  menuAction('clear-generated', async () => {
+    if (!confirm('Delete saved map scenes, converted textures and unused unpacked files? They are built again when needed. Your recordings and installed game maps will remain.')) return;
+    $('status').textContent = 'Deleting generated data…';
+    const result = await native('clear-generated-data'); showStorage();
+    $('status').textContent = `Deleted ${size(result.removedBytes)} of generated data. Files in use were kept.`;
+  });
   // Files dropped anywhere on the page: the host opens one recording, or adds several to the library.
   const drop = $('drop-target'); let dropTimer = 0, dropBusy = false;
   const hasFiles = event => !!event.dataTransfer && Array.from(event.dataTransfer.types).includes('Files');

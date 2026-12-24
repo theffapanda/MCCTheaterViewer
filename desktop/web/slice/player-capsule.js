@@ -15,11 +15,11 @@ export function createPlayerCapsule(){
  // stream and takes indexed geometry only (native-view-objects.js restEntry), so non-indexed vertex-coloured parts never drew there.
  for(const [name,vertices]of Object.entries(globalThis.HaloBeanFun||{})){
   const byColor=new Map();for(let i=0;i<vertices.length;i+=6){const key=vertices.slice(i+3,i+6).join(',');let p=byColor.get(key);if(!p)byColor.set(key,p=[]);p.push(vertices[i],vertices[i+1],vertices[i+2]*(.84/.725)-.42);}
-  // Player-tinted parts (the ghost sheet) are large enough to need lighting.
-  const tinted=globalThis.HaloBeanFunTint?.[name],group=new T.Group();group.visible=false;
+  // Player-tinted parts (the ghost sheet) and the santa hat are large enough to need lighting.
+  const tinted=globalThis.HaloBeanFunTint?.[name],lit=tinted||globalThis.HaloBeanFunLit?.[name],group=new T.Group();group.visible=false;
   for(const [key,positions]of byColor){
-   const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(positions,3));g.setIndex(Array.from({length:positions.length/3},(_,i)=>i));if(tinted)g.computeVertexNormals();
-   const m=tinted?new T.MeshStandardMaterial({roughness:.85,side:T.DoubleSide}):new T.MeshBasicMaterial({side:T.DoubleSide});if(!tinted)m.color.setRGB(...key.split(',').map(Number),T.LinearSRGBColorSpace);
+   const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(positions,3));g.setIndex(Array.from({length:positions.length/3},(_,i)=>i));if(lit)g.computeVertexNormals();
+   const m=lit?new T.MeshStandardMaterial({roughness:.85,side:T.DoubleSide}):new T.MeshBasicMaterial({side:T.DoubleSide});if(!tinted)m.color.setRGB(...key.split(',').map(Number),T.LinearSRGBColorSpace);
    group.add(new T.Mesh(g,m));
   }
   bone.add(group);decorations[name]=group;

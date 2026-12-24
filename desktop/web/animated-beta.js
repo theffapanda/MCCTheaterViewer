@@ -174,7 +174,7 @@ window.HaloAnimatedBeta={
     function syncRecorderFire(){
      if(!recorderFireModule||!nativeRecorderActions())return;const weaponState=hooks.weaponStateAssets?.()??null,magazine=acceptedState?.magazineState??null;
      if(recorderFire&&recorderFireWeapon===weaponState&&recorderFireMagazine===magazine)return;
-     try{recorderFire=recorderFireModule.createRecorderFireSimulation(replay,{weaponState,magazineState:magazine,remoteCharge:true});}catch(e){console.error('Recorder fire simulation unavailable',e);recorderFire=null;}
+     try{recorderFire=recorderFireModule.createRecorderFireSimulation(replay,{weaponState,magazineState:magazine,remoteCharge:true,vehicleGuns:window.HaloPrototype?.vehicleGunShots===false?null:{mounts:window.HaloVehiclePresentation?.mounts??null,vehicles:window.HaloInteractionAssets?.vehicles??null}});}catch(e){console.error('Recorder fire simulation unavailable',e);recorderFire=null;}
      recorderFireWeapon=weaponState;recorderFireMagazine=magazine;hooks.recorderFire=recorderFire;window.HaloRecorderFire=recorderFire;recorderShotKeys.clear();
      syncHeatState();syncCamoDings();
      if(registry&&actionMetadata)buildActions();

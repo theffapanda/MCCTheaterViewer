@@ -73,6 +73,10 @@
    panel(result,input,scope);
    ctx.save();ctx.font='600 11px Segoe UI, sans-serif';ctx.textAlign='center';
    const labeledPlayers=new Set();
+   // input.marker(id,q,extent,paint,position,sig): the host's Direct3D view takes each ring and label as its own sprite, sharp and kept on
+   // its point while the camera turns. Without it they are painted on ctx. paint(c,x,y) draws with the point at (x,y).
+   const put=(id,q,extent,paint,position,sig)=>{if(input.marker)input.marker('estimate:'+id,q,extent.map(v=>Math.max(0,Math.ceil(v))),paint,position,sig);else paint(ctx,q.x,q.y);};
+   const plate=(c,text,x,y,width,color)=>{c.font='600 11px Segoe UI, sans-serif';c.textAlign='center';c.fillStyle='#111923ed';c.fillRect(x-width/2,y-14,width,19);c.save();c.beginPath();c.rect(x-width/2+4,y-13,width-8,17);c.clip();c.fillStyle=color;c.fillText(text,x,y);c.restore();};
    result.points.forEach((p,i)=>{
     if(p.position.some((v,j)=>v<bounds[j][0]||v>bounds[j][1]))return;
     const projected=root.HaloRenderer.project(p.position,camera,w,h);if(projected.visible===false||!Number.isFinite(projected.x)||!Number.isFinite(projected.y))return;
@@ -84,27 +88,31 @@
      // Keep every candidate selectable, but label each pending player only
      // once, at their first visible leading point, even when many points tie.
      if(leading||p.id===chosen||!input.showSpawnPoints){
-      ctx.strokeStyle=p.id===chosen?'#ffffff':leading?'#ffe58b':'#d8d8ed';
-      ctx.lineWidth=p.id===chosen?3:leading?2:1;
-      ctx.beginPath();ctx.arc(q.x,q.y,p.id===chosen?11:leading?8:3,0,Math.PI*2);ctx.stroke();
+      const color=p.id===chosen?'#ffffff':leading?'#ffe58b':'#d8d8ed',line=p.id===chosen?3:leading?2:1,r=p.id===chosen?11:leading?8:3,e=r+line+1;
+      put('ring:'+p.id,q,[e,e,e,e],(c,x,y)=>{c.strokeStyle=color;c.lineWidth=line;c.beginPath();c.arc(x,y,r,0,Math.PI*2);c.stroke();},p.position,color+line);
      }
      hitPoints.push({x:q.x,y:q.y,spawnId:p.id,prediction:true});
      const players=p.players.filter(a=>a.leading&&!labeledPlayers.has(a.playerId));
      players.forEach((a,row)=>{
       labeledPlayers.add(a.playerId);
       const label=`${a.name} · ${a.countdown.toFixed(1)}s · ${a.tied?'Possible spawn':'Next spawn'} · estimate`;
-      const width=Math.min(w-12,ctx.measureText(label).width+12),x=Math.max(width/2+6,Math.min(w-width/2-6,q.x)),y=Math.max(20,q.y-22-row*20);
-      ctx.fillStyle='#111923ed';ctx.fillRect(x-width/2,y-14,width,19);ctx.save();ctx.beginPath();ctx.rect(x-width/2+4,y-13,width-8,17);ctx.clip();ctx.fillStyle='#ffe58b';ctx.fillText(label,x,y);ctx.restore();
+      const width=Math.min(w-12,ctx.measureText(label).width+12),dx=Math.round(Math.max(width/2+6,Math.min(w-width/2-6,q.x))-q.x),dy=Math.round(Math.max(20,q.y-22-row*20)-q.y);
+      put('label:'+a.playerId,q,[width/2-dx+1,15-dy,width/2+dx+1,dy+6],(c,x,y)=>plate(c,label,x+dx,y+dy,width,'#ffe58b'),p.position,label+'|'+dx+','+dy);
       root.HaloSpawnPredictionDebug.labelsDrawn++;
      });
      root.HaloSpawnPredictionDebug.drawn++;
      return;
     }
-    const color=i===0?'#ffe58b':'#d8d8ed';ctx.strokeStyle=color;ctx.lineWidth=i===0?3:2;ctx.setLineDash([5,3]);ctx.beginPath();ctx.arc(q.x,q.y,i===0?15:11,0,Math.PI*2);ctx.stroke();ctx.setLineDash([]);
+    const color=i===0?'#ffe58b':'#d8d8ed';
     const label=i===0?(result.ties>1?'Possible next spawn · estimate':'Next spawn · estimate'):'Alternative · estimate';
     {
-     if(offscreen){const a=Math.atan2(projected.y-q.y,projected.x-q.x);ctx.beginPath();ctx.moveTo(q.x,q.y);ctx.lineTo(q.x+26*Math.cos(a),q.y+26*Math.sin(a));ctx.stroke();}
-     const width=Math.min(w-12,ctx.measureText(label).width+12);ctx.fillStyle='#111923ed';ctx.fillRect(q.x-width/2,q.y-36,width,19);ctx.save();ctx.beginPath();ctx.rect(q.x-width/2+4,q.y-35,width-8,17);ctx.clip();ctx.fillStyle=color;ctx.fillText(label,q.x,q.y-22);ctx.restore();
+     // An off-screen point is marked at the edge with a pointer to it, so that marker is not tied to the world point.
+     const pointer=offscreen?Math.round(Math.atan2(projected.y-q.y,projected.x-q.x)*50)/50:null,width=Math.min(w-12,ctx.measureText(label).width+12),side=Math.max(width/2+1,30);
+     put('point:'+p.id,q,[side,38,side,30],(c,x,y)=>{
+      c.strokeStyle=color;c.lineWidth=i===0?3:2;c.setLineDash([5,3]);c.beginPath();c.arc(x,y,i===0?15:11,0,Math.PI*2);c.stroke();c.setLineDash([]);
+      if(pointer!==null){c.beginPath();c.moveTo(x,y);c.lineTo(x+26*Math.cos(pointer),y+26*Math.sin(pointer));c.stroke();}
+      plate(c,label,x,y-22,width,color);
+     },offscreen?null:p.position,label+'|'+color+'|'+pointer);
      root.HaloSpawnPredictionDebug.labelsDrawn++;
     }
     root.HaloSpawnPredictionDebug.drawn++;

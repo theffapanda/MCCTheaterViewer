@@ -280,7 +280,7 @@
    this.runtimeState??=createRuntimeState();
    const resolved=resolveNameTarget(replay,frame,roster,key);frame={...frame,targetPlayerId:resolved.playerId};
    const stepped=stepRuntimeNavpoints(this.runtimeState,{...frame,filmHash:replay.film?.sha256,mapHash:replay.map.sha256},roster,key,skin,text=>textWidth(text,D));
-   const labels=stepped.labels,w=this.canvas.clientWidth,h=this.canvas.clientHeight,dpr=Math.min(devicePixelRatio||1,2);
+   const labels=stepped.labels,[w,h]=globalThis.HaloElementSize?.(this.canvas)??[this.canvas.clientWidth,this.canvas.clientHeight],dpr=Math.min(devicePixelRatio||1,2);
    this.canvas.width=Math.round(w*dpr);this.canvas.height=Math.round(h*dpr);const c=this.ctx;c.setTransform(dpr,0,0,dpr,0,0);
    if(!(w>0&&h>0)){this.diagnostics={ready:false,missing:['runtime-navpoint-viewport'],submitted:0};return;}
    const icons=globalThis.HaloPlayerNavpointIcons;

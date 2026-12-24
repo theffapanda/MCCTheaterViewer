@@ -173,7 +173,6 @@ internal sealed class ViewerWindow : Window
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool EnumDisplaySettings(string? deviceName, int modeNumber, ref DisplayMode mode);
     private readonly WebView2 browser = new();
-    private readonly ContextMenu moreMenu = new() { Background = new SolidColorBrush(Color.FromRgb(23, 35, 47)), Foreground = Brushes.White };
     private readonly TextBlock status = new() { Text = "Preparing the viewer\u2026", Foreground = Brushes.LightGray, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 6, 0) };
     private readonly string[] args;
     private readonly string dataRoot;
@@ -388,38 +387,7 @@ internal sealed class ViewerWindow : Window
             WindowStartupLocation = WindowStartupLocation.Manual;
             SourceInitialized += (_, _) => placement.Restore(this);
         }
-        void AddMoreItem(string label, Func<Task> action)
-        {
-            var item = new MenuItem { Header = label };
-            item.Click += async (_, _) => { try { if (ready) await action(); } catch (Exception e) { ShowError(e.Message); } };
-            moreMenu.Items.Add(item);
-        }
-        AddMoreItem("Theater folder\u2026", () => { PickFolder(false); Navigate("home.html"); return Task.CompletedTask; });
-        AddMoreItem("Map folder\u2026", () => { PickFolder(true); Navigate("home.html"); return Task.CompletedTask; });
-        moreMenu.Items.Add(new Separator());
-        AddMoreItem("Prepare theater map visuals", () => { StartMapPreparation(); return Task.CompletedTask; });
-        AddMoreItem("Stop map preparation", () => { localScenes.CancelPrewarm(); return Task.CompletedTask; });
-        moreMenu.Items.Add(new Separator());
-        AddMoreItem("Clear replay cache", async () => {
-            if (ready) await browser.CoreWebView2.ExecuteScriptAsync("window.MCCDesktop?.clearCache().then(()=>window.MCCDesktop.native('status',{text:'Replay cache cleared. Source recordings were kept.'})).catch(e=>window.MCCDesktop.native('status',{text:'Unable to clear cache: '+e.message}))");
-        });
-        AddMoreItem("Delete saved scenes and unused generated assets...", async () => {
-            if (MessageBox.Show(this,
-                "Delete saved prepared map scenes and unused generated assets? They can be built again. Installed MCC maps and recordings will remain.",
-                "Delete generated data", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
-            var scene = await localScenes.ClearUnused();
-            var bundled = await Task.Run(() => assetStore.TrimUnused(true));
-            var bitmaps = await localBitmaps.ClearUnused();
-            using var a = JsonDocument.Parse(JsonSerializer.Serialize(scene));
-            using var b = JsonDocument.Parse(JsonSerializer.Serialize(bundled));
-            using var c = JsonDocument.Parse(JsonSerializer.Serialize(bitmaps));
-            var removed = a.RootElement.GetProperty("removedBytes").GetDouble()+b.RootElement.GetProperty("removedBytes").GetDouble()+c.RootElement.GetProperty("removedBytes").GetDouble();
-            var remaining = a.RootElement.GetProperty("remainingBytes").GetDouble()+b.RootElement.GetProperty("remainingBytes").GetDouble()+c.RootElement.GetProperty("remainingBytes").GetDouble();
-            status.Text = $"Cleared {removed/1048576:F0} MiB; generated scenes/assets use {remaining/1048576:F0} MiB. Open assets were kept.";
-        });
         updates = new UpdatePrompt(this, BaseTitle, () => preferences.DeclinedUpdateBuild, build => { preferences.DeclinedUpdateBuild = build; SavePreferences(); }, () => { restartAfterClose = true; Close(); });
-        moreMenu.Items.Add(new Separator());
-        AddMoreItem("Check for updates\u2026", updates.CheckNow);
         // The pages' own background (ui-modern.css / home.css #0c1010) behind every navigation: WebView2 paints its default
         // white between one page's teardown and the next page's first paint (the library <-> viewer flash).
         browser.DefaultBackgroundColor = System.Drawing.Color.FromArgb(12, 16, 16);
@@ -737,6 +705,25 @@ internal sealed class ViewerWindow : Window
             metadata?.GameType, metadata?.GameVariantName);
         sources[id] = new(entry, file, mapFile); return entry;
     }
+    private static void RequireLibrary(string source)
+    {
+        if (!Uri.TryCreate(source, UriKind.Absolute, out var page) || page.AbsolutePath != "/home.html") throw new IOException("Open the library to clear saved data.");
+    }
+    // Decoded films are stored by the library's origin and, separately, by the 3D frame's (library.js cacheDB). The frame runs inside
+    // the library's site, so the browser keeps its storage under a key that names both sites.
+    private async Task ClearReplayCache()
+    {
+        foreach (var storageKey in new[] { Origin + "/", "https://mcc-theater-3d.local/^0" + Origin })
+            await browser.CoreWebView2.CallDevToolsProtocolMethodAsync("Storage.clearDataForStorageKey", JsonSerializer.Serialize(new { storageKey, storageTypes = "indexeddb" }));
+    }
+    // Everything the viewer can build again: prepared map scenes, unpacked assets and converted textures. Data in use is kept.
+    private async Task<object> ClearGeneratedData()
+    {
+        var results = new[] { await localScenes.ClearPrepared(), await Task.Run(() => assetStore.TrimUnused(true)), await localBitmaps.ClearUnused() };
+        double removedBytes = 0;
+        foreach (var result in results) { using var document = JsonDocument.Parse(JsonSerializer.Serialize(result)); removedBytes += document.RootElement.GetProperty("removedBytes").GetDouble(); }
+        return new { removedBytes };
+    }
     private object Catalog()
     {
         var files = new List<string>(preferences.Recent.Where(File.Exists));
@@ -1014,10 +1001,12 @@ internal sealed class ViewerWindow : Window
                 case "open-dropped": var dropped = droppedFiles; droppedFiles = Array.Empty<string>(); data = await OpenDropped(dropped); break;
                 case "pick-maps": PickFolder(true); data = Catalog(); break;
                 case "pick-movies": PickFolder(false); data = Catalog(); break;
-                case "show-menu":
-                    moreMenu.PlacementTarget = browser;
-                    moreMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
-                    moreMenu.IsOpen = true; data = null; break;
+                // The library's More menu (home.js). The update questions are message boxes, so they open after this message is done.
+                case "check-updates":
+                    _ = Dispatcher.BeginInvoke(new Action(async () => { try { await updates.CheckNow(); } catch (Exception e) { ShowError(e.Message); } }));
+                    data = null; break;
+                case "clear-replay-cache": RequireLibrary(source); await ClearReplayCache(); data = null; break;
+                case "clear-generated-data": RequireLibrary(source); data = await ClearGeneratedData(); break;
                 // Native 3D view messages (preview.js nativeViewFrame, app.js stage rect).
                 case "renderer-enable":
                 {
@@ -1041,6 +1030,13 @@ internal sealed class ViewerWindow : Window
                 case "lighting-query-buffers": data = await LightingQueryBuffers(root, postShared); break;
                 case "renderer-stage": PlaceNativeView(root.GetProperty("x").GetDouble(), root.GetProperty("y").GetDouble(), root.GetProperty("width").GetDouble(), root.GetProperty("height").GetDouble()); data = null; break;
                 case "renderer-holes": EnsureNativeView().SetPageHoles(root.TryGetProperty("rects", out var holeList) && holeList.ValueKind == JsonValueKind.Array ? holeList.EnumerateArray().Select(r => (r.GetProperty("x").GetDouble(), r.GetProperty("y").GetDouble(), r.GetProperty("width").GetDouble(), r.GetProperty("height").GetDouble())).ToArray() : Array.Empty<(double, double, double, double)>()); data = null; break;
+                // The presence heatmap of the 3D orbit view (app.js syncNativeHeat): the 8-bit density volume (base64, x fastest), its world
+                // origin and extent, five sRGB colours; {clear:true} removes it.
+                case "renderer-influence":
+                    { var influenceZones = Floats(root.GetProperty("zones")); if (influenceZones.Length == 0 && nativeView == null) { data = null; break; } data = EnsureNativeView().Renderer.SetInfluence(influenceZones); break; }
+                case "renderer-heat":
+                    if (root.TryGetProperty("clear", out var heatClear) && heatClear.ValueKind == JsonValueKind.True) { nativeView?.Renderer.ClearHeat(); data = null; break; }
+                    { var heatSize = Floats(root.GetProperty("size")); if (heatSize.Length != 3) throw new ArgumentException("Heat volume size is not valid"); data = EnsureNativeView().Renderer.SetHeat((int)heatSize[0], (int)heatSize[1], (int)heatSize[2], Convert.FromBase64String(root.GetProperty("data").GetString() ?? ""), Floats(root.GetProperty("origin")), Floats(root.GetProperty("extent")), Floats(root.GetProperty("ramp"))); break; }
                 case "renderer-exposure-cells":
                 {
                     var cellMeterList = new List<(int resource, int sequence, float sensitivity, float[] rect)>();
@@ -1094,7 +1090,6 @@ internal sealed class ViewerWindow : Window
                 // Diagnostic (11-30): the pacing of the pictures on screen; {skipIdentical:false} restores the redraw of every refresh, {reset:true} restarts the statistics.
                 case "renderer-pacing": { if (nativeView != null && root.TryGetProperty("skipIdentical", out var si) && (si.ValueKind == JsonValueKind.True || si.ValueKind == JsonValueKind.False)) nativeView.Renderer.SkipIdentical = si.ValueKind == JsonValueKind.True; if (nativeView != null && root.TryGetProperty("cullObjects", out var co) && (co.ValueKind == JsonValueKind.True || co.ValueKind == JsonValueKind.False)) nativeView.Renderer.CullObjects = co.ValueKind == JsonValueKind.True; data = nativeView?.Renderer.Pacing(root.TryGetProperty("reset", out var pr) && pr.ValueKind == JsonValueKind.True); break; }
                 case "renderer-stalls": { var stallView = nativeView?.Renderer; if (stallView == null) { data = null; break; } if (root.TryGetProperty("on", out var so) && so.ValueKind == JsonValueKind.True) HostStalls.Start(Dispatcher, () => stallView.FramePhase, () => stallView.UiPhase); else if (root.TryGetProperty("on", out so) && so.ValueKind == JsonValueKind.False) HostStalls.Stop(); data = HostStalls.Take(); break; }
-                case "status": status.Text = root.GetProperty("text").GetString(); data = null; break;
                 default: throw new InvalidOperationException("Unsupported desktop request.");
             }
             // Native world results arrive as finished JSON text built off this thread. They go to the page as a string
@@ -1263,7 +1258,7 @@ internal sealed class ViewerWindow : Window
                 }
                 if (closing) return;
             }
-            var type = Path.GetExtension(file) switch { ".html" => "text/html; charset=utf-8", ".js" or ".mjs" => "text/javascript; charset=utf-8", ".css" => "text/css; charset=utf-8", ".png" => "image/png", ".json" or ".gz" => "application/json", _ => "application/octet-stream" };
+            var type = Path.GetExtension(file) switch { ".html" => "text/html; charset=utf-8", ".js" or ".mjs" => "text/javascript; charset=utf-8", ".css" => "text/css; charset=utf-8", ".png" => "image/png", ".jpg" => "image/jpeg", ".json" or ".gz" => "application/json", _ => "application/octet-stream" };
             // Stream local binary inputs directly; avoid base64 copies over WebMessage.
             var stream = new ResponseStream(file, s => responses.TryRemove(s, out _)); responses[stream] = 0;
             var headers = $"Content-Type: {type}\r\nContent-Length: {stream.Length}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n";

@@ -1120,16 +1120,6 @@ internal sealed class LocalScenes : IDisposable
             sourceMapDirectories[mapHash] = directory;
         }
     }
-    public async Task<object> ClearUnused()
-    {
-        await serial.WaitAsync();
-        try {
-            long removed = 0;
-            if (Directory.Exists(root)) foreach (var directory in Directory.GetDirectories(root).Where(d => Regex.IsMatch(Path.GetFileName(d), "^[a-f0-9]{64}$")))
-            { var bytes = SceneCacheBytes(directory); if (CacheStorage.TryRemove(root, directory)) { available.TryRemove(Path.GetFileName(directory), out _); validatedScenes.TryRemove(directory, out _); removed += bytes; } }
-            return new { removedBytes = removed, remainingBytes = CacheStorage.UniqueBytes(root), budgetBytes = CacheBudget };
-        } finally { serial.Release(); }
-    }
     private void RemoveCacheDirectory(string directory)
     {
         var full = Path.GetFullPath(directory);

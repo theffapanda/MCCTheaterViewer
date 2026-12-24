@@ -29,10 +29,13 @@ html.ui-modern input[type=checkbox],html.ui-modern input[type=range]{accent-colo
 .ui-modern .option-one-ui .option-one-caret{color:var(--muted)}
 .ui-modern .option-one-ui .option-one-count{background:#3b3020;color:var(--accent);font-weight:600}
 .ui-modern .option-one-ui .option-one-panel{top:calc(100% + 8px);width:300px;padding:8px;border-color:#354239;border-radius:14px;background:#111914;box-shadow:0 18px 48px #000b}
-.ui-modern .option-one-ui .film-switcher-panel{width:380px}
-.ui-modern .option-one-ui .option-one-header .film-switcher>summary{min-height:0;padding:6px 10px;border-color:transparent;background:transparent;font-size:inherit}
-.ui-modern .option-one-ui .option-one-header .film-switcher>summary:hover{border-color:#354239;background:var(--m-surface)}
-.ui-modern .option-one-ui .option-one-header .film-switcher[open]>summary{border-color:var(--accent);background:var(--m-surface)}
+.ui-modern .option-one-ui .film-switcher-panel{left:0;width:380px}
+.ui-modern .option-one-ui .option-one-header .film-switcher>summary{min-height:0;gap:14px;margin-left:0;padding:6px 14px 6px 12px;border-color:var(--m-border);background:var(--m-raised);font-size:inherit}
+.ui-modern .option-one-ui .option-one-header .film-switcher>summary:hover{border-color:#ffffff65;background:#2c372e}
+.ui-modern .option-one-ui .option-one-header .film-switcher[open]>summary{border-color:var(--accent);background:#29332b}
+/* The font caret is tiny, so the film button draws its own chevron. */
+.ui-modern .option-one-ui .option-one-header .film-switcher .option-one-caret{flex:none;width:10px;height:10px;margin:-5px 2px 0 auto;border:solid var(--accent);border-width:0 2px 2px 0;font-size:0;transform:rotate(45deg)}
+.ui-modern .option-one-ui .option-one-header .film-switcher[open] .option-one-caret{margin-top:5px;transform:rotate(225deg)}
 .ui-modern .option-one-ui .film-switcher-row{border-radius:9px}
 .ui-modern .option-one-ui .film-switcher-row:hover:not(:disabled){background:#222c25}
 .ui-modern .option-one-ui .film-switcher-row[aria-current="true"]{background:#222c25}

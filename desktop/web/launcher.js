@@ -11,14 +11,36 @@
       ? `${mode} · ${variant}` : variant || mode || 'Gametype unavailable';
   }
   function openFilm(film) { if (film?.canDecode) location.assign('index.html?film=' + encodeURIComponent(film.id)); }
+  // The background picture. It is put on the page only once it is decoded; until then the previous one stays.
+  const pictures = new Map();
+  function picture(map) {
+    const url = map && window.Halo3MapArtwork?.hd(map);
+    if (!url) return null;
+    let entry = pictures.get(url);
+    if (!entry) {
+      const image = new Image(); image.alt = ''; image.draggable = false; image.src = url;
+      entry = {url, image, ready: image.decode().catch(() => { image.src = window.Halo3MapArtwork(map); return image.decode(); })}; // the thumbnail only when the HD file cannot be read
+      entry.ready.catch(() => pictures.delete(url));
+    }
+    pictures.delete(url); pictures.set(url, entry); // most recent last
+    if (pictures.size > 6) pictures.delete(pictures.keys().next().value);
+    return entry;
+  }
+  let wanted = null;
+  function showScenery(map) {
+    const entry = picture(map);
+    if (entry && entry.url === wanted) return;
+    wanted = entry?.url ?? null;
+    if (!entry) return $('scenery').replaceChildren();
+    entry.ready.then(() => { if (wanted === entry.url) $('scenery').replaceChildren(entry.image); }, () => { if (wanted === entry.url) { wanted = null; $('scenery').replaceChildren(); } });
+  }
   function select(film) {
     selected = film || null;
     $('hero-open').disabled = !film?.canDecode;
     $('hero-title').textContent = film ? mapLabel(film.map) : 'Your next perspective.';
     $('hero-meta').textContent = film ? `${modeLabel(film)} · ${(film.bytes / 1048576).toFixed(1)} MB · ${film.hasGeometry ? '3D map + player tracks' : 'Player tracks'}` : 'Choose a Halo 3 Theater recording to begin.';
     $('hero-filename').textContent = film?.reason || film?.name || '';
-    const art = film && window.Halo3MapArtwork?.(film.map);
-    $('scenery').style.backgroundImage = art ? `url("${art}")` : 'none';
+    showScenery(film?.map);
     for (const card of $('films').querySelectorAll('.film')) {
       const active = card.dataset.filmId === film?.id;
       card.setAttribute('aria-pressed', String(active));
@@ -50,7 +72,7 @@
       if (!Number.isNaN(modified.getTime())) info.append(text('small', modified.toLocaleString(undefined, {dateStyle:'medium',timeStyle:'short'}), 'film-date'));
       info.append(text('span', film.name, 'film-name'));
       if (film.reason) info.append(text('span', film.reason, 'film-reason'));
-      card.append(top, info); card.onclick = () => select(film); card.ondblclick = () => openFilm(film); $('films').append(card);
+      card.append(top, info); card.onclick = () => select(film); card.ondblclick = () => openFilm(film); card.onpointerenter = () => picture(film.map); $('films').append(card);
     }
     if (!data.films.length) $('films').append(text('p', 'Drop .mov recordings here, choose one, or select your Theater folder to begin.', 'empty-library'));
     select((preferred && data.films.find(film => film.id === preferred)) || data.films.find(film => film.id === remembered) || data.films.find(film => film.canDecode) || data.films[0]);
@@ -58,6 +80,5 @@
   $('hero-open').onclick = () => openFilm(selected);
   $('open-recording').onclick = () => $('pick').click();
   $('library').onclick = () => $('library-title').scrollIntoView({block:'start'});
-  $('more').onclick = () => window.MCCDesktop.native('show-menu').catch(error => $('status').textContent = error.message);
   window.TheaterLauncher = {render};
 })();

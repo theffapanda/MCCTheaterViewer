@@ -75,5 +75,13 @@
   const marginX=Math.floor(width*.065),marginY=Math.floor(height*.065),halfX=(width-2*marginX-1)/2,halfY=(height-2*marginY-1)/2,f60=-.95;
   return {corners:basis.map(c=>[...c]),f60,f68:(f60+basis[1][2])/basis[1][0],f6C:(f60+basis[1][2])/basis[1][1],left:marginX,top:marginY,halfWidth:halfX,halfHeight:halfY};
  }
+ // Element sizes for per-frame draws, kept by a ResizeObserver: reading clientWidth/clientHeight after the page's per-frame DOM
+ // text updates forces a synchronous layout on every read. A size not yet seen (or 0: element hidden) is read live.
+ const sizes=new WeakMap(),observer=typeof ResizeObserver==='function'?new ResizeObserver(entries=>{for(const e of entries)sizes.set(e.target,[e.target.clientWidth,e.target.clientHeight]);}):null;
+ root.HaloElementSize=el=>{
+  const known=sizes.get(el);if(known&&known[0]>0&&known[1]>0)return known;
+  const live=[el.clientWidth,el.clientHeight];if(!observer)return live;
+  if(!known)observer.observe(el);sizes.set(el,live);return live;
+ };
  root.HaloHudProjection={project,create,frame};
 })(typeof window!=='undefined'?window:globalThis);

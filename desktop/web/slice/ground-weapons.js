@@ -47,9 +47,9 @@ class DisplayMesh extends T.Mesh{get isDisplayOnly(){return true;}raycast(){}}
 export function worldModel(a,d){
  const root=new T.Group(),materials=d.materials.map(m=>new T.MeshStandardMaterial({map:texture(a,m.baseMap?.file||m.texture,true,m.baseMap?.tiling),normalMap:texture(a,m.normalMap?.file,false,m.normalMap?.tiling),side:T.DoubleSide,roughness:.65,metalness:.35,visible:!d.worldBindBaked||!!(m.baseMap?.file||m.texture)}));
  // H3 spawn discs bind their authored bitmap to self illumination, not albedo.
- for(const [i,m]of d.materials.entries())if(m.spawnMaterial){const s=m.spawnMaterial;materials[i].color.setRGB(0,0,0);materials[i].emissive.setRGB(...s.color);materials[i].emissiveMap=texture(a,s.file,true,s.tiling);materials[i].emissiveIntensity=s.intensity;materials[i].visible=true;}
- else if(m.name.startsWith('spawn_point_'))materials[i].visible=false; // Procedural plasma shader remains unsupported.
- for(const [i,m]of d.materials.entries())if(!materials[i].visible&&!m.name.startsWith('spawn_point_'))materials[i].userData.nativeOnly=true;
+ for(const [i,m]of d.materials.entries())if(m.spawnMaterial){const s=m.spawnMaterial;materials[i].color.setRGB(0,0,0);materials[i].emissive.setRGB(...s.color);materials[i].emissiveMap=texture(a,s.file,false,s.tiling);materials[i].emissiveIntensity=s.intensity;materials[i].visible=true;}
+ else if(m.name.startsWith('spawn_point_'))materials[i].visible=false; // The plasma column: no stand-in, shown once its authored halogram shader binds (showBound).
+ for(const [i,m]of d.materials.entries())if(!materials[i].visible)materials[i].userData.nativeOnly=true;
  for(const [index,m]of materials.entries())m.userData.nativeMaterial={model:d.tag,index,name:d.materials[index].name};
  // Exporter stores model bind-space positions; rest skinning leaves them unchanged.
  for(const m of d.meshes){const g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(unpack(m.positions,Float32Array),3));g.setAttribute('uv',new T.BufferAttribute(unpack(m.uvs,Float32Array),2));g.setIndex(new T.BufferAttribute(unpack(m.indices,Uint32Array),1));if(m.normals)g.setAttribute('normal',new T.BufferAttribute(unpack(m.normals,Float32Array),3));else g.computeVertexNormals();g.userData.nativeSourceMeshes=[{tag:d.tag,region:m.region,permutation:m.permutation,offset:0,count:g.getAttribute('position').count}];const display=[];for(const s of m.groups){if(d.worldBindBaked&&(s.material<0||s.material>=materials.length||!materials[s.material].visible)){if(materials[s.material]?.userData.nativeOnly)display.push(s);continue;}g.addGroup(s.start,s.count,Math.max(0,s.material));}if(g.groups.length)root.add(new T.Mesh(g,materials));
@@ -66,8 +66,8 @@ export class GroundWeapons {
  constructor(scene,refresh=()=>{},assetPromise=catalog()){
   this.group=new T.Group();scene.add(this.group);this.instances=new Map();this.templates=new Map();this.ready=false;this.stats={visible:0,unsupported:0};
   this.active=new Set();this.instanceInputs=new WeakMap();this.unboundMaterials=new WeakMap();this.order=new Map();this.inactiveInstances=[];this.reservedCounts=new Map();this.collisionRevision=0;
-  // Film spawn placements are static editor markers with the same extracted
-  // render model. Draw each source mesh once per tag instead of once per point.
+  // Film spawn placements are static editor markers with the same extracted render model: one group per tag, plain meshes
+  // that share the template's geometry and materials.
   this.markerBatches=new Map();
   this.poseMatrix=new T.Matrix4();this.poseVectors=[new T.Vector3(),new T.Vector3(),new T.Vector3()];this.poseQuaternion=new T.Quaternion();
   this.axisRoll=new T.Vector3(1,0,0);this.axisPitch=new T.Vector3(0,-1,0);this.axisYaw=new T.Vector3(0,0,1);
@@ -128,13 +128,12 @@ export class GroundWeapons {
    if(!groups.has(path))groups.set(path,[]);
    groups.get(path).push(state);
   }
-  // Create the same InstancedMesh objects that presentation will reuse, with
+  // Create the same meshes that presentation will reuse, with
   // the extracted geometry and materials. Keep them retained but undrawn while
   // full-scene material preparation traverses hidden source objects.
-  this.updateMarkerBatches(groups,null);
+  this.updateMarkerBatches(groups);
   for(const path of groups.keys()){
-   const batch=this.markerBatches.get(path);batch.identity=null;batch.visibleIdentity=null;
-   for(const mesh of batch.meshes){mesh.count=0;mesh.visible=false;}
+   this.markerBatches.get(path).root.visible=false;
   }
  }
  // Shows an instance's nativeOnly materials once the map's authored shader is bound to them; one the map has no supported
@@ -205,49 +204,43 @@ export class GroundWeapons {
     instance.userData.nativeObjectImportAssumptions=['weapon age unrecorded: turned_on assumes age < 1'];}
   }
   for(const [key,instance]of this.instances)if(!active.has(key))this.removeInstance(key,instance);
-   if(updateMarkers)this.updateMarkerBatches(markerGroups,camera);
+   if(updateMarkers)this.updateMarkerBatches(markerGroups);
   // Preserve recorded collision tie order when instances are recreated on seeks.
   const order=this.order;this.group.children.sort((a,b)=>(order.get(a)??-1)-(order.get(b)??-1));
   this.stats={visible:active.size,unsupported,unsupportedShaderLayers,pending:!this.ready,error:this.error??null};return this.stats;
  }
-  updateMarkerBatches(groups,camera){
-   const frustum=groups.size&&camera?(this.markerFrustum??=new T.Frustum()):null;
-   if(frustum){camera.updateMatrixWorld();frustum.setFromProjectionMatrix((this.markerProjection??=new T.Matrix4()).multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));}
+ // Plain meshes, not an InstancedMesh: the native view's capture takes no instanced rows (native-view-objects.js restEntry), so
+ // until 12-21 the markers never reached the 3D picture. The points hold still, so the capture retains their rows on the host.
+ // One lighting subject per group: the disc's albedo is black and the column is unlit, so light changes neither, but the host
+ // runs a material's authored animation (disc pulse, plasma noise) for rows that have a root. The subject is the respawn
+ // point's tag for every kind: its definition casts no shadow (LightmapShadowMode Never).
+ updateMarkerBatches(groups){
   for(const [path,states]of groups){
-   let batch=this.markerBatches.get(path);
-   if(!batch||states.length>batch.capacity){
-     if(batch)for(const mesh of batch.meshes){this.group.remove(mesh);mesh.dispose();}
-    const capacity=Math.pow(2,Math.ceil(Math.log2(Math.max(1,states.length))));
-    const meshes=this.templates.get(path).children.filter(o=>o.isMesh&&!o.isDisplayOnly).map(source=>{
-     const mesh=new T.InstancedMesh(source.geometry,source.material,capacity);
-      mesh.count=0;mesh.frustumCulled=false;mesh.userData.editorMarker=true;
-     mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);this.group.add(mesh);return mesh;
-    });
-     const radius=Math.max(0.5,...meshes.map(mesh=>{mesh.geometry.computeBoundingSphere();const sphere=mesh.geometry.boundingSphere;return sphere.radius+sphere.center.length();}));
-     batch={capacity,meshes,radius};this.markerBatches.set(path,batch);
-   }
-   // Editor spawn placements belong to the decoded map variant and do not
-   // animate. Keep their instance buffer resident across replay frames.
-   const identity=states.map(s=>s.id).join('|');
-    if(batch.identity!==identity){
-     const matrix=new T.Matrix4(),position=new T.Vector3(),rotation=new T.Quaternion(),scale=new T.Vector3();
-     batch.placements=[];
-     for(const s of states){position.fromArray(s.position);scale.setScalar(s.scale??1);
-      if(s.orientation){const {forward,left,up}=s.orientation;rotation.setFromRotationMatrix(this.poseMatrix.makeBasis(this.poseVectors[0].fromArray(forward),this.poseVectors[1].fromArray(left),this.poseVectors[2].fromArray(up)));}
-      else if(s.rotation){const [yaw,pitch,roll]=s.rotation;rotation.setFromAxisAngle(this.axisRoll,roll).multiply(this.poseQuaternion.setFromAxisAngle(this.axisPitch,pitch)).multiply(this.poseQuaternion.setFromAxisAngle(this.axisYaw,yaw));}
-      else rotation.identity();
-      batch.placements.push({matrix:matrix.clone().compose(position,rotation,scale),position:position.clone(),radius:batch.radius*Math.abs(s.scale??1)*1.25+0.5});
+   const template=this.templates.get(path);let batch=this.markerBatches.get(path);
+   if(!batch){batch={root:new T.Group(),meshes:[],identity:null};batch.root.name='spawn-markers';this.group.add(batch.root);this.markerBatches.set(path,batch);}
+   // mp_spawn_point.model: variant "default" (respawn_point) has no plasma permutation, variant "initial" (the *_initial_spawn_point tags) has.
+   const column=!/\\respawn_point$/.test(states[0].tagPath||''),identity=states.map(s=>s.id).join('|');
+   if(column)this.showBound(template);
+   if(batch.identity!==identity){
+    const sources=template.children.filter(o=>o.isMesh&&(column||!o.isDisplayOnly)),position=new T.Vector3(),rotation=new T.Quaternion(),scale=new T.Vector3();let used=0;
+    for(const s of states){position.fromArray(s.position);scale.setScalar(s.scale??1);
+     if(s.orientation){const {forward,left,up}=s.orientation;rotation.setFromRotationMatrix(this.poseMatrix.makeBasis(this.poseVectors[0].fromArray(forward),this.poseVectors[1].fromArray(left),this.poseVectors[2].fromArray(up)));}
+     else if(s.rotation){const [yaw,pitch,roll]=s.rotation;rotation.setFromAxisAngle(this.axisRoll,roll).multiply(this.poseQuaternion.setFromAxisAngle(this.axisPitch,pitch)).multiply(this.poseQuaternion.setFromAxisAngle(this.axisYaw,yaw));}
+     else rotation.identity();
+     for(const source of sources){
+      let mesh=batch.meshes[used];
+      if(!mesh){mesh=new DisplayMesh(source.geometry,source.material);mesh.matrixAutoUpdate=false;mesh.userData.editorMarker=true;batch.meshes.push(mesh);}
+      mesh.geometry=source.geometry;mesh.material=source.material;mesh.matrix.compose(position,rotation,scale);mesh.matrixWorldNeedsUpdate=true;
+      if(!mesh.parent)batch.root.add(mesh);used++;
      }
-     batch.identity=identity;batch.visibleIdentity=null;
     }
-    const sphere=this.markerSphere??=new T.Sphere(),visible=[];
-    for(let i=0;i<batch.placements.length;i++){const placement=batch.placements[i];if(!frustum||frustum.intersectsSphere(sphere.set(placement.position,placement.radius)))visible.push(i);}
-    const visibleIdentity=visible.join(',');if(batch.visibleIdentity===visibleIdentity)continue;
-    for(let i=0;i<visible.length;i++)for(const mesh of batch.meshes)mesh.setMatrixAt(i,batch.placements[visible[i]].matrix);
-    for(const mesh of batch.meshes){mesh.count=visible.length;mesh.instanceMatrix.needsUpdate=visible.length>0;mesh.visible=visible.length>0;}
-    batch.visibleIdentity=visibleIdentity;
+    for(let i=used;i<batch.meshes.length;i++)batch.meshes[i].removeFromParent();
+    registerLightingSubject(batch.root).userData.lightingSubject={id:'object:spawn-markers:'+path,kind:'object',tag:'objects\\multi\\spawning\\respawn_point',position:[...states[0].position],basis:[[1,0,0],[0,1,0],[0,0,1]],up:[0,0,1],scale:1};
+    batch.identity=identity;
+   }
+   batch.root.visible=true;
   }
-   for(const [path,batch]of this.markerBatches)if(!groups.has(path)){batch.identity=null;batch.visibleIdentity=null;for(const mesh of batch.meshes){mesh.count=0;mesh.visible=false;}}
+  for(const [path,batch]of this.markerBatches)if(!groups.has(path))batch.root.visible=false;
  }
  removeInstance(key,instance){
   this.group.remove(instance);this.instances.delete(key);this.collisionRevision++;

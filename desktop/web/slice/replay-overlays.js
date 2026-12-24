@@ -15,6 +15,7 @@ import { nativeShotRay, recorderShotUnitHits } from './native-projectile-origin.
 import {recordedFiringInputs,weaponSlotForShot} from './shared-firing-inputs.js';
 import {registerLightingSubject} from './lighting-subject-registry.js';
 import {shotRangeRecord,burstConeStates,BARREL_ERROR_DEGREES,countOutcomes} from './shot-range-overlay.js';
+import {hasConicalSpread,recordedPelletSeeds,shotPellets} from './shot-spread.js';
 import {shotHitRecords} from './native-shot-hits.js';
 import {registerEffectOwner,EFFECT_KIND,EFFECT_CONTRACT,EFFECT_VERTEX_FLOATS} from './native-effect-meshes.js';
 
@@ -130,19 +131,27 @@ export class ReplayOverlays {
     spread:'pre-spread unit aim; error cone draw unvalidated (shot-hits-and-spread)'};
   };
   const recordedShots=globalThis.window?.HaloPrototype?.nativeShotOrigins===false?recorded:recorded.map(shot=>withRay(shot,recordedState));
-  const recorderShots=(recorderFire?.shots||[]).filter(shot=>!shot.empty).map(shot=>withRay(shot,recorderState));
+  // A mounted gun's round (recorder-fire-simulation.js vehicleShots) starts at the gun's own marker, not on the eye line.
+  const withGun=(shot,state)=>{
+   state.shots++;const gun=this.vehicleGunInputs?.(shot)??null;
+   if(!gun?.origin||!gun.direction){const reason='vehicle gun: '+(gun?.reason??'inputs unavailable');state.unresolved[reason]=(state.unresolved[reason]||0)+1;return shot;}
+   state.rays++;return {...shot,origin:gun.origin,direction:gun.direction,shooterVelocity:gun.velocity??null,spatialStatus:'vehicle-gun-marker'};
+  };
+  const gunState=rayState();
+  const recorderShots=(recorderFire?.allShots??recorderFire?.shots??[]).filter(shot=>!shot.empty).map(shot=>shot.vehicleDatum?withGun(shot,gunState):withRay(shot,recorderState));
   // A shot whose damage reached a unit stops there, so it has no surface impact behind it.
   const unitHits=recorderState.rays?recorderShotUnitHits(recorderShots.filter(shot=>shot.nativeRay),replay?.events,weaponState):new Map();
   for(const [shot,event]of unitHits)shot.unitHit={clock:event.clock,sourceBit:event.sourceBit,victim:event.participants?.[0]?.datum??null,evidence:'damage_aftermath attacker + projectile damage'};
   this.recordedShots=recordedShots;this.recorderShots=recorderShots;
   this.recordedShotState=recordedState;
+  this.vehicleGunShotState=gunState;
   this.recorderShotState={source:recorderFire?recorderFire.schema??'recorder-fire-simulation':null,...recorderState,unitHits:unitHits.size};
   this.reconstructedShotCount=reconstructed.length;
   this.shotInputs=[...recordedShots,...reconstructed,...recorderShots].sort((a,b)=>a.clock-b.clock||a.order-b.order);
   this.localProjectiles?.setShotInputs(this.shotInputs,recorderFire,weaponState);
  }
  // Fire-tick eye, aim and hands of a shot (the slice's native eye and recorded film).
- setShotFireInputs(inputs){this.shotFireInputs=inputs;}
+ setShotFireInputs(inputs,vehicleGun=null){this.shotFireInputs=inputs;this.vehicleGunInputs=vehicleGun;}
  nativeRay(shot,weaponState){const inputs=this.shotFireInputs(shot);return inputs.status==='unresolved'?inputs:nativeShotRay(shot,{...inputs,weaponState});}
  cloneProjectile(template){
   // Object3D.clone keeps SkinnedMesh.skeleton references. Each projectile needs
@@ -339,7 +348,14 @@ export class ReplayOverlays {
   };
   // One spread cone per round, from the barrel's error angle bounds in its weapon tag (BARREL_ERROR_DEGREES).
   const errorOf=shot=>BARREL_ERROR_DEGREES[this.weaponTags?.[shot.weaponTagIndex]]?.[Number.isInteger(shot.barrel)?shot.barrel:0]??null;
-  const states=burstConeStates(shots,frame.clock,frame.order??Infinity,resolve,errorOf);
+  // Pellet projectiles (shotgun, mauler): the projectile's conical spread block and the film's pellet seed (shot-spread.js).
+  if(this.pelletSeedSource!==replay.events){this.pelletSeedSource=replay.events;this.pelletSeeds=recordedPelletSeeds(replay.events);}
+  const pelletsOf=(shot,record)=>{
+   const tag=barrelOf(shot.weaponTagIndex,shot.barrel)?.projectileTagIndex,conical=Number.isInteger(tag)?this.conicalSpreadOf?.(tag):null;
+   if(!hasConicalSpread(conical))return null;
+   return {spread:Math.min(Math.PI/2,Math.max(0,conical.spread)),directions:shotPellets(conical,shot,record.direction,this.pelletSeeds).directions};
+  };
+  const states=burstConeStates(shots,frame.clock,frame.order??Infinity,resolve,errorOf,{pelletsOf});
   this.rangeOverlayState={cones:states.filter(s=>s.cone).length,rounds:states.filter(s=>s.round).slice(0,24).map(s=>[s.range.key[0],s.round.index,+s.range.distance.toFixed(2),s.range.outcome,s.round.degrees[1]]),cached:countOutcomes(this.rangeRecords.values())};
   return states;
  }

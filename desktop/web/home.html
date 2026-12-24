@@ -16,7 +16,16 @@
   <header class="desk-header">
     <div class="brand"><span class="brand-mark" aria-hidden="true">III</span><div><span class="brand-name">THEATER VIEWER</span><span class="beta">MCC · BETA</span></div></div>
     <nav aria-label="Viewer navigation"><button id="library" type="button" aria-current="page">Library</button><button id="browse-maps" type="button">Maps</button></nav>
-    <div class="header-actions"><button id="open-recording" type="button">Open recording…</button><button id="more" type="button" aria-haspopup="menu">More <span aria-hidden="true">⌄</span></button></div>
+    <div class="header-actions"><button id="open-recording" type="button">Open recording…</button><div class="more"><button id="more" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="more-menu">More <span aria-hidden="true">⌄</span></button>
+      <div id="more-menu" class="more-menu" role="menu" aria-labelledby="more" hidden>
+        <div role="group" aria-labelledby="more-folders"><p id="more-folders">Folders</p>
+          <button id="more-movies" type="button" role="menuitem" tabindex="-1"><strong>Theater folder…</strong><span id="more-movies-path"></span></button>
+          <button id="more-maps" type="button" role="menuitem" tabindex="-1"><strong>MCC map folder…</strong><span id="more-maps-path"></span></button></div>
+        <div role="group" aria-labelledby="more-storage"><p id="more-storage">Storage</p>
+          <button id="clear-replays" type="button" role="menuitem" tabindex="-1"><strong>Clear replay cache</strong><span>Films decode again the next time you open them</span></button>
+          <button id="clear-generated" type="button" role="menuitem" tabindex="-1"><strong>Delete generated data…</strong><span>Map scenes, textures and unpacked files</span></button></div>
+        <div role="group" aria-label="Viewer"><button id="check-updates" type="button" role="menuitem" tabindex="-1"><strong>Check for updates…</strong></button></div>
+      </div></div></div>
   </header>
   <main>
     <section class="stage" aria-label="Selected recording">

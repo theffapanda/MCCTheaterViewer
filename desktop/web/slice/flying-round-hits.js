@@ -28,8 +28,13 @@ export function damageEventPoint(event,track){
  return row&&event.clock-row[0]<=ORIGIN_MAXIMUM_AGE_TICKS?[row[3]+offset[0],row[4]+offset[1],row[5]+offset[2]]:null;
 }
 // rounds: LocalProjectiles entries {key, track, barrel, input}; pathOf(round) -> {origin, direction} | null.
+// vehicles (optional): the film's vehicle lives; a round whose damage reached one ends there too, its hit.track is null.
 // Returns Map(round -> {victim (datum), track, point, event}).
-export function matchRoundUnitHits({rounds,events,tracks,damageOf,pathOf}){
+export function matchRoundUnitHits({rounds,events,tracks,damageOf,pathOf,vehicles=null}){
+ const vehicleRows=new Map();
+ // A vehicle life in the shape of a track: rows [clock, order, , x, y, z].
+ const vehicleAt=(datum,clock)=>{const v=(vehicles||[]).find(v=>v.datum===datum&&v.start[0]<=clock&&(!v.end||v.end[0]>=clock));if(!v)return null;
+  let life=vehicleRows.get(v);if(!life)vehicleRows.set(v,life={vehicle:true,positions:(v.states||[]).filter(s=>s.position&&!s.position.saturated).map(s=>[s.key[0],s.key[1],0,...s.position.xyz])});return life;};
  const hits=new Map(),byShooter=new Map(),byDatum=new Map();
  for(const t of tracks||[]){let l=byDatum.get(t.datum);if(!l)byDatum.set(t.datum,l=[]);l.push(t);}
  for(const round of rounds||[]){const damage=damageOf(round);if(!Number.isInteger(damage))continue;
@@ -38,7 +43,7 @@ export function matchRoundUnitHits({rounds,events,tracks,damageOf,pathOf}){
  for(const event of events||[]){
   if(event.name!=='damage_aftermath')continue;
   const list=byShooter.get(event.participants?.[1]?.datum+':'+event.payload?.damageDefinition?.tagIndex);if(!list)continue;
-  const victim=event.participants?.[0]?.datum,target=(byDatum.get(victim)||[]).find(t=>t.start[0]<=event.clock&&(!t.end||t.end[0]>=event.clock));
+  const victim=event.participants?.[0]?.datum,target=(byDatum.get(victim)||[]).find(t=>t.start[0]<=event.clock&&(!t.end||t.end[0]>=event.clock))??vehicleAt(victim,event.clock);
   const point=target&&damageEventPoint(event,target);if(!point)continue;
   let best=null,score=Infinity;
   for(const round of list){
@@ -51,7 +56,7 @@ export function matchRoundUnitHits({rounds,events,tracks,damageOf,pathOf}){
    if(off>POINT_TOLERANCE||late>TICK_TOLERANCE)continue;
    const s=off+late*.1;if(s<score){score=s;best=round;}
   }
-  if(best)hits.set(best,{victim,track:target,point,event});
+  if(best)hits.set(best,{victim,track:target.vehicle?null:target,point,event});
  }
  return hits;
 }

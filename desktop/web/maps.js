@@ -71,7 +71,6 @@
     const report=text=>{$('stats').textContent=title+' · whole mission · '+overview.sections.length+' of '+total+' sections · '+Math.round(overview.triangles).toLocaleString()+' triangles'+(text?' · '+text:'');};
     window.HaloMapPreview={name:map.name,camera,draw,setFly,overview,failures,get done(){return overview.sections.length+failures.length===total;},get triangles(){return overview.triangles;},get enhanced(){return overview.sections.length>0;}};
     report('starting');requestAnimationFrame(frame);
-    await native('status',{text:title+' · whole campaign mission'});
     for(const section of mission.sections){
       const sceneName=name+'@'+section.index,label='section '+(section.index+1);
       try{
@@ -123,6 +122,6 @@
     window.HaloLocalVisuals?.attach(renderer,map,()=>{const sceneBounds=renderer.localScene?.scene?.bounds;
       if(!refitted&&validBounds(sceneBounds)){refitted=true;bounds=sceneBounds.map(a=>[...a]);if(!framed){fit();framed=false;}}
       dirty=true;});
-    await window.MCCDesktop.native('status',{text:section?map.name+' · campaign map section':map.name+' · embedded multiplayer map'});requestAnimationFrame(frame);
+    requestAnimationFrame(frame);
   }catch(e){fail(e.message);}
 })();
