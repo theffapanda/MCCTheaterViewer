@@ -10,6 +10,15 @@ Freecam uses WASD, Q/E or Page Up/Page Down for height, Shift for speed, drag to
 
 Playback includes reconstructed behavior and is not guaranteed to reproduce MCC frame for frame.
 
+CREDITS AND THANKS, your feedback helped me more than you know:
+-Little Yui
+-Mr J
+-Merk
+-Jacek
+-Cheeto
+-MrsPanda
+and many more. 
+
 ## A look around the viewer
 
 ### Choose a map and recording
