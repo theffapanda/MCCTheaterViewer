@@ -4,7 +4,7 @@
     <LangVersion>latest</LangVersion><Nullable>enable</Nullable><ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>MCCTheaterViewer.Beta</AssemblyName><RootNamespace>MCCTheaterViewer</RootNamespace><StartupObject>MCCTheaterViewer.Bootstrap</StartupObject>
     <!-- The NN of the release tag Build-NN. Raise it before building a release: the updater compares it with the latest release. -->
-    <ReleaseBuild>6</ReleaseBuild><FileVersion>1.0.$(ReleaseBuild).0</FileVersion>
+    <ReleaseBuild>7</ReleaseBuild><FileVersion>1.0.$(ReleaseBuild).0</FileVersion>
     <PlatformTarget>x64</PlatformTarget><Prefer32Bit>false</Prefer32Bit><DebugType>none</DebugType><DebugSymbols>false</DebugSymbols>
     <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages><AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
     <WebViewPath>$(MSBuildProjectDirectory)/../deps/microsoft.web.webview2</WebViewPath>
