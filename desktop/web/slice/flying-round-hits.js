@@ -16,6 +16,15 @@ export const ROUND_GRAVITY=4.17;
 // 1.68 wu away is hit in the shot's own tick, one 1.80 wu away in the next.
 const START_DEPTH=.35;
 export const startDepthTicks=barrel=>START_DEPTH/barrel.initialVelocity*60;
+// Whole ticks from the firing tick to the tick in which an instantaneous round (projectile flag 5) reaches a surface this far from
+// the eye. It is not a ray without travel time: an update in the creation tick covers two ticks' worth (0x180385990: step time x
+// tick rate / 30), and the round has two of them there (the barrel's, 0x180386A5C, and the object's own); then one step per tick.
+// Measured in MCC: battle rifle rounds are 12.4 wu from the eye in the firing tick and move 3.00 wu per tick after it (180 wu/s;
+// Last Resort 16672-17436, Heretic 4526-4590). Shotgun, mauler, laser and sentinel beam cover their whole range in the firing tick.
+export function instantRoundTicks(barrel,distance){
+ const step=barrel?.initialVelocity/60;if(!(step>0)||!Number.isFinite(step)||!(distance>0))return 0;
+ return Math.max(0,Math.ceil((distance-START_DEPTH)/step-4-1e-6));
+}
 const finite3=v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite);
 // Closest the pre-spread path may pass the recorded point, and how far the arrival may lie from the event.
 const POINT_TOLERANCE=1.2,TICK_TOLERANCE=8,ORIGIN_MAXIMUM_AGE_TICKS=4;

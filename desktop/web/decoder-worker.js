@@ -883,8 +883,8 @@ function readObjectives(b, { offsetTable, indexOffset, tagCount }) {
       const mp = i(m + 0xe4) * 4 - magic;
       if (!fits(mp, 0xc4)) continue;
       if ([14, 15].includes(b[mp + 2])) {
-        const center = [f(p + 8), f(p + 12), f(p + 16)];
-        if (center.every(Number.isFinite)) placements.push({ index: j, ordinal: objects.indexOf(tag), center, sourceFileOffset: p });
+        const center = [f(p + 8), f(p + 12), f(p + 16)], rotation = [f(p + 20), f(p + 24), f(p + 28)];
+        if (center.every(Number.isFinite)) placements.push({ index: j, ordinal: objects.indexOf(tag), center, rotation: rotation.every(Number.isFinite) ? rotation : null, sourceFileOffset: p });
       }
       // Goal-area crates (multiplayer object type enum, tag_test string table 0x1418c06b0):
       // 15 ctf flag spawn, 17 ctf flag return (assault goal), 19 infection safe area, 20 territory
@@ -1598,13 +1598,25 @@ function createObjectives(manifest) {
     if ([17, 18].includes(c.entity?.type)) {
       const datum = c.entity.datum;
       if (c.type === 2) {
-        const t = { datum, start: key, end: null, positions: [] };
+        const t = { datum, start: key, end: null, positions: [], orientations: [] };
         const placement = manifest.map.objectives?.placements?.find(p => p.index === c.creation.scenarioPlacement && p.ordinal === c.creation.objectTagOrdinal);
+        // The stand's facing, for the item attached to it: the film's map variant when it places the object itself, else the
+        // scenario placement (upright ones only); a recorded orientation (below) replaces either.
+        const variant = c.creation?.field4Present ? manifest.mapVariant?.objects?.find(o => o.index === c.creation.field4) : null;
+        if (variant && (variant.edited || !variant.scenario) && !variant.relative && !variant.attached && variant.forward?.every(Number.isFinite) && variant.up?.every(Number.isFinite) && Math.abs(Math.hypot(...variant.up) - 1) < .01) {
+          const f = variant.forward, u = variant.up;
+          t.orientations.push({ key, forward: [...f], left: [u[1] * f[2] - u[2] * f[1], u[2] * f[0] - u[0] * f[2], u[0] * f[1] - u[1] * f[0]], up: [...u] });
+        } else {
+          const authored = placement?.rotation ?? manifest.map.objectives?.goals?.find(g => g.index === c.creation.scenarioPlacement && g.ordinal === c.creation.objectTagOrdinal)?.rotation;
+          if (authored && Math.abs(authored[1]) <= .01 && Math.abs(authored[2]) <= .01) { const cy = Math.cos(authored[0]), sy = Math.sin(authored[0]); t.orientations.push({ key, forward: [cy, sy, 0], left: [-sy, cy, 0], up: [0, 0, 1] }); }
+        }
         if (!c.position && placement) { t.positions.push([...key, r.update, ...placement.center, c.sourceBit, 0]); t.mapSourceFileOffset = placement.sourceFileOffset; }
         anchors.set(datum, t); data.anchors.push(t);
       }
       const t = anchors.get(datum);
       if (t && c.position) t.positions.push([...key, r.update, ...c.position.xyz, c.position.sourceBit, c.position.saturated ? 1 : 0]);
+      const facing = (c.objectState ?? c.variantState)?.orientation?.decoded;
+      if (t && facing) t.orientations.push({ key, forward: facing.forward, left: facing.left, up: facing.up });
       if (t && c.type === 4) { t.end = key; anchors.delete(datum); }
     }
     if (c.entity?.type === 15) {
@@ -1623,7 +1635,7 @@ function createObjectives(manifest) {
         const entry = Object.entries(manifest.map.objectives?.weapons || {}).find(([, def]) => def.ordinal === c.creation.objectTagOrdinal);
         const tagIndex = entry ? Number(entry[0]) : null, definition = entry?.[1];
         if (definition) {
-          const t = { datum, kind: definition.kind, tagIndex, start: key, end: null, positions: [], attachments: [], sourceBit: c.sourceBit };
+          const t = { datum, kind: definition.kind, tagIndex, start: key, end: null, positions: [], orientations: [], attachments: [], sourceBit: c.sourceBit };
           data.objects.push(t); active.set(datum, t);
         }
       }
@@ -1632,6 +1644,9 @@ function createObjectives(manifest) {
         if (c.type === 4) { t.end = key; active.delete(datum); }
         else {
           if (c.position) t.positions.push([...key, r.update, ...c.position.xyz, c.position.sourceBit, c.position.saturated ? 1 : 0]);
+          // A loose item's own orientation (a dropped flag stands facing its throw; balls and bombs tumble to rest).
+          const facing = (c.objectState ?? c.variantState)?.orientation?.decoded;
+          if (facing) t.orientations.push({ key, forward: facing.forward, left: facing.left, up: facing.up });
           // node + parent-node-local position (node-point quantization, decoder state11) are kept
           // so a stand-attached flag can be placed from its parent transform.
           if (c.attachment) t.attachments.push({ key, parent: c.attachment.present ? c.attachment.parent.hex : null, node: c.attachment.present ? c.attachment.node : null, local: c.attachment.present ? c.attachment.position ?? null : null,

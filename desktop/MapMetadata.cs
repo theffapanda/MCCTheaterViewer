@@ -223,7 +223,8 @@ namespace MCCTheaterViewer
                     int objectiveType = r.Bytes(mp + 2, 1)[0];
                     if (objectiveType == 14 || objectiveType == 15) {
                         var placementCenter = new[] { f(p + 8), f(p + 12), f(p + 16) };
-                        if (placementCenter.All(v => !double.IsNaN(v) && !double.IsInfinity(v))) placements.Add(new { index = j, ordinal = nativeObjects.IndexOf(tag), center = placementCenter, sourceFileOffset = p });
+                        var placementRotation = new[] { f(p + 20), f(p + 24), f(p + 28) };
+                        if (placementCenter.All(v => !double.IsNaN(v) && !double.IsInfinity(v))) placements.Add(new { index = j, ordinal = nativeObjects.IndexOf(tag), center = placementCenter, rotation = placementRotation.All(v => !double.IsNaN(v) && !double.IsInfinity(v)) ? placementRotation : null, sourceFileOffset = p });
                     }
                     // Goal-area crates (types 15/17/19/20/23); owner team +0x82, spawn order +0x84.
                     // Mirrors decoder-worker tools/objective-map.cjs readObjectives.

@@ -65,7 +65,7 @@ import { NativeDecals } from './native-decals.js';
 import { NativeFiringScene } from './native-firing-scene.js';
 import { NativeAttachmentEffectScene } from './native-attachment-effects.js';
 import { UnitAttachmentEffectScene,modelMarkerInstances } from './unit-attachment-effects.js';
-import { effectLensSubmissions, impactLensPlace, firingLensPlace, lensDefinitionTable } from './dynamic-lens-flares.js';
+import { effectLensSubmissions, impactLensPlace, firingLensPlace, lensDefinitionTable, placedLensSubmissions, placedAttachmentLensSubmissions } from './dynamic-lens-flares.js';
 import { NativeObjectHitScene } from './native-object-hit-scene.js';
 import { NativeFootstepScene } from './native-footstep-scene.js';
 import { NativeCamoPass, nativeCamoFactors } from './native-camo.js';
@@ -4332,6 +4332,9 @@ function draw(){if(!data||!hasReplayFrame)return;const drawStart=performance.now
     if(nativeImpactScene.detonationLightRecords?.length)entries.push(...effectLensSubmissions({scene:{timeline:{records:nativeImpactScene.detonationLightRecords},definitions:nativeImpactScene.detonationLightDefinitions},clock,order:data.order??Infinity,place:impactLensPlace,lensDefinitions,transition,prefix:'detonation',unresolved:flareUnresolved}));
     entries.push(...effectLensSubmissions({scene:nativeFiringScene,clock,order:data.order??Infinity,place:firingLensPlace({markerWorld:window.slicePreview.weaponMarkerWorld,markerFrame:weaponMarkerFrame,firstPersonTrackId:firstPersonEffectOwner}),lensDefinitions,transition,prefix:'firing',unresolved:flareUnresolved}));
     if(window.HaloPrototype?.projectileLens!==false)entries.push(...(replayOverlays?.projectileLensSubmissions?.(lensDefinitions,clock,data.order??Infinity,flareUnresolved)||[]));
+    entries.push(...(equipmentScene?.lensSubmissions?.(lensDefinitions,clock,transition,flareUnresolved)||[]));
+    entries.push(...placedLensSubmissions({parts:localWorld.scene.scene?.effects?.placedEffectParts,clock,lensDefinitions,transition,absent:part=>localWorld.scene.effects?.absent?.(part)===true,unresolved:flareUnresolved}));
+    entries.push(...placedAttachmentLensSubmissions({attachments:localWorld.scene.scene?.effects?.placedLensAttachments,clock,lensDefinitions,objects:localWorld?.authoredPlayback?.objects?.queries?.objectsById,absent:a=>localWorld.scene.effects?.absent?.(a)===true,unresolved:flareUnresolved}));
     if(nativeObjectResponseScene?.lensPlace)entries.push(...effectLensSubmissions({scene:nativeObjectResponseScene,clock,order:data.order??Infinity,place:(r,d,p)=>nativeObjectResponseScene.lensPlace(r,d,p),lensDefinitions,transition,prefix:'response',unresolved:flareUnresolved}));
    }
   }catch(error){flareUnresolved.add('dynamic-lens-flares: '+error.message);entries=[];}

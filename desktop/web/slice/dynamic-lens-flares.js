@@ -1,5 +1,6 @@
 import {nativeSurfaceBasis,nativeSurfaceDirection} from './native-surface-effects.js';
 import {effectEventSchedule} from './native-impact-effects.js';
+import {evaluateObjectFunction} from './native-object-functions.js';
 
 // Dynamic lens flare submissions (11-28) for slice/lens-flares.js submit(), from the impact-dispatch effect definitions
 // (definitions[].events[].parts, group 'lens') and their lens definitions (weaponLensFlares, MapEffects.cs).
@@ -56,6 +57,59 @@ export function effectLensSubmissions({scene,clock,order=Infinity,place,lensDefi
     out.push({key:`0:${prefix}:${record.id}:${eventIndex}:${(partIndex<<3)+instance}`,tagIndex:part.id,source:0,owner:record.trackId??null,position:l.position,direction:l.forward,input,age,scale:1,firstPerson:!!l.firstPerson});});
   }
  }
+ return out;
+}
+// 'lens' parts of the effects placed in the map (scene effects.placedEffectParts, extractor MapEffects.EffectLightParts: the blinking
+// and pulsing lights of Standoff's dishes), by the same effect update rule: one submit per active event, age = elapsed / duration with
+// the definition's falloff, which is what shapes a blink. The parts hold map-space places. Placed effects loop: an event's part starts
+// again every `period` seconds. Stand-ins, not traced: every placed effect is taken as created at tick 0 (the film does not say when
+// each one started, so the blinks of one map run in step), with mid-range event delays. absent(part): the film's game type did not
+// create the part's object. HaloPrototype.placedLens=false: none.
+export function placedLensSubmissions({parts,clock,lensDefinitions,transition,absent,unresolved}){
+ const out=[];if(!parts?.length||!lensDefinitions?.size||globalThis.window?.HaloPrototype?.placedLens===false)return out;
+ const tick=Math.floor(clock);
+ for(let index=0;index<parts.length;index++){
+  const part=parts[index];if(part.group!=='lens')continue;
+  const lens=lensDefinitions.get(part.tagIndex);if(!lens){unresolved?.add('placed-lens-definition-unavailable');continue;}
+  if(part.camera===1)continue;
+  if(part.environment){unresolved?.add('restricted-placed-lens-part');continue;}
+  if(absent?.(part))continue;
+  let ticks=tick-Math.floor(part.start*60+1e-6);if(ticks<0)continue;
+  if(part.period>0)ticks%=Math.max(1,Math.round(part.period*60));
+  const elapsed=ticks/60,duration=part.duration;
+  if(duration>0?elapsed>=duration:elapsed>=1/60)continue;
+  let input=1,age=elapsed;
+  if(duration>0){age=elapsed/duration;input*=1-transition(lens.falloffFunction,age);}
+  if(!(input>0))continue;
+  out.push({key:'0:placed:'+index,tagIndex:part.tagIndex,source:0,owner:null,position:part.origin,direction:part.location==='up'?[0,0,1]:part.location==='gravity'?[0,0,-1]:part.forward,input,age,scale:1,firstPerson:false});
+ }
+ if(out.length)unresolved?.add('placed-effect-lens-phase (effects taken as created at tick 0)');
+ return out;
+}
+// 'lens' attachments of placed objects whose scale is an object function (scene effects.placedLensAttachments: Sandtrap's beacons,
+// whose 'bar' is a periodic blink), by the object attachment submit 0x1802B5E50 as weapons and equipment: every frame, input =
+// primary x secondary function value and nothing unless it is > 0, one submit per marker instance, source 2, age 0, the marker's
+// scale. objects: tag index -> {data} (the object definitions, for the Functions block). The object has no imports here.
+// Stand-in, not traced: a function with the "random time offset" flag takes its offset from the object datum, which no film
+// carries; each object gets a fixed offset from its place in the list, so the beacons blink out of step as in the game but not
+// with the game's own offsets. HaloPrototype.placedLens=false: none.
+const NO_IMPORTS=new Map();
+export function placedAttachmentLensSubmissions({attachments,clock,lensDefinitions,objects,absent,unresolved}){
+ const out=[];if(!attachments?.length||!lensDefinitions?.size||globalThis.window?.HaloPrototype?.placedLens===false)return out;
+ const N=globalThis.HaloNativeFunctions,tick=Math.floor(clock),periodicTable=N?.periodicTableBytes?.()??null;
+ const curve=(data,x)=>N.evaluateTagProperty({Function:{Data:data}},[x]);
+ for(let index=0;index<attachments.length;index++){
+  const a=attachments[index];if(!lensDefinitions.has(a.tagIndex)){unresolved?.add('placed-lens-definition-unavailable');continue;}
+  if(absent?.(a))continue;
+  const functions=objects?.get(a.objectTag)?.data?.Functions;if(!functions){unresolved?.add('placed-lens-object-definition-unavailable');continue;}
+  if(!periodicTable){unresolved?.add('placed-lens-periodic-table-pending');continue;}
+  const randomTimeOffset=(index*0.6180339887498949%1)*64;
+  const scale=name=>!name?1:evaluateObjectFunction(functions,name,{imports:NO_IMPORTS,gameSeconds:tick/60,periodicTable,curve,randomTimeOffset}).value;
+  let value;try{value=scale(a.primary)*scale(a.secondary);}catch(error){unresolved?.add('placed-lens-attachment-scale: '+error.message);continue;}
+  if(!(value>0))continue;
+  a.instances.forEach((m,instance)=>out.push({key:'2:placed:'+index+':'+instance,tagIndex:a.tagIndex,source:2,owner:null,position:m.origin,direction:m.forward,input:value,age:0,scale:m.scale,firstPerson:false}));
+ }
+ if(out.length)unresolved?.add('placed-lens-random-time-offset (a fixed offset per object stands in for the object datum)');
  return out;
 }
 // Impact records on the map: the location basis the particles use (nativeSurfaceDirection of the location name).

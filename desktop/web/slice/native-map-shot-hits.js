@@ -7,6 +7,7 @@
 //    from the shooter's recorded position, and the aim is the pre-spread fire direction: the
 //    error cone 0x180109648 draw is not reproduced (unvalidated);
 //  - range = the barrel's projectile maximum range;
+//  - tick = the shot's tick plus the round's flight time to the surface (flying-round-hits.js instantRoundTicks);
 //  - surfaces = the map's BSP collision resource (extractor MapEffects.ExportMapCollision,
 //    collision-surfaces.bin): one-sided unless two-sided (flag 1), wound to face their plane;
 //    invisible surfaces (flag 2) are not hit (which collision test flags projectiles pass is
@@ -20,7 +21,7 @@
 // Pure: records are a function of the replay and assets, so seek is an exact rebuild.
 import {shotHitRecords} from './native-shot-hits.js';
 import {mapHitCreations} from './native-object-hits.js';
-import {roundMapImpact} from './flying-round-hits.js';
+import {instantRoundTicks,roundMapImpact} from './flying-round-hits.js';
 import {hasConicalSpread,recordedPelletSeeds,shotPellets,bodyBlocks} from './shot-spread.js';
 
 export function parseMapCollision(buffer,meta){
@@ -55,7 +56,7 @@ function mapShotSurfaceHit(collision,raycastNearest,origin,direction,maximum){
  return null;
 }
 // Creation records for every unrecorded instantaneous round of the film.
-// machineSegment(a, b, tick) -> {distance} | null (slice/machine-collision.js): a device machine in its pose of the shot's tick.
+// machineSegment(a, b, tick) -> {distance} | null (slice/machine-collision.js): a device machine in its pose of the tick the round arrives.
 // A round it stops before the map surface gets no map impact (the machine hit has no collision material to dispatch from).
 export function mapShotImpactRecords({shots,events,weapons,dispatch,projectileAssets,collision,raycastNearest,machineSegment=null,rounds=[],tracks=[]}){
  const stats={shots:0,instantaneous:0,objectTargetRecorded:0,multiProjectile:0,pellets:{shots:0,recordedSeeds:0,rays:0,bodyBlocked:0},noOrigin:0,missed:0,hits:0,records:0,rejected:{},grazing:0,machineBlocked:0,hitSources:{structure:0,instance:0},flying:{rounds:0,missed:0,machineBlocked:0,hits:0}};
@@ -89,13 +90,14 @@ export function mapShotImpactRecords({shots,events,weapons,dispatch,projectileAs
   const hit=mapShotSurfaceHit(collision,raycastNearest,origin,direction,maximum);
   if(!hit){stats.missed++;continue;}
   if(players?.some(feet=>bodyBlocks(origin,direction,hit.distance,feet))){stats.pellets.bodyBlocked++;continue;}
-  if(machineSegment&&machineSegment(origin,hit.position,shot.clock)){stats.machineBlocked++;continue;}
+  const clock=shot.clock+instantRoundTicks(barrel,hit.distance);
+  if(machineSegment&&machineSegment(origin,hit.position,clock)){stats.machineBlocked++;continue;}
   stats.hits++;stats.hitSources[hit.source===1?'instance':'structure']++;
   const projectile=projectilesByTag.get(barrel.projectileTagIndex),assets=projectile&&assetsByPath.get(projectile.path);
   if(!projectile||!assets){const reason=!projectile?'projectile-not-in-dispatch':'projectile-responses-unavailable';stats.rejected[reason]=(stats.rejected[reason]||0)+1;continue;}
   // Recorder shots (recorder-fire-simulation.js) have no film source bit.
   const id=(shot.sourceBit!=null?`map-shot:${shot.sourceBit}`:`map-shot:recorder:${shot.lifetime}:${shot.clock}:${shot.weaponSlot}:${shot.barrel||0}`)+(pellets?`:p${pellet}`:'');
-  const result=mapHitCreations({dispatch,projectile,projectileAssets:assets,hit:{...hit,direction},key:[shot.clock,shot.order],id,speed:barrel.initialVelocity??null});
+  const result=mapHitCreations({dispatch,projectile,projectileAssets:assets,hit:{...hit,direction},key:[clock,shot.order],id,speed:barrel.initialVelocity??null});
   if(result.reason==='grazing-incidence'){stats.grazing++;continue;}
   if(!result.records?.length){const reason=result.reason||'no-effects';stats.rejected[reason]=(stats.rejected[reason]||0)+1;continue;}
   for(const r of result.records)records.push({...r,lead:shot.recorderFire?1:0,sourceBit:shot.sourceBit,surfaceTriangle:hit.triangle,surfaceSource:hit.source===1?'instance':'structure'});

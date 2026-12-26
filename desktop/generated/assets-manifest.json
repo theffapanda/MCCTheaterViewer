@@ -3,10 +3,10 @@
   "assetCount": 10991,
   "physicalAssetCount": 8355,
   "mapCount": 27,
-  "extractedBytes": 1505714745,
-  "archiveBytes": 938456863,
-  "archiveSha256": "9872af2895e1fda9bfbad192cbb997207d9304e90d6b8a071d07ea23a8685718",
-  "uniqueExtractedBytes": 1362058403,
+  "extractedBytes": 1505737235,
+  "archiveBytes": 941852502,
+  "archiveSha256": "b1559882cd9804e5315da59d1c08892915b38885272b60fb462253999225cccc",
+  "uniqueExtractedBytes": 1362080893,
   "localBitmapCount": 2324,
   "files": [
     {
@@ -27923,8 +27923,8 @@
     },
     {
       "name": "decoder-worker.js",
-      "bytes": 7084921,
-      "sha256": "00a24f8ef5ecaf8bc8d82954ecdcd4445b1840e191525cdc5af1a0db1750a5d7",
+      "bytes": 7086826,
+      "sha256": "9044fc70234964d9a989d2cec177ffad3ed2ccc3cceaffaab47690c25d853b69",
       "archivePath": "decoder-worker.js"
     },
     {
@@ -27971,8 +27971,8 @@
     },
     {
       "name": "extractor/MCCSceneExtractor.dll",
-      "bytes": 1438720,
-      "sha256": "d3bfe1ce5fb9ec94edf95c8218d0fa0c3ee5cd8e583782737922b632621091e3",
+      "bytes": 1458176,
+      "sha256": "b5e93afdf2047889d8d95bba61c4a85deca8d139d081829600f268d549dcd9ab",
       "archivePath": "extractor/MCCSceneExtractor.dll"
     },
     {
@@ -28037,8 +28037,8 @@
     },
     {
       "name": "extractor/source.zip",
-      "bytes": 1198233,
-      "sha256": "8ccd85cda25e68b3cc437b07d992956cee114cdc0b774c59aa4813180292d9a9",
+      "bytes": 1201267,
+      "sha256": "aec72ef1c4f38347242559ee18aa2340dc73338b5dcb5f0a7a4b6497f3b1ef9b",
       "archivePath": "extractor/source.zip"
     },
     {
@@ -32201,8 +32201,8 @@
     },
     {
       "name": "objectives.js",
-      "bytes": 10605,
-      "sha256": "97a11637f862746d3103bbbf50ab5e7da1c8623eff36fff67f1fcdca12d6047e",
+      "bytes": 11632,
+      "sha256": "c099fe9a4d383a9b17f1a33bd8b1c1e14eca4f52743f8bd9a31436aaddcd3738",
       "archivePath": "objectives.js"
     },
     {
@@ -59813,8 +59813,8 @@
     },
     {
       "name": "slice/equipment-scene.js",
-      "bytes": 48367,
-      "sha256": "d06f9f679b93ae4c8e62cc5aa62b89fda5829f2b7765d00b3b64912ee84b26d9",
+      "bytes": 56707,
+      "sha256": "60ddaadae1208fb434b1291fe2352ca5a89c70a53fbcff4a67cb90d97ea9186a",
       "archivePath": "slice/equipment-scene.js"
     },
     {
@@ -60239,8 +60239,8 @@
     },
     {
       "name": "slice/objective-assets.js",
-      "bytes": 33027,
-      "sha256": "6e3b538956304540ee213be0dd4b13445bddc4718ccbe141129cafb479b80806",
+      "bytes": 36115,
+      "sha256": "68aa5340858b07784c66b9030baa0dbfa1d14ecaadf506e7cd4321eb638791cd",
       "archivePath": "slice/objective-assets.js"
     },
     {
@@ -60299,8 +60299,8 @@
     },
     {
       "name": "slice/preview.js",
-      "bytes": 565766,
-      "sha256": "822a197203bbc41092c6f955651e2698ec7f68ea0a9528ed858621bd7a31a9e0",
+      "bytes": 566455,
+      "sha256": "fdf5c18b26b2e99de7711d0630677ce5a63a246f982070611480aa3186d237ba",
       "archivePath": "slice/preview.js"
     },
     {
@@ -67091,8 +67091,8 @@
     },
     {
       "name": "slice/native-object-functions.js",
-      "bytes": 7177,
-      "sha256": "e5f673edc5f036a3d994eea23551c168a59917639fc0ba0236402e7ecd35c549",
+      "bytes": 7532,
+      "sha256": "0d5e0d84cc945ffc18a9b6ba7cb52a7c0f2e31f1513bf6dac63e00a9fe3b3060",
       "archivePath": "slice/native-object-functions.js"
     },
     {
@@ -67871,8 +67871,8 @@
     },
     {
       "name": "slice/native-map-shot-hits.js",
-      "bytes": 10389,
-      "sha256": "083b89e6f2ba8164b752e1c8838c8ba4ef9d26ece6e9a21a89c4d2b2a36e63c5",
+      "bytes": 10588,
+      "sha256": "78f74d5e7e696f1eeb93dffb66afd31f5f2d571d21576e17c7c5cf1e294c4a1e",
       "archivePath": "slice/native-map-shot-hits.js"
     },
     {
@@ -77927,8 +77927,8 @@
     },
     {
       "name": "slice/native-view-objects.js",
-      "bytes": 149789,
-      "sha256": "c46f5cebdc38f95882f8cdbcaba79ee9d73453a81d4d94d68b94ff965cfbca75",
+      "bytes": 150977,
+      "sha256": "9a7df537f998a4d1dc8a73639a77e13fedce836fbf7866c71fd699dea1801c85",
       "archivePath": "slice/native-view-objects.js"
     },
     {
@@ -78155,8 +78155,8 @@
     },
     {
       "name": "slice/dynamic-lens-flares.js",
-      "bytes": 7144,
-      "sha256": "c998725467b959619f2f8f7f675aa4b34f50c4fdda690ee3b755c9e34851cc83",
+      "bytes": 11765,
+      "sha256": "ddee05528083c700651299f9c92ef7fb757b60ecc26ebe2f953e23f31f89b331",
       "archivePath": "slice/dynamic-lens-flares.js"
     },
     {
@@ -78605,8 +78605,8 @@
     },
     {
       "name": "slice/flying-round-hits.js",
-      "bytes": 7248,
-      "sha256": "3f72776b79936421c499279fb78890e387bd7208e1d0ff7721b3e8be7ceffb0d",
+      "bytes": 8126,
+      "sha256": "df746bbe9b72338a40a9eae8bc6dbcdc5f2db990546dc3afdf8a05f528b00e4b",
       "archivePath": "slice/flying-round-hits.js"
     },
     {

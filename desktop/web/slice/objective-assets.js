@@ -90,7 +90,7 @@ export function flagCloth(a){
  // mirrored for three's flipped upload, so every transform mirrors v back: tag v = 1 - v', hence detail v * sy + oy =
  // -sy * v' + (sy + oy). The albedo alpha (flag_test's specular mask) is not an opacity: no alpha test on it.
  {const dt=constant('detail_map'),white=()=>new T.Color(1,1,1),mirror=()=>new T.Vector4(1,-1,0,1);
-  mat.userData.nativeViewUniforms={objectSourceAlbedo:{value:true},objectBaseMap:{value:mat.map},objectDetailMap:uniforms.flagDetailMap,objectChangeMap:uniforms.flagChangeMap,objectAlbedoMode:{value:0},objectChangeCount:{value:2},objectColors:{value:[uniforms.flagPrimary.value,white(),white(),white()]},objectBaseTransform:{value:mirror()},objectDetailTransform:{value:new T.Vector4(dt[0],-dt[1],dt[2],dt[1]+dt[3])},objectChangeTransform:{value:mirror()},objectAlphaTestMap:{value:mat.alphaMap},objectAlphaClip:{value:true},objectAlphaTestTransform:{value:mirror()},objectAlbedoAlphaTest:{value:false}};
+  mat.userData.nativeViewUniforms={objectSourceAlbedo:{value:true},objectLitStandIn:{value:true},objectBaseMap:{value:mat.map},objectDetailMap:uniforms.flagDetailMap,objectChangeMap:uniforms.flagChangeMap,objectAlbedoMode:{value:0},objectChangeCount:{value:2},objectColors:{value:[uniforms.flagPrimary.value,white(),white(),white()]},objectBaseTransform:{value:mirror()},objectDetailTransform:{value:new T.Vector4(dt[0],-dt[1],dt[2],dt[1]+dt[3])},objectChangeTransform:{value:mirror()},objectAlphaTestMap:{value:mat.alphaMap},objectAlphaClip:{value:true},objectAlphaTestTransform:{value:mirror()},objectAlbedoAlphaTest:{value:false}};
   // Lighting (11-28): flag_cloth_new is two_lobe_phong, specular_mask_from_diffuse, order3_area_specular, with the authored
   // constants below (the same values as the map's binding, query-object-bindings material 6533). The cloth's mesh shares the
   // flag object's lighting subject (update()), so the host lights it from the flag's probe as the engine lights the flag weapon.
@@ -106,7 +106,7 @@ export function flagCloth(a){
  mesh.userData.cloth={sim,primary:local('flag_attach'),secondary:local('flag_attach01')[0]??null,tick:null,origin:null,originTick:null,speed:0};
  return mesh;
 }
-const clothWind=new NativeClothWind(),clothPoint=new T.Vector3();
+const clothWind=new NativeClothWind(),clothPoint=new T.Vector3(),poseMatrix=new T.Matrix4(),poseAxes=[new T.Vector3(),new T.Vector3(),new T.Vector3()];
 // pole: world matrix of the flag's render model; clock in game ticks.
 function updateFlagCloth(mesh,pole,clock,tickRate=60){
  const c=mesh.userData.cloth,tick=Math.floor(clock),world=p=>clothPoint.copy(p).applyMatrix4(pole).toArray();
@@ -145,11 +145,12 @@ function hillGeometry(h){
  if(h.shape==='cylinder')for(let i=0;i<64;i++){const a=i/63*2*Math.PI;ring.push([h.radius*Math.sin(a),h.radius*Math.cos(a),i/63]);}
  else{const w=h.width,l=h.length;let u=0;[[-w/2,-l/2],[-w/2,l/2],[w/2,l/2],[w/2,-l/2],[-w/2,-l/2]].forEach(([x,y],i)=>{ring.push([x,y,u]);u+=(i&1?w:l)/(2*(w+l));});}
  const world=ring.map(([x,y,u])=>[h.center[0]+c*x-s*y,h.center[1]+s*x+c*y,u]);
- for(let i=0;i+1<world.length;i++){
-  const a=world[i],b=world[i+1];
-  for(const [q,z]of [[a,0],[b,0],[b,1],[a,0],[b,1],[a,1]]){p.push(q[0],q[1],h.zRange[z]);uv.push(q[2],z);}
- }
- const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(p,3));g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));g.computeVertexNormals();return g;
+ // Two vertices per ring point, indexed (the native view draws indexed meshes only). implicit_hill.hlsl gives every
+ // vertex the world-up normal, not the wall's own: the edge fade depends on it.
+ const n=[],index=[];
+ for(const q of world)for(const z of [0,1]){p.push(q[0],q[1],h.zRange[z]);uv.push(q[2],z);n.push(0,0,1);}
+ for(let i=0;i+1<world.length;i++){const a=i*2,b=a+2;index.push(a,b,b+1,a,b+1,a+1);}
+ const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(p,3));g.setAttribute('normal',new T.Float32BufferAttribute(n,3));g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));g.setIndex(index);return g;
 }
 // koth_shield postprocess texture constants, identical in all 27 installed MP
 // maps: address byte 0x20 (self_illum_map, warp_map, overlay_detail_map) packs
@@ -208,6 +209,30 @@ function animateHillMaterial(material,seconds){
   material.uniforms[uniform].value.set(out[0],out[1],out[2],out[3]);
  }
 }
+// Native view: the host cannot run the wall's own program, so the same shader (koth_shield: self_illum detail, overlay
+// additive_detail, warp from_texture, edge_fade simple) goes as halogram uniforms on a stand-in material
+// (native-view-objects.js: nativeViewSource + nativeViewUniforms). The holders are the wall material's own, so the slide
+// animation reaches both; objectHillWall adds what only this shader has (mirrored V on three maps, the biased warp map, the
+// implicit distance fade). implicit_color multiplies the whole result, so it is folded into the two colours.
+function hillNativeView(material){
+ const u=material.uniforms,holder=value=>({value});
+ const native=new T.MeshStandardMaterial({color:0,transparent:true,depthWrite:false,side:T.DoubleSide,
+  blending:T.CustomBlending,blendEquation:T.AddEquation,blendSrc:T.OneFactor,blendDst:T.OneFactor,blendEquationAlpha:T.AddEquation,blendSrcAlpha:T.ZeroFactor,blendDstAlpha:T.OneFactor});
+ native.name='koth_shield';
+ const illum=new T.Color(),overlay=new T.Color();
+ native.userData.nativeViewUniforms={objectHillWall:holder(true),objectProbeEnabled:holder(true),objectSH:holder(new Float32Array(40)),objectMaterialNone:holder(true),objectEmission:holder(true),
+  objectIllumMode:holder(7),objectIllumMap:u.mask,objectIllumTransform:u.maskTransform,objectIllumDetailMap:u.detail,objectIllumDetailTransform:u.detailTransform,objectIllumColor:holder(illum),objectIllumIntensity:u.selfIllumIntensity,
+  objectOverlayMode:holder(2),objectOverlayMap:u.lines,objectOverlayTransform:u.lineTransform,objectOverlayDetailMap:u.overlayDetail,objectOverlayDetailTransform:u.overlayDetailTransform,objectOverlayTint:holder(overlay),objectOverlayIntensity:u.overlayIntensity,
+  objectEdgeFade:holder(true),objectEdgeFadePower:u.edgePower,objectEdgeCenterTint:u.centerTint,objectEdgeEdgeTint:u.edgeTint,
+  objectWarpMap:u.warp,objectWarpTransform:u.warpTransform,objectWarpAmount:u.warpAmount};
+ material.userData.nativeViewSource=native;
+}
+function tintHill(material,color){
+ material.uniforms.tint.value.setRGB(...color);
+ const u=material.userData.nativeViewSource?.userData.nativeViewUniforms;if(!u)return;
+ u.objectIllumColor.value.copy(material.uniforms.selfIllumColor.value).multiply(material.uniforms.tint.value);
+ u.objectOverlayTint.value.copy(material.uniforms.overlayTint.value).multiply(material.uniforms.tint.value);
+}
 export function hillMaterial(a){
  const s=a.index.shaders.find(s=>s.tag.endsWith('koth_shield')),constant=n=>s.constants[s.arguments.indexOf(n)],map=n=>hillTexture(a,s,n);
  const vector=n=>({value:new T.Vector4(...constant(n))}),color=n=>({value:new T.Color().setRGB(...constant(n).slice(0,3))});
@@ -251,6 +276,7 @@ export function hillMaterial(a){
  // the overlay. Shared scene exposure still applies to both exactly once.
  material.userData.nativeEmissionCompensation=material.uniforms.selfIllumCompensation;
  material.userData.nativeAnimations=kothShieldAnimations(constant);
+ hillNativeView(material);
  material.onBeforeCompile=shader=>{
   if(material.userData.sceneRadianceBinding)shader.fragmentShader=shader.fragmentShader.replace('emission*selfIllumCompensation','emission*(nativeWorldEnabled?selfIllumCompensation:1.)');
  };
@@ -298,7 +324,7 @@ export class NativeObjectives {
   // instance whose materials are already prepared, instead of creating new
   // materials that the scene-material gate must hold the frame for.
   const show=(key,create,pool=null)=>{keys.add(key);if(!this.items.has(key)){const spare=pool?this.pool.get(pool)?.pop():null,obj=spare??create();if(pool)obj.userData.objectivePool=pool;obj.visible=true;this.items.set(key,obj);if(!spare)this.group.add(obj);}return this.items.get(key);};
-  if(state.hill){const key='hill:'+JSON.stringify(state.hill),obj=show(key,()=>this.createHill(state.hill));obj.material.uniforms.tint.value.setRGB(...hillWorldColor(state,this.palette));animateHillMaterial(obj.material,state.seconds||0);}
+  if(state.hill){const key='hill:'+JSON.stringify(state.hill),obj=show(key,()=>this.createHill(state.hill));tintHill(obj.material,hillWorldColor(state,this.palette));animateHillMaterial(obj.material,state.seconds||0);}
   // The flag's primary change colour is its team colour (mulg TeamColors).
   const tintFlag=(obj,m)=>{const color=Number.isInteger(m.team)?this.palette?.teamColors?.[m.team]:null;obj.traverse(o=>{if(o.userData.flagCloth)o.material.userData.flagPrimary.setRGB(...(color??[1,1,1]));});};
   // One cloth per flag: a team's flag keeps its cloth through pick-ups and
@@ -314,9 +340,11 @@ export class NativeObjectives {
     if(this.lit){const e=rig.matrix.elements;registerLightingSubject(cloth).userData.lightingSubject={id:'objective:'+m.kind+':'+m.datum,kind:'object',tag:this.assets.models[m.kind].tag,position:[e[12],e[13],e[14]],basis:[[e[0],e[1],e[2]],[e[4],e[5],e[6]],[e[8],e[9],e[10]]],up:[e[8],e[9],e[10]],scale:1};}
     continue;
    }
-   const obj=show(m.kind+':'+m.datum+':'+(m.carrier||''),()=>model(this.assets,m.kind,this.lit),m.kind);const pose=m.model?.position?m.model:m;obj.position.fromArray(pose.position);obj.rotation.z=pose.yaw||0; // m.model: stand-attached pose (objectives.js standModel)
+   const obj=show(m.kind+':'+m.datum+':'+(m.carrier||''),()=>model(this.assets,m.kind,this.lit),m.kind);const pose=m.model?.position?m.model:m;obj.position.fromArray(pose.position); // m.model: stand-attached or recorded pose (objectives.js)
+   const yaw=pose.yaw||0,basis=pose.basis?[pose.basis.forward,pose.basis.left,pose.basis.up]:[[Math.cos(yaw),Math.sin(yaw),0],[-Math.sin(yaw),Math.cos(yaw),0],[0,0,1]];
+   obj.quaternion.setFromRotationMatrix(poseMatrix.makeBasis(...basis.map((axis,i)=>poseAxes[i].fromArray(axis))));
    let cloth=null;if(m.kind==='flag'){cloth=show(clothKey(m),()=>flagCloth(this.assets),'cloth');obj.updateMatrix();updateFlagCloth(cloth,obj.matrix,clothClock,tickRate);tintFlag(cloth,m);}
-   if(this.lit){const yaw=pose.yaw||0,c=Math.cos(yaw),s=Math.sin(yaw),subject={id:'objective:'+m.kind+':'+m.datum,kind:'object',tag:this.assets.models[m.kind].tag,position:[...pose.position],basis:[[c,s,0],[-s,c,0],[0,0,1]],up:[0,0,1],scale:1};
+   if(this.lit){const subject={id:'objective:'+m.kind+':'+m.datum,kind:'object',tag:this.assets.models[m.kind].tag,position:[...pose.position],basis:basis.map(axis=>[...axis]),up:[...basis[2]],scale:1};
     registerLightingSubject(obj).userData.lightingSubject=subject;if(cloth)registerLightingSubject(cloth).userData.lightingSubject=subject;}}
   const planes=bounds.flatMap(([low,high],i)=>{const normal=new T.Vector3().setComponent(i,1);return [new T.Plane(normal,-low),new T.Plane(normal.clone().negate(),high)];});
   this.group.traverse(o=>{for(const mat of [].concat(o.material||[])){mat.clippingPlanes=planes;mat.depthTest=!descriptor.xray;}});
@@ -347,7 +375,7 @@ export class NativeObjectives {
  }
 }
 function disposeObjectiveMaterial(material){
- material.map?.dispose();material.alphaMap?.dispose();material.normalMap?.dispose();for(const flagTexture of material.userData?.flagTextures||[])flagTexture?.dispose();for(const uniform of Object.values(material.uniforms||{}))if(uniform.value?.isTexture)uniform.value.dispose();material.dispose();
+ material.map?.dispose();material.alphaMap?.dispose();material.normalMap?.dispose();for(const flagTexture of material.userData?.flagTextures||[])flagTexture?.dispose();for(const uniform of Object.values(material.uniforms||{}))if(uniform.value?.isTexture)uniform.value.dispose();material.userData?.nativeViewSource?.dispose();material.dispose();
 }
 function disposeObjectiveObject(object,retainedMaterial){
  object.traverse(node=>{node.geometry?.dispose();for(const material of [].concat(node.material||[]))if(material!==retainedMaterial)disposeObjectiveMaterial(material);});

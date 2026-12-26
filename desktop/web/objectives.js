@@ -70,10 +70,18 @@
       return best ? teamOf(best.datum) : null;
     };
     // Stand-attached item drawn where the engine puts it: parent node 0 transform x the replicated node-local
-    // offset and orientation (the navpoint attachedPosition rule: stand placement yaw, pitch/roll < 0.01 rad).
-    // Without those inputs the model stays at the schematic marker position, facing +x.
+    // offset and orientation. The stand's own facing comes from its decoded track (map variant, scenario placement or
+    // recorded state: every stand kind, ball and bomb spawns and territories included). A replay decoded before those
+    // were kept falls back to the goal-area placement yaw (the navpoint attachedPosition rule, pitch/roll < 0.01 rad).
+    // Without either the model stays at the schematic marker position, facing +x.
     let boundaryList = null;
-    const standModel = attachment => {
+    const turn = (basis, v) => [0, 1, 2].map(i => basis.forward[i] * v[0] + basis.left[i] * v[1] + basis.up[i] * v[2]);
+    const standModel = (attachment, parent, position) => {
+      const facing = parent && latest(parent.orientations || [], clock, order), own = attachment.localOrientation;
+      if (attachment.node === 0 && Array.isArray(attachment.local) && facing && position) {
+        const offset = turn(facing, attachment.local), basis = own?.forward && own.left && own.up ? { forward: turn(facing, own.forward), left: turn(facing, own.left), up: turn(facing, own.up) } : facing;
+        return { position: position.map((v, i) => v + offset[i]), basis };
+      }
       if (attachment.node !== 0 || !Array.isArray(attachment.local) || !G?.boundaries || !mode) return null;
       boundaryList ??= G.boundaries(mode, [clock, order]);
       const b = boundaryList.find(x => x.datum === attachment.parent), r = b?.rotation;
@@ -105,12 +113,13 @@
         // carrierDatum / attachment (parent, node, node-local offset) feed the native objective
         // navpoint producers; the drawn marker position stays schematic.
         markers.push(marker(t.kind, s.position.map((v, i) => v + (i === 2 ? unit ? .9 : .2 : 0)), unit ? 'carried' : 'attached', attachment.sourceBit, { datum: t.datum, team: teamOf(t.datum), carrier: unit?.name, carrierDatum: unit?.datum ?? null, stale: !!unit && s.status === 'stale', positionSourceBit: s.sample[6], mapSourceFileOffset: parent.mapSourceFileOffset,
-          attachment: { parent: attachment.parent, node: attachment.node ?? null, local: attachment.local ?? null }, model: unit ? null : standModel(attachment) }));
+          attachment: { parent: attachment.parent, node: attachment.node ?? null, local: attachment.local ?? null }, model: unit ? null : standModel(attachment, parent, s.position) }));
       } else {
         const s = sampleTrack(t);
         if (!s?.position || attachment && !at(attachment.key, s.sample[0], s.sample[1])) continue;
         // Preserve the last explicitly recorded position of a resting item.
-        markers.push(marker(t.kind, s.position, s.status === 'stale' ? 'last recorded' : s.status, s.sample[6], { datum: t.datum, team: teamOf(t.datum) }));
+        const facing = latest(t.orientations || [], clock, order);
+        markers.push(marker(t.kind, s.position, s.status === 'stale' ? 'last recorded' : s.status, s.sample[6], { datum: t.datum, team: teamOf(t.datum), model: facing ? { position: s.position, basis: facing } : null }));
       }
     }
     return markers;

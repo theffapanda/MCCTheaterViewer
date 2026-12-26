@@ -67,7 +67,9 @@ export function evaluatePeriodicDefinition(data, x, range, table) {
 // ScaleBy {value,text}, Flags {value}, MinimumValue, DefaultFunction.Data.base64).
 // imports: Map name -> raw native import value (the object handler clamps it; active = clamped > 0).
 // curve(data, x): the existing non-periodic tag-curve evaluator (returns the mapped output).
-export function evaluateObjectFunction(functions, exportName, { imports, gameSeconds, periodicTable, curve }) {
+// randomTimeOffset (seconds, optional): the time offset of a function with the "random time offset" flag. The engine takes it from
+// the object datum, which no film carries; without one such a function is refused.
+export function evaluateObjectFunction(functions, exportName, { imports, gameSeconds, periodicTable, curve, randomTimeOffset }) {
   const byExport = exportsOf(functions);
   const stack = new Set();
   function lookup(id) { // 1803463B0
@@ -85,13 +87,14 @@ export function evaluateObjectFunction(functions, exportName, { imports, gameSec
     stack.add(fn);
     try {
       const flags = fn.Flags?.value ?? 0, data = fn.DefaultFunction?.Data?.base64, type = bytes(data)[0];
-      if (flags & 8) throw Error('Native random time offset (flag 3) requires the object datum');
+      if ((flags & 8) && !Number.isFinite(randomTimeOffset)) throw Error('Native random time offset (flag 3) requires the object datum');
+      const seconds = (flags & 8) ? gameSeconds + randomTimeOffset : gameSeconds;
       const mappingControlsActive = !(flags & 2);
       const input = lookup(fn.ImportName);
       let value, active = input.active;
       if (type === 3) {
         if (!Number.isFinite(gameSeconds)) throw Error('Native game time required');
-        value = () => f(input.value * evaluatePeriodicDefinition(data, gameSeconds, 1, periodicTable));
+        value = () => f(input.value * evaluatePeriodicDefinition(data, seconds, 1, periodicTable));
       } else if (!input.active && !mappingControlsActive) value = input.value;
       else {
         const x = (flags & 1) ? f(1 - input.value) : input.value;

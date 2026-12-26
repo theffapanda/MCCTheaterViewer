@@ -75,6 +75,13 @@ export function modelVertexAttributes(geometry,vertices){
 }
 // The equipment object's function imports: the type handler's 'age' (0x180383D38) and 'alive'. An equipment object has no body
 // vitality and is deleted rather than killed, so 'alive' is 1 for its whole lifetime (the power drain's attached light scales by it).
+// A part's or marker's forward axis in the map: its object-space axis through the object's matrix (column-major elements), unit length.
+// The effect locations 'up' and 'gravity' are map directions whatever the object's pose (object-response-effects.js).
+function partForward(e,part){
+ if(part.location==='up')return [0,0,1];if(part.location==='gravity')return [0,0,-1];
+ const [x,y,z]=part.forward,v=[e[0]*x+e[4]*y+e[8]*z,e[1]*x+e[5]*y+e[9]*z,e[2]*x+e[6]*y+e[10]*z],l=Math.hypot(v[0],v[1],v[2]);
+ return l>0?[v[0]/l,v[1]/l,v[2]/l]:[1,0,0];
+}
 export function equipmentImports(ticks,rate){return new Map([['age',equipmentAge(ticks,rate)],['alive',1]]);}
 // The layer's model fade vector (the browser's equipmentFade uniform, used again by the host's model rows).
 export function equipmentModelFade(e){return [e.nearRange>0?1/e.nearRange:0,e.nearCutoff,e.edgeRange>0?180/(Math.PI*e.edgeRange):0,e.edgeCutoff*Math.PI/180];}
@@ -238,11 +245,97 @@ export class EquipmentScene{
  // colour function x intensity function (lightColor; attachment lights are created at tick -1 with no lifetime, 0x140ADDB50) times the
  // primary scale object input, at the marker's world point (EquipmentAssets light origin through the object's transform). Named
  // inputs are the equipment's imports and exports (equipmentImports + the cached object function block).
+ // A named object function of an equipment object at an age: its imports, then its exports. `missing` collects the names it has neither of.
+ objectInput(definitionTag,ageTicks,rate,missing=null){
+  const p=this.presented?.get(definitionTag),imports=equipmentImports(ageTicks,rate);
+  return name=>{if(!name||name==='invalid'||name==='one')return 1;if(name==='zero')return 0;if(imports.has(name))return imports.get(name);if(!p)throw Error('equipment functions unavailable');
+   if(!p.functions?.some(f=>f.ExportName?.text===name)){missing?.add(name);return 0;}
+   return equipmentFunction(p.functions,name,ageTicks,rate);};
+ }
+ // 'ligh' parts of the equipment's attached effects (extractor MapEffects.EffectLightParts: bubble shield pop, grav lift activate and on),
+ // by the effect-part rule of NativeObjectResponseScene.lightCandidates: created on the first tick of its event at the part frame; a
+ // "destroy light after" L > 0 ends it and its functions read age / L; a light without one is never deleted by its effect and ends
+ // with its object (0x140ADF214), its functions reading its age in seconds. The attached effect is created with the object, as the
+ // area screen effects. Stand-ins, not traced: a part of a looping event is created again each cycle when it has a lifetime, and is
+ // kept as one light when it has none (the grav lift's gravlift_on, whose event loops every tick).
+ effectPartLights(lights,tick,rate,candidates,unresolved){
+  let cpu=0;
+  for(const s of this.state?.flares?.instances||[]){
+   const ageTicks=tick-s.start,input=this.objectInput(s.definition.tagIndex,ageTicks,rate),e=s.world;
+   for(const part of s.definition.effects.effectParts||[]){
+    if(part.group!=='ligh')continue;
+    const light=lights.get(part.tagIndex),def=light?.data;
+    if(!def){unresolved.add(light?.unsupported?'equipment-light-definition-unreadable':'equipment-light-definition-missing');continue;}
+    // The equipment object is never a view's own object: first-person-only parts are not created (as the area screen effects).
+    if(part.camera===1)continue;
+    if(part.environment){unresolved.add('restricted-equipment-light-part');continue;}
+    let age=ageTicks-Math.ceil(part.start*60-1e-6);if(age<0)continue;
+    const lifetime=def.DestroyLightAfter;
+    if(part.period>0){if(lifetime>0)age%=Math.max(1,Math.round(part.period*60));unresolved.add('equipment-looping-effect-light-part (restart not traced)');}
+    if(lifetime>0&&age>lifetime*60)continue;
+    let active;try{active=input(part.primary);}catch{unresolved.add('equipment-light-scale:'+part.primary);continue;}
+    if(!(active>0))continue;
+    if(def.Flags.value&1){cpu++;continue;}
+    if(def.Type.value!==0){unresolved.add('equipment-frustum-light');continue;}
+    const evaluated=lightColor(def,lifetime>0?age/60/Math.max(lifetime,1e-4):age/60,input);if(evaluated.unresolved){unresolved.add(evaluated.unresolved);continue;}
+    const [x,y,z]=part.origin,maximumDistance=def.MaximumDistance>0?def.MaximumDistance:5;
+    candidates.push({source:light.tag,equipmentLifetime:s.lifetime,parentTrackId:null,flags:def.Flags.value,position:[e[0]*x+e[4]*y+e[8]*z+e[12],e[1]*x+e[5]*y+e[9]*z+e[13],e[2]*x+e[6]*y+e[10]*z+e[14]],forward:partForward(e,part),color:evaluated.color,diffusion:def.DistanceDiffusion,maximumDistance,radius:maximumDistance,
+     fieldOfView:def.FrustumFieldOfView>0?def.FrustumFieldOfView:.5,smoothness:def.AngularSmoothness>0?def.AngularSmoothness:1,spherical:1,
+     near:def.NearPriority?.value??0,far:def.FarPriority?.value??0,transition:def.TransitionDistance?.value??0});
+   }
+  }
+  return cpu;
+ }
+ // Lens flares of the equipment objects for the dynamic flare state (preview.js, as dynamic-lens-flares.js):
+ // - 'lens' attachments (camo and invincibility pickups' tip and pulse, power drain, trip mine): the object attachment submit
+ //   0x1802B5E50 as weapons: every frame, input = primary x secondary scale and nothing unless it is > 0, one submit per marker
+ //   instance, source 2, age 0, the marker's scale;
+ // - 'lens' parts of the attached effects (bubble shield shield_on, regenerator, flare, grav lift, power drain): the effect update
+ //   0x1801536D8: one submit per active event, source 0, input 1 x the effect's A / B scales where the part's scale flags have bit 5,
+ //   age = elapsed / duration with the definition's falloff. Stand-in, not traced: a looping event's part restarts every cycle.
+ // lensDefinitions: tag index -> definition (impact-dispatch weaponLensFlares). HaloPrototype.equipmentLens=false: none.
+ lensSubmissions(lensDefinitions,clock,transition,unresolved=new Set()){
+  const out=[],sources=this.state?.flares?.instances;
+  if(!sources?.length||!lensDefinitions?.size||globalThis.window?.HaloPrototype?.equipmentLens===false)return out;
+  const tick=Math.floor(clock),rate=this.state.rate||60,missing=new Set();
+  for(const s of sources){
+   const fx=s.definition.effects,ageTicks=tick-s.start,input=this.objectInput(s.definition.tagIndex,ageTicks,rate,missing),e=s.world,l=Math.hypot(e[0],e[1],e[2])||1;
+   for(const a of fx.lensAttachments||[]){
+    if(!lensDefinitions.has(a.tagIndex)){unresolved.add('equipment-lens-definition-unavailable');continue;}
+    if(a.changeColor){unresolved.add('equipment-lens-attachment-change-colour');continue;}
+    let value;try{value=input(a.primary)*input(a.secondary);}catch{unresolved.add('equipment-lens-attachment-scale:'+a.primary);continue;}
+    if(!(value>0))continue;
+    a.instances.forEach((m,instance)=>{const [x,y,z]=m.origin;
+     out.push({key:`2:equipment:${s.lifetime}:${(a.index<<4)+instance}`,tagIndex:a.tagIndex,source:2,owner:null,position:[e[0]*x+e[4]*y+e[8]*z+e[12],e[1]*x+e[5]*y+e[9]*z+e[13],e[2]*x+e[6]*y+e[10]*z+e[14]],direction:partForward(e,m),input:value,age:0,scale:m.scale*l,firstPerson:false});});
+   }
+   for(const part of fx.effectParts||[]){
+    if(part.group!=='lens')continue;
+    const lens=lensDefinitions.get(part.tagIndex);if(!lens){unresolved.add('equipment-lens-definition-unavailable');continue;}
+    if(part.camera===1)continue;
+    if(part.environment){unresolved.add('restricted-equipment-lens-part');continue;}
+    let ticks=ageTicks-Math.floor(part.start*60+1e-6);if(ticks<0)continue;
+    if(part.period>0){ticks%=Math.max(1,Math.round(part.period*60));unresolved.add('equipment-looping-effect-lens-part (restart not traced)');}
+    const elapsed=ticks/60,duration=part.duration;
+    if(duration>0?elapsed>=duration:elapsed>=1/60)continue;
+    let scaleA,scaleB;try{scaleA=input(part.primary);scaleB=part.secondary?input(part.secondary):1;}catch{unresolved.add('equipment-lens-part-scale:'+part.primary);continue;}
+    if(!(scaleA>0))continue;
+    let value=1,age=elapsed;
+    if(part.aScales&0x20)value*=scaleA;if(part.bScales&0x20)value*=scaleB;
+    if(duration>0){age=elapsed/duration;value*=1-transition(lens.falloffFunction,age);}
+    if(!(value>0))continue;
+    const [x,y,z]=part.origin;
+    out.push({key:`0:equipment:${s.lifetime}:${part.attachment}:${part.effectTag}:${part.eventIndex}:${(part.partIndex<<3)+(part.instance|0)}`,tagIndex:part.tagIndex,source:0,owner:null,position:[e[0]*x+e[4]*y+e[8]*z+e[12],e[1]*x+e[5]*y+e[9]*z+e[13],e[2]*x+e[6]*y+e[10]*z+e[14]],direction:partForward(e,part),input:value,age,scale:1,firstPerson:false});
+   }
+  }
+  for(const name of missing)unresolved.add('equipment-function-not-modelled:'+name);
+  return out;
+ }
  lightCandidates(lights,clock){
   const candidates=[],unresolved=new Set();let cpu=0;const instances=this.state?.lights?.instances;
-  if(!lights?.size||!instances?.length)return {candidates,unresolved,cpu};
+  if(!lights?.size||!(instances?.length||this.state?.flares?.instances?.length))return {candidates,unresolved,cpu};
   const tick=Math.floor(clock),rate=this.state.rate||60;
-  for(const l of instances){
+  if(globalThis.window?.HaloPrototype?.equipmentEffectLights!==false)cpu+=this.effectPartLights(lights,tick,rate,candidates,unresolved);
+  for(const l of instances||[]){
    const light=lights.get(l.tagIndex),def=light?.data;
    if(!def){unresolved.add(light?.unsupported?'equipment-light-definition-unreadable':'equipment-light-definition-missing');continue;}
    if(def.Flags.value&1){cpu++;continue;}
@@ -270,7 +363,7 @@ export class EquipmentScene{
   this.rowMode=rows;if(rows)loadParticleSortTable();
  }
  update(timeline,clock,order,rate){
-  const active=new Set(),lights=[],screenEffects=[],diagnostics=new Set(),presentation=[];let particles=0,rowSystems=0;
+  const active=new Set(),lights=[],flares=[],screenEffects=[],diagnostics=new Set(),presentation=[];let particles=0,rowSystems=0;
   if(this.state.status!=='ready')return this.state;
   this.syncParticleMode();const rows=this.rowMode;const rowOrigin=new T.Vector3();const subOn=window.HaloPrototype?.drawPhaseTimings===true,tp=this.timerPrefix||'eq';let st=subOn?performance.now():0;
   for(const parts of this.parts.values())for(const part of parts)part.material.userData.updateTime?.(clock/60);
@@ -292,6 +385,7 @@ export class EquipmentScene{
    item.root.userData.nativeObjectImports=equipmentImports(clock-o.start[0],rate);
    const age=(clock-o.start[0])/60;let index=0;
    item.root.updateMatrixWorld(true);
+   if(d.effects?.lensAttachments?.length||d.effects?.effectParts?.length)flares.push({definition:d,lifetime:o.lifetime,start:o.start[0],world:item.root.matrixWorld.elements.slice()});
    for(const light of d.lights||[])lights.push({...light,lifetime:o.lifetime,objectDatum:o.datum,definitionTag:d.tagIndex,forward:subject.basis[0].slice(),position:new T.Vector3(...light.origin).applyMatrix4(item.root.matrixWorld).toArray(),ageTicks:clock-o.start[0],ageSeconds:age});
    // Area screen effect parts of the object's attached effects (extractor MapEffects areaScreenEffects).
    // The datum is created at its event start and ages with game time; attached datums follow the
@@ -409,7 +503,7 @@ export class EquipmentScene{
   }
   for(const message of this.presentationErrors||[])diagnostics.add(message);
   for(const [key,item]of this.instances)if(!active.has(key)){for(const sprite of item.sprites)this.releaseParticle(sprite);this.releaseRowSystems(item);this.releaseModelRows(item);this.releaseLightingMaterials(item);for(const r of item.owned||[])r.dispose();this.group.remove(item.root);item.particleRoot?.removeFromParent();this.instances.delete(key);}
-  return this.state={visible:active.size,particles,rowSystems,particleRows:rows,status:'ready',clock,order,rate,diagnostics:[...diagnostics],presentation,screenEffects,lights:{schema:'halo3-equipment-light-inputs/v1',clockRate:60,clock,order,instances:lights}};
+  return this.state={visible:active.size,particles,rowSystems,particleRows:rows,status:'ready',clock,order,rate,diagnostics:[...diagnostics],presentation,screenEffects,lights:{schema:'halo3-equipment-light-inputs/v1',clockRate:60,clock,order,instances:lights},flares:{instances:flares}};
  }
  clear(){if(this.shaderHolders)markEffectResourcesChanged();for(const holder of this.shaderHolders?.children||[])if(holder.userData.nativeOwnedEffectHolder)disposeParticle(holder);this.shaderHolders?.removeFromParent();this.shaderHolders=null;for(const item of this.instances.values()){for(const s of item.sprites)disposeParticle(s);this.releaseRowSystems(item);this.releaseModelRows(item);for(const material of item.lighting||[])material.dispose();item.lighting=null;for(const r of item.owned||[])r.dispose();this.group.remove(item.root);item.particleRoot?.removeFromParent();}this.instances.clear();this.disposeLightingPool();for(const pool of this.particlePools.values())for(const material of pool)disposeParticleMaterial(material);this.particlePools.clear();this.particleDefaults=new WeakMap();this.idleParticleMaterials=0;for(const r of this.resources)r.dispose();this.resources=[];}
  dispose(){this.generation++;this.clear();this.group.removeFromParent();}

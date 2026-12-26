@@ -405,6 +405,8 @@ internal sealed class NativeRenderer : IDisposable
         // contribution; tint + anti-shadow control; area; rim colour + rim albedo blend; environment fresnel + flag bits; transforms.
         public Vector4 CookParameters, CookFresnel, CookTint, CookArea, CookRim, CookEnvFresnel, CookMaterialTransform, SpecularTransform;
         public Vector4 AlbedoTint2, AlbedoTint3, NeutralGray, HeightTransform, ParallaxParams;
+        // xy = this frame's alpha_test_map scroll (the animated offset minus the authored one), added to the clip sample's coordinates.
+        public Vector4 OpacityOffset;
     }
     [StructLayout(LayoutKind.Sequential)]
     private struct PassConstants { public Vector4 PixelSizeOutput; public Vector4 Scale; public Vector4 HdrPass; public Vector4 K0, K1, K2, K3, K4; }
@@ -455,7 +457,7 @@ internal sealed class NativeRenderer : IDisposable
         public Vector4 AlbedoTint = Vector4.One, DetailTransform = new(1, 1, 0, 0); public bool NativeAlbedo, ConstantAlbedo, Opaque = true;
         // Alpha mode (browser material.alphaMode): 0 opaque, 1 clip (opacity map alpha < cutoff discards), 2 blend, 3 pre_multiplied, 4 additive, 5 multiply, 6 double_multiply;
         // the opacity map is the browser's slot 7 (opacityMap, else baseMap) with its tiling.
-        public int DecoratorSet = -1; public int AlphaMode; public float AlphaCutoff = 0.5f; public ShaderResourceView? Opacity; public Vector2 OpacityTile = Vector2.One;
+        public int DecoratorSet = -1; public int AlphaMode; public float AlphaCutoff = 0.5f; public ShaderResourceView? Opacity; public Vector2 OpacityTile = Vector2.One; public Vector2 OpacityOffset; public float[]? TerrainBase;
         // Specular (browser nativePhong / nativeSinglePhong): 0 none, 1 two-lobe phong, 2 single-lobe phong; the
         // browser's phongPower/phongScale/tint uniforms from the material arguments; mask from the base alpha.
         public int PhongMode; public Vector4 PhongPower = new(1, 1, 1, 0), PhongScale = Vector4.Zero; public Vector3 NormalTint, GlancingTint, SingleTint; public float Roughness = 1;
@@ -1265,7 +1267,7 @@ internal sealed class NativeRenderer : IDisposable
         {
             UiPhase = full ? "snapshot.full" : "snapshot";
             if (!full) return new { status = Status, heatDraws = HeatDraws, heatError = HeatError, influenceDraws = InfluenceDraws, influenceError = InfluenceError, frameError = FrameError, frameErrors = FrameErrors, frames = Frames, drawn = Drawn, skipped = Skipped, lastFrameMs = LastFrameMs, draws = DrawsPerFrame, views = ViewsDrawn, overlayDeferred = OverlayDeferred, cameraSet, clock = pendingClock, exposure = pendingExposure, meter = meterResults.ToArray(), hostMs = Bridge.TryGetValue("message", out var bm) ? Math.Round(bm.Last, 2) : -1, overlayItems = OverlayItemsDrawn, fpStores = fpStores.Count, fpFrames = fpFrames.Count, fpPictures = fpPictures.Count, fpCompose = new { tracks = fpComposedTracks, rows = fpComposedRows, missing = fpComposeMissing, ms = Math.Round(fpComposeMs, 3) }, hudFrames = hudFrames.Count, tileHud = TileHudLayersDrawn, tileFlashes = TileFlashesDrawn, tileShield = TileShieldLayersDrawn, pageTileHud = PageTileHudLayersDrawn, pageFrames = pageFrames.Count, fpDraws = FpDrawsPerFrame, rangeSkips = RangeSkips, fpGaps = fpGapCount, fpGapLast, fpHidden = fpHiddenCount, fpHiddenLast, hud =new { layers = hud.Current.LayerCount, runs = hud.Current.RunCount, textures = hud.Textures.Count, drawn = HudLayersDrawn, packets = hud.Packets, missing = hud.MissingCount }, pageHud = new { layers = pageHud.Current.LayerCount, runs = pageHud.Current.RunCount, textures = pageHud.Textures.Count, drawn = PageHudLayersDrawn, packets = pageHud.Packets, missing = pageHud.MissingCount }, record = RecordState, recordSaved = RecordSaved, particles = ParticleSystemsDrawn, particleRows = ParticleRowsDrawn, distortionRows = DistortionRowsDrawn, spriteDistortionRows = SpriteDistortionRows, distortionApplied = DistortionApplied, effects = EffectMeshesDrawn, effectVertices = EffectVerticesDrawn, shields = ShieldDrawsDrawn, scopePasses = ScopePassesDrawn, mapHidden = new { set = mapHidden.Count, skipped = MapPartsHidden }, scenarioProbeParts = ScenarioProbeParts, machineRanges = MachineRangesBound, machinesPosed = MachineRangesPosed, machineUploads = MachineUploads, machineError = MachineError,patchyFog = PatchyFogDraws, motionBlur = MotionBlurApplied, lensFlares = lensFlareResult, tileLensFlares = TileFlareResults(), flares = new { draws = LensFlareDraws, tests = LensFlareTests, results = LensFlareResults, textures = scene?.LensFlareTexturesLoaded ?? 0, error = scene?.LensFlareError }, decorators = new { sets = scene?.DecoratorSets.Count ?? 0, streams = scene?.DecoratorVertices != null, error = scene?.DecoratorError, binds = decoratorDraws }, simpleLights = SimpleLightsPerFrame, shadowJobs = ShadowJobsDrawn, shadowCasters = ShadowCasterDraws, transparents = new { entries = TransparentEntriesLast, runs = TransparentRunsLast, nativeSortParts = scene?.NativeSortParts ?? 0, objectNative = TransparentObjectNativeLast }, hudLdr = HudLdrLayersDrawn };
-            return new { status = Status, heatDraws = HeatDraws, heatError = HeatError, influenceDraws = InfluenceDraws, influenceError = InfluenceError, frameError = FrameError, frameErrors = FrameErrors, frames = Frames, lastFrameMs = LastFrameMs, draws = DrawsPerFrame, hiddenDraws = HiddenDraws, provisionalWaits = ProvisionalWaits, provisionalWaitTimeouts = ProvisionalWaitTimeouts, cellDraws = CellDraws, heldDraws = HeldDraws, blinks = BlinkCount, blinkLog = BlinkSnapshot(), blinkError = BlinkError, fpGaps = fpGapCount, fpGapLog = FpGapSnapshot(), fpHidden = fpHiddenCount, fpHiddenLog = FpHiddenSnapshot(), fpVisLog = FpVisSnapshot(), fpComposeLog = FpComposeSnapshot(), width, height, record = RecordState, recordSaved = RecordSaved, scene = scene?.Directory, postReceived = post.Received, grading = new[] { gradingViews[0] != null, gradingViews[1] != null }, parts = scene?.Parts.Length ?? 0, materials = scene?.Materials.Length ?? 0, lighting = scene?.HasLighting ?? false, atlases = scene?.Atlases.Count ?? 0, texturesLoaded = scene?.TexturesLoaded ?? 0, texturesFailed = scene?.TexturesFailed ?? 0, objectTerrains = scene?.ObjectTerrains.Count ?? 0, objectTerrainsRefused = scene?.ObjectTerrainsRefused ?? 0, textureErrors = scene?.TextureErrors.Take(8).ToArray(), cameraSet, clock = pendingClock, exposure = pendingExposure, ablate = AblateMask, profileExposure = post.Exposure, reflectionCubes = scene?.ReflectionCubes.Count ?? 0, terrainMaterials = scene?.Materials.Count(m => m.HasTerrain) ?? 0, probes = scene?.Probes.Count ?? 0, probeParts = scene?.Parts.Count(p => p.SingleProbe >= 0) ?? 0, transparents = new { entries = TransparentEntriesLast, runs = TransparentRunsLast, nativeSortParts = scene?.NativeSortParts ?? 0, objectNative = TransparentObjectNativeLast }, tangents = scene?.Tangents != null, normalMaps = scene?.Materials.Count(m => m.Normal != null) ?? 0, environmentMaterials = scene?.Materials.Count(m => m.HasEnvironment) ?? 0, meter = meterResults.ToArray(), hud = new { layers = hud.Current.LayerCount, runs = hud.Current.RunCount, textures = hud.Textures.Count, drawn = HudLayersDrawn, packets = hud.Packets, missing = hud.MissingCount }, pageHud = new { layers = pageHud.Current.LayerCount, runs = pageHud.Current.RunCount, textures = pageHud.Textures.Count, drawn = PageHudLayersDrawn, packets = pageHud.Packets, missing = pageHud.MissingCount }, exposureWeight = scene?.ExposureWeight != null, bridge = BridgeSnapshot(), objects = ObjectsSnapshot(), particles = ParticleSystemsDrawn, particleRows = ParticleRowsDrawn, distortionRows = DistortionRowsDrawn, spriteDistortionRows = SpriteDistortionRows, distortionApplied = DistortionApplied, simpleLights = SimpleLightsPerFrame, shadowJobs = ShadowJobsDrawn, shadowCasters = ShadowCasterDraws, shadows = shadowStatus };
+            return new { mapAnimation = MapAnimationSnapshot(), status = Status, heatDraws = HeatDraws, heatError = HeatError, influenceDraws = InfluenceDraws, influenceError = InfluenceError, frameError = FrameError, frameErrors = FrameErrors, frames = Frames, lastFrameMs = LastFrameMs, draws = DrawsPerFrame, hiddenDraws = HiddenDraws, provisionalWaits = ProvisionalWaits, provisionalWaitTimeouts = ProvisionalWaitTimeouts, cellDraws = CellDraws, heldDraws = HeldDraws, blinks = BlinkCount, blinkLog = BlinkSnapshot(), blinkError = BlinkError, fpGaps = fpGapCount, fpGapLog = FpGapSnapshot(), fpHidden = fpHiddenCount, fpHiddenLog = FpHiddenSnapshot(), fpVisLog = FpVisSnapshot(), fpComposeLog = FpComposeSnapshot(), width, height, record = RecordState, recordSaved = RecordSaved, scene = scene?.Directory, postReceived = post.Received, grading = new[] { gradingViews[0] != null, gradingViews[1] != null }, parts = scene?.Parts.Length ?? 0, materials = scene?.Materials.Length ?? 0, lighting = scene?.HasLighting ?? false, atlases = scene?.Atlases.Count ?? 0, texturesLoaded = scene?.TexturesLoaded ?? 0, texturesFailed = scene?.TexturesFailed ?? 0, objectTerrains = scene?.ObjectTerrains.Count ?? 0, objectTerrainsRefused = scene?.ObjectTerrainsRefused ?? 0, textureErrors = scene?.TextureErrors.Take(8).ToArray(), cameraSet, clock = pendingClock, exposure = pendingExposure, ablate = AblateMask, profileExposure = post.Exposure, reflectionCubes = scene?.ReflectionCubes.Count ?? 0, terrainMaterials = scene?.Materials.Count(m => m.HasTerrain) ?? 0, probes = scene?.Probes.Count ?? 0, probeParts = scene?.Parts.Count(p => p.SingleProbe >= 0) ?? 0, transparents = new { entries = TransparentEntriesLast, runs = TransparentRunsLast, nativeSortParts = scene?.NativeSortParts ?? 0, objectNative = TransparentObjectNativeLast }, tangents = scene?.Tangents != null, normalMaps = scene?.Materials.Count(m => m.Normal != null) ?? 0, environmentMaterials = scene?.Materials.Count(m => m.HasEnvironment) ?? 0, meter = meterResults.ToArray(), hud = new { layers = hud.Current.LayerCount, runs = hud.Current.RunCount, textures = hud.Textures.Count, drawn = HudLayersDrawn, packets = hud.Packets, missing = hud.MissingCount }, pageHud = new { layers = pageHud.Current.LayerCount, runs = pageHud.Current.RunCount, textures = pageHud.Textures.Count, drawn = PageHudLayersDrawn, packets = pageHud.Packets, missing = pageHud.MissingCount }, exposureWeight = scene?.ExposureWeight != null, bridge = BridgeSnapshot(), objects = ObjectsSnapshot(), particles = ParticleSystemsDrawn, particleRows = ParticleRowsDrawn, distortionRows = DistortionRowsDrawn, spriteDistortionRows = SpriteDistortionRows, distortionApplied = DistortionApplied, simpleLights = SimpleLightsPerFrame, shadowJobs = ShadowJobsDrawn, shadowCasters = ShadowCasterDraws, shadows = shadowStatus };
         }
     }
     // Diagnostics (renderer-memory, 11-28 VRAM/RAM session): where the host's private bytes are. The managed heap
@@ -2216,7 +2218,74 @@ internal sealed class NativeRenderer : IDisposable
                 try { material.Current[kv.Key] = ObjectFunctions.AnimatedMaterialParameter(lightingTables, source, kv.Value, seconds, _ => double.NaN); }
                 catch (Exception e) { material.Current[kv.Key] = source; mapAnimationErrors++; mapAnimationError = material.Name + "." + kv.Key + ": " + e.Message; }
             }
+            ApplyMapAnimation(material);
         }
+    }
+    // The animated map materials and this frame's derived constants (renderer-status full): the in-app check that the surface arguments move.
+    private object MapAnimationSnapshot()
+    {
+        var s = scene; if (s == null) return new { materials = 0 };
+        var rows = new List<object>(); int count = 0;
+        foreach (var m in s.Materials) { if (m.Animations == null) continue; count++; if (rows.Count < 80) rows.Add(new { name = m.Name, names = string.Join(",", m.Animations.Keys), baseOffset = new[] { m.BaseOffset.X, m.BaseOffset.Y }, detail = new[] { m.DetailTransform.Z, m.DetailTransform.W }, detail2 = new[] { m.Detail2Transform.Z, m.Detail2Transform.W }, normalOffset = new[] { m.NormalOffset.X, m.NormalOffset.Y }, tint = new[] { m.AlbedoTint.X, m.AlbedoTint.Y, m.AlbedoTint.Z }, opacityOffset = new[] { m.OpacityOffset.X, m.OpacityOffset.Y }, terrain = m.TerrainBase != null }); }
+        return new { materials = count, errors = mapAnimationErrors, error = mapAnimationError, rows };
+    }
+    // The surface constants that read an animated argument, re-derived from this frame's values with the loader's own rules
+    // (local-scene.js evaluateNativeMaterial reads every one of these through vector() / scalar() each frame; until 12-26 the host
+    // kept the load-time copies, so scrolling clouds, water, conveyor belts, screens and pulsing glass tints stood still). Only the
+    // animated names are touched; a constant the loader did not qualify (no albedo chain, no parallax, no mask map) stays as loaded.
+    private static void ApplyMapAnimation(Material material)
+    {
+        var animated = material.Animations!; var current = material.Current;
+        bool V4(string name, out Vector4 v) { v = default; if (!animated.ContainsKey(name) || !current.TryGetValue(name, out var a) || a.Length < 4) return false; v = new Vector4((float)a[0], (float)a[1], (float)a[2], (float)a[3]); return true; }
+        bool V3(string name, out Vector3 v) { v = default; if (!animated.ContainsKey(name) || !current.TryGetValue(name, out var a) || a.Length < 3) return false; v = new Vector3((float)a[0], (float)a[1], (float)a[2]); return true; }
+        bool S(string name, out float v) { v = 0; if (!animated.ContainsKey(name) || !current.TryGetValue(name, out var a) || a.Length < 1) return false; v = (float)a[0]; return true; }
+        if (V4("albedo_color", out var tint)) material.AlbedoTint = tint;
+        if (V4("detail_map", out var detail)) material.DetailTransform = detail;
+        if (material.NativeAlbedo && V4("base_map", out var baseMap)) material.BaseOffset = new Vector2(baseMap.Z, baseMap.W);
+        if (material.DetailMode >= 1 && material.DetailMode <= 5 && V4("detail_map2", out var detail2)) material.Detail2Transform = detail2;
+        if ((material.DetailMode == 4 || material.DetailMode == 5) && V4(material.DetailMode == 5 ? "detail_map3" : "detail_map_overlay", out var detail3)) material.Detail3Transform = detail3;
+        if (material.DetailMode == 6)
+        {
+            if (V4("color_mask_map", out var maskTransform)) material.Detail2Transform = maskTransform;
+            if (V4("albedo_color2", out var tint2)) material.AlbedoTint2 = tint2; if (V4("albedo_color3", out var tint3)) material.AlbedoTint3 = tint3;
+            if (V3("neutral_gray", out var gray) && gray.X > 0 && gray.Y > 0 && gray.Z > 0) material.NeutralGray = gray;
+        }
+        if (V4("bump_map", out var bump)) material.NormalOffset = new Vector2(bump.Z, bump.W);
+        if (V4("bump_detail_map", out var bumpDetail)) material.NormalDetailTransform = bumpDetail;
+        if (S("bump_detail_coefficient", out var bumpCoefficient)) material.NormalDetailCoefficient = bumpCoefficient;
+        if (material.ParallaxMode != 0)
+        {
+            if (V4("height_map", out var height) && Math.Abs(height.X) > 1e-9f && Math.Abs(height.Y) > 1e-9f) material.HeightTransform = height;
+            if (S("height_scale", out var heightScale)) material.HeightScale = heightScale;
+        }
+        if (material.SpecularMap != null && V4("specular_mask_texture", out var specularTransform)) material.SpecularTransform = specularTransform;
+        if (material.PhongMode == 1) { if (V3("normal_specular_tint", out var normalTint)) material.NormalTint = normalTint; if (V3("glancing_specular_tint", out var glancingTint)) material.GlancingTint = glancingTint; }
+        else if (material.PhongMode == 2) { if (V3("specular_tint", out var singleTint)) material.SingleTint = singleTint; }
+        else if (material.PhongMode == 5)
+        {
+            if (V3("fresnel_color", out var fresnel)) material.CookFresnel = fresnel; if (V3("specular_tint", out var cookTint)) material.CookTint = cookTint;
+            if (V3("rim_fresnel_color", out var rim)) material.CookRimColor = rim; if (V3("fresnel_color_environment", out var envFresnel)) material.CookEnvFresnel = envFresnel;
+            if (V4("material_texture", out var materialTransform)) material.CookMaterialTransform = materialTransform;
+        }
+        if (material.HasEnvironment && V3("env_tint_color", out var envTint)) material.EnvironmentTint = envTint;
+        // The clip sample has no authored offset on the host (its tiling comes with the exported map), so the animation adds its travel only.
+        if (material.AlphaMode == 1 && animated.ContainsKey("alpha_test_map") && current.TryGetValue("alpha_test_map", out var alphaNow) && material.Args.TryGetValue("alpha_test_map", out var alphaAuthored) && alphaNow.Length >= 4 && alphaAuthored.Length >= 4)
+            material.OpacityOffset = new Vector2((float)(alphaNow[2] - alphaAuthored[2]), (float)(alphaNow[3] - alphaAuthored[3]));
+        // Terrain layer maps: the exported transform plus the animation's travel, in the layer's slot of the terrain constants.
+        if (material.HasTerrain && material.TerrainConstants != null)
+            foreach (var name in animated.Keys)
+            {
+                int slot = TerrainSlot(name); if (slot < 0 || !current.TryGetValue(name, out var now) || !material.Args.TryGetValue(name, out var authored) || now.Length < 4 || authored.Length < 4) continue;
+                material.TerrainBase ??= (float[])material.TerrainConstants.Clone();
+                for (int c = 0; c < 4; c++) material.TerrainConstants[slot * 4 + c] = material.TerrainBase[slot * 4 + c] + (float)(now[c] - authored[c]);
+            }
+    }
+    // TerrainConstantsFrom's slots: blend_map 0, then base / detail / bump / detail bump per layer.
+    private static int TerrainSlot(string name)
+    {
+        if (name == "blend_map") return 0; if (name.Length < 3 || name[name.Length - 2] != '_') return -1;
+        int layer = name[name.Length - 1] - '0'; if (layer < 0 || layer > 3) return -1; var stem = name.Substring(0, name.Length - 1);
+        return stem == "base_map_m_" ? 1 + layer * 4 : stem == "detail_map_m_" ? 2 + layer * 4 : stem == "bump_map_m_" ? 3 + layer * 4 : stem == "detail_bump_m_" ? 4 + layer * 4 : -1;
     }
     // The emission / halogram part of the map material constants from this frame's argument values.
     private static void FillMapEmission(ref MaterialConstants c, Material? material)
@@ -2395,7 +2464,7 @@ cbuffer Material : register(b1) { float4 baseTileOffset; float4 albedoTint; floa
   // albedo blend; fresnel_color_environment + flag bits (1 rim model, 2 material texture, 4 albedo blend with tint, 8 environment
   // fresnel, 16 area lookups, 32 order 3); material_texture and specular_mask_texture transforms.
   float4 cookParameters; float4 cookFresnel; float4 cookTint; float4 cookArea; float4 cookRim; float4 cookEnvFresnel; float4 cookMaterialTransform; float4 specularTransform;
-  float4 albedoTint2; float4 albedoTint3; float4 neutralGray; float4 heightTransform; float4 parallaxParams; } // color_mask albedo (detail mode 6): albedo_color2, albedo_color3, neutral_gray
+  float4 albedoTint2; float4 albedoTint3; float4 neutralGray; float4 heightTransform; float4 parallaxParams; float4 opacityOffset; } // color_mask albedo (detail mode 6): albedo_color2, albedo_color3, neutral_gray
 TextureCube environmentOwn : register(t39); Texture2D cookMaterialMap : register(t40); Texture2D specularMaskMap : register(t41); Texture2D cookLookupC : register(t42); Texture2D cookLookupD : register(t43); Texture2D cookLookup78 : register(t44); Texture2D heightMap : register(t45);
 Texture2D emissiveMap : register(t28); Texture2D emissiveDetailMap : register(t29); Texture2D overlayMap : register(t30); Texture2D overlayDetailMap : register(t31); Texture2D overlayMultiplyMap : register(t32);
 Texture2D warpMap : register(t33); Texture2D noiseAMap : register(t34); Texture2D noiseBMap : register(t35); Texture2D plasmaMaskMap : register(t36); Texture2D detail2Map : register(t37); Texture2D detail3Map : register(t38);
@@ -2713,7 +2782,7 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
     }
   }
   // Clip (browser: texture(opacityMap, UV * opacityTile).a < alphaCutoff discards).
-  if ((flags & 8192) != 0 && opacityMap.Sample(baseSampler, uv * opacityTileCutoff.xy).a * i.DF.x < opacityTileCutoff.z) discard;
+  if ((flags & 8192) != 0 && opacityMap.Sample(baseSampler, uv * opacityTileCutoff.xy + opacityOffset.xy).a * i.DF.x < opacityTileCutoff.z) discard;
   float4 base = baseMap.Sample(baseSampler, uv * baseTileOffset.xy + baseTileOffset.zw);
   float3 albedo = pow(max(base.rgb, 0.0), params.x); float specularMask = base.a;
   if ((flags & 65536) != 0) { albedo = albedoTint.rgb; specularMask = albedoTint.a; } // constant_color albedo (browser constantAlbedo)
@@ -3769,6 +3838,7 @@ float4 Fxaa(VSOut i) : SV_Target {
                         CookArea = material?.CookArea ?? Vector4.Zero, CookRim = new Vector4(material?.CookRimColor ?? Vector3.Zero, material?.CookRimAlbedoBlend ?? 0), CookEnvFresnel = new Vector4(material?.CookEnvFresnel ?? Vector3.Zero, material?.CookFlags ?? 0),
                         CookMaterialTransform = material?.CookMaterialTransform ?? new Vector4(1, 1, 0, 0), SpecularTransform = material?.SpecularTransform ?? new Vector4(1, 1, 0, 0),
                         AlbedoTint2 = material?.AlbedoTint2 ?? Vector4.One, AlbedoTint3 = material?.AlbedoTint3 ?? Vector4.One, NeutralGray = new Vector4(material?.NeutralGray ?? Vector3.One, 1), HeightTransform = material?.HeightTransform ?? new Vector4(1, 1, 0, 0), ParallaxParams = new Vector4(material?.HeightScale ?? 0, material?.ParallaxMode ?? 0, material?.AlphaMode == 0 ? 1 : 0, 0),
+                        OpacityOffset = new Vector4(material?.OpacityOffset.X ?? 0, material?.OpacityOffset.Y ?? 0, 0, 0),
                     };
                     FillMapEmission(ref constants, material);
                     ctx.UpdateSubresource(ref constants, materialConstants);
@@ -5394,6 +5464,13 @@ VSOut VS(VSIn i) {
   return o;
 }
 float3 pow3(float3 c, float g) { return pow(max(c, 0.0), g); }
+// koth_shield (MATERIAL_FLAG2 131072): self_illum_map, warp_map and overlay_detail_map address V as mirror. The mirror is folded
+// into the coordinate and the gradients stay those of the unfolded one, so the fold line keeps its mip level.
+float4 sampleWall(Texture2D map, float2 uv) {
+  float2 dx = ddx(uv), dy = ddy(uv);
+  if (((int)flags2.w & 131072) != 0) { float width, height; map.GetDimensions(width, height); uv.y = clamp(1.0 - abs(1.0 - 2.0 * frac(uv.y * 0.5)), 0.5 / height, 1.0 - 0.5 / height); }
+  return map.SampleGrad(baseSampler, uv, dx, dy);
+}
 // H3EK overlays_fx.hlsl_include (APPLY_OVERLAYS): calc_overlay_*_ps on the lit colour, then calc_edge_fade_simple_ps (the browser's
 // objectApplyOverlays).
 float3 applyOverlays(float3 color, float2 uv, float viewDotNormal) {
@@ -5401,7 +5478,7 @@ float3 applyOverlays(float3 color, float2 uv, float viewDotNormal) {
   if (mode == 1) color += tint * pow3(overlayMap.Sample(baseSampler, uv * overlayT.xy + overlayT.zw).rgb, overlayGammas.x);
   else if (mode == 2 || mode == 4) {
     if (mode == 4) color *= pow3(overlayMultiplyMap.Sample(baseSampler, uv * overlayMultiplyT.xy + overlayMultiplyT.zw).rgb, overlayGammas.z);
-    color += pow3(overlayMap.Sample(baseSampler, uv * overlayT.xy + overlayT.zw).rgb, overlayGammas.x) * pow3(overlayDetailMap.Sample(baseSampler, uv * overlayDetailT.xy + overlayDetailT.zw).rgb, overlayGammas.y) * 4.59479 * tint;
+    color += pow3(overlayMap.Sample(baseSampler, uv * overlayT.xy + overlayT.zw).rgb, overlayGammas.x) * pow3(sampleWall(overlayDetailMap, uv * overlayDetailT.xy + overlayDetailT.zw).rgb, overlayGammas.y) * 4.59479 * tint;
   } else if (mode == 3) color *= pow3(overlayMap.Sample(baseSampler, uv * overlayT.xy + overlayT.zw).rgb, overlayGammas.x) * tint;
   if (overlayEdge.y > 0.5) color *= lerp(edgeEdge.xyz, edgeCenter.xyz, pow(abs(viewDotNormal), overlayEdge.z));
   return color;
@@ -5525,7 +5602,8 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
   int flags = (int)m1.y, drawFlags = head1.z, f2 = (int)flags2.w, model = (int)opacityModel.y;
   float2 uv = i.uv;
   // warp_fx calc_warp_from_texture_ps: every later sample reads the warped texcoord (warp_map.xy x warp amount).
-  if (overlayTintWarp.w > 0.5) uv += warpMap.Sample(baseSampler, uv * warpT.xy + warpT.zw).xy * warpAmount.xy;
+  // koth_shield's bump bitmap is stored biased here (0..1), so its wall reads it as xy * 2 - 1.
+  if (overlayTintWarp.w > 0.5) { float2 warp = sampleWall(warpMap, uv * warpT.xy + warpT.zw).xy; if ((f2 & 131072) != 0) warp = warp * 2.0 - 1.0; uv += warp * warpAmount.xy; }
   // Alpha test: the authored alpha_test_map (browser normalShade: objectAlphaClip, .a < 0.5 discards), then three's alphaTest on the albedo alpha.
   if ((flags & 32) != 0 && alphaMap.Sample(baseSampler, uv * alphaT.xy + alphaT.zw).a < 0.5) discard;
   float4 a = objectAlbedo(uv);
@@ -5606,7 +5684,7 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
     // Self illumination (browser emission block, modes 1-7 and scope_blur 10; meter 8 and plasma 9; the halogram overlays follow the lit sum).
     float3 emission = float3(0, 0, 0); int illumMode = (int)singleIllum.y;
     if ((f2 & 256) != 0 && illumMode >= 1 && illumMode <= 11) {
-      float4 sampleTexel = illumMap.Sample(baseSampler, uv * illumT.xy + illumT.zw); float3 sampleIllum = pow3(sampleTexel.rgb, illumIds.y); float blend = max(sampleIllum.g * 10.0 - 9.0, 0.0); float3 albedoPart = blend + (1.0 - blend) * a.rgb;
+      float4 sampleTexel = sampleWall(illumMap, uv * illumT.xy + illumT.zw); float3 sampleIllum = pow3(sampleTexel.rgb, illumIds.y); float blend = max(sampleIllum.g * 10.0 - 9.0, 0.0); float3 albedoPart = blend + (1.0 - blend) * a.rgb;
       float3 illum = float3(0, 0, 0);
       if (illumMode == 1) illum = illumColorIntensity.xyz * sampleIllum;
       else if (illumMode == 2) illum = illumColorIntensity.xyz * sampleIllum * (sampleTexel.a * singleIllum.z);
@@ -5649,6 +5727,8 @@ PSOut PS(VSOut i, bool front : SV_IsFrontFace) {
     bool multiplicative = (flags & 1024) != 0;
     if (multiplicative) { radiance = a.rgb + emission; a.a = 1.0; }
     if (overlayEdge.x > 0.5 || overlayEdge.y > 0.5) radiance = applyOverlays(radiance, uv, dot(n, normalize(eyeExposure.xyz - i.P)));
+    // implicit_hill.hlsl: the wall fades out next to the camera, 1 - exp(-distance^2 * 0.1).
+    if ((f2 & 131072) != 0) { float3 toEye = eyeExposure.xyz - i.P; radiance *= 1.0 - exp(-dot(toEye, toEye) * 0.1); }
     // outgoingLight * objectExtinction + objectInscatter * objectFogInscatterScale (word 191 bit 2: 1, additive blend: 0).
     if (!multiplicative) radiance = radiance * i.EXT + i.INS * (((int)overlayGammas.w & 2) != 0 ? 1.0 : 0.0);
   } else if ((flags & 128) != 0) {

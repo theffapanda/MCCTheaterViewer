@@ -151,7 +151,7 @@ export const DRAW_FLAG={skinned:1,frontFaceCW:2,backSide:4,doubleSide:8,transpar
 // not exposed, 'multiplicative' a blend factor written to both targets as is). polygonOffset: three's polygonOffset.
 export const MATERIAL_FLAG={sourceAlbedo:1,decal:2,decalChange:4,fallbackMap:16,alphaClip:32,probe:64,unlit:128,emissive:256,alreadyExposed:512,multiplicative:1024,polygonOffset:4096};
 // Second flag word (record float 163): the shading terms of native-object-lighting.js the host applies.
-export const MATERIAL_FLAG2={bump:1,bumpDetail:2,authoredBasis:4,specularTexture:8,materialTexture:16,pbrDiffuseFromTexture:32,environment:64,environmentPerPixel:128,emission:256,simpleEmission:512,materialNone:1024,cookTintAlbedo:2048,order3:4096,mask:8192,prt:16384,noDynamicLights:32768,terrain:65536};
+export const MATERIAL_FLAG2={bump:1,bumpDetail:2,authoredBasis:4,specularTexture:8,materialTexture:16,pbrDiffuseFromTexture:32,environment:64,environmentPerPixel:128,emission:256,simpleEmission:512,materialNone:1024,cookTintAlbedo:2048,order3:4096,mask:8192,prt:16384,noDynamicLights:32768,terrain:65536,hillWall:131072};
 const pad16=n=>(n+15)&~15,pad4=n=>(n+3)&~3,utf8Length=s=>new TextEncoder().encode(s).length;
 // Geometry record flags (header word 3): 1 uv, 2 skin, 4 tangents, 8 PRT, 16 update. An update record (a geometry the host already
 // holds, its streams rewritten on the page) carries only the position, normal and three PRT streams.
@@ -316,7 +316,10 @@ export class NativeViewObjects{
    // objects into three's program, and a program compiled before the bind (a weapon rig created after readiness) is never
    // recompiled in native-only mode, so its program uniforms stay without them (11-22: the first-person weapon shipped
    // three-map fallback records and was drawn with the stand-in light in both lighting modes).
-   TM(1);const uniforms=this.lighting?.entries?.get(material)?.uniforms??d.uniforms??null;
+   // A material with uniforms made for the host (nativeViewUniforms: the hill wall's stand-in, the flag cloth) keeps them however the
+   // draw arrived. restEntry passes them; once three has the textures the bindless pass owns the item and its entry carries the browser
+   // program's uniforms, none of which the record reads (12-26: the hill wall went out black, so an additive wall drew nothing).
+   TM(1);const uniforms=this.lighting?.entries?.get(material)?.uniforms??material.userData?.nativeViewUniforms??d.uniforms??null;
    const geometryId=this.geometryId(geometry),materialId=this.materialId(material,uniforms);
    if(shield)this.stats.shieldDraws=(this.stats.shieldDraws||0)+1;
    if(this.hostLighting&&!shield){this.materialsById.set(materialId,material);if(!this.materialLightingSent.has(materialId)&&!this.materialLightingPending.includes(materialId))this.materialLightingPending.push(materialId);}
@@ -1093,7 +1096,10 @@ export function restEntry(item,uniformsOf=null,listIndexOf=null){
  // are rest items wherever the pass does not own them (11-27: every tile's first-person shell and the world shells were dropped here
  // as 'rest: unsupported', so no view drew a shield impact).
  const shieldShell=material.isShaderMaterial===true&&material.userData?.nativeShield===true&&!!material.uniforms;
- if(!(material.isMeshBasicMaterial===true||material.isMeshStandardMaterial===true||shieldShell)||material.isSpriteMaterial)return null;
+ // A ShaderMaterial with a stand-in the host can shade (userData.nativeViewSource with its own nativeViewUniforms: the hill boundary
+ // wall, objective-assets.js hillNativeView); record() swaps the material, the uniforms come from the stand-in.
+ const standIn=material.isShaderMaterial===true?material.userData?.nativeViewSource??null:null,standInUniforms=standIn?.userData?.nativeViewUniforms??null;
+ if(!(material.isMeshBasicMaterial===true||material.isMeshStandardMaterial===true||shieldShell||standInUniforms)||material.isSpriteMaterial)return null;
  if(object.isInstancedMesh||object.isBatchedMesh||object.isSprite||object.isLine||object.isPoints)return null;
  const skeleton=object.isSkinnedMesh?object.skeleton:null;
  if(object.isSkinnedMesh&&(!skeleton?.bones?.length||!skeleton.boneMatrices||skeleton.boneMatrices.length<skeleton.bones.length*16||!object.bindMatrix||!object.bindMatrixInverse))return null;
@@ -1106,7 +1112,7 @@ export function restEntry(item,uniformsOf=null,listIndexOf=null){
  if(!(count>0))return null;
  // material.userData.nativeViewUniforms: object-albedo uniform holders for a material whose own program the host cannot read
  // (a patched MeshBasicMaterial); they take the place of the program's uniforms in materialRecord.
- return {item,material,uniforms:material.userData?.nativeViewUniforms??uniformsOf?.(material)??null,place:{firstIndex:0,dynamic},firstIndex:start*4,count,skeleton,listIndex:listIndexOf?.(item)??0,frontFaceCW:object.matrixWorld.determinant()<0,rest:true};
+ return {item,material,uniforms:standInUniforms??material.userData?.nativeViewUniforms??uniformsOf?.(material)??null,place:{firstIndex:0,dynamic},firstIndex:start*4,count,skeleton,listIndex:listIndexOf?.(item)??0,frontFaceCW:object.matrixWorld.determinant()<0,rest:true};
 }
 // Debug line per draw (instance.debug = true from a driver): the object's chain with visibility, material state, the
 // draw range, world position and scale, geometry id and counts, the source tag, and the skeleton's bone base.
@@ -1219,7 +1225,9 @@ export function materialRecord(id,material,u,textureId,cubeIndex=()=>-1,out=null
  r[9]=r[9]||1;r[15]=material.side??0;r[54]=material.depthFunc??3;r[55]=material.depthWrite===false?0:1;r[60]=material.opacity??1;
  // Blend state (three's WebGLState.setBlending inputs) and polygon offset; the radiance contract and three's unlit material.
  if(material.polygonOffset===true){r[5]|=MATERIAL_FLAG.polygonOffset;r[62]=num(material.polygonOffsetFactor,0);r[63]=num(material.polygonOffsetUnits,0);}
- if(material.isMeshBasicMaterial===true)r[5]|=MATERIAL_FLAG.unlit;
+ // objectLitStandIn: a Basic material whose patched browser program stands for a lit shader (the flag cloth); its uniform block
+ // carries the lighting inputs, so the host lights it like any object.
+ if(material.isMeshBasicMaterial===true&&u?.objectLitStandIn?.value!==true)r[5]|=MATERIAL_FLAG.unlit;
  const contract=material.userData?.sceneRadianceBinding?.exposure??material.userData?.sceneRadiance?.exposure??(material.userData?.nativeDisplay||material.userData?.nativeParticleSource||material.userData?.nativeContrailSource?'emissive':'surface');
  if(contract==='emissive')r[5]|=MATERIAL_FLAG.emissive;else if(contract==='already-exposed')r[5]|=MATERIAL_FLAG.alreadyExposed;else if(contract==='multiplicative')r[5]|=MATERIAL_FLAG.multiplicative;
  // An object shader with blend_mode multiply / double_multiply (native-object-lighting.js objectMultiply): a blend factor, as a multiply decal.
@@ -1267,7 +1275,7 @@ export function materialRecord(id,material,u,textureId,cubeIndex=()=>-1,out=null
  r[163]=(bool(u.objectBumpEnabled?.value)&&r[104]?MATERIAL_FLAG2.bump:0)|(bool(u.objectBumpDetail?.value)&&r[105]?MATERIAL_FLAG2.bumpDetail:0)|(bool(u.objectAuthoredBasis?.value)?MATERIAL_FLAG2.authoredBasis:0)
   |(bool(u.objectSpecularTextureEnabled?.value)&&r[106]?MATERIAL_FLAG2.specularTexture:0)|(bool(u.objectMaterialTextureEnabled?.value)&&r[107]&&(bool(u.objectPbrDiffuseFromTexture?.value)||r[61]===4)?MATERIAL_FLAG2.materialTexture:0)|(bool(u.objectPbrDiffuseFromTexture?.value)?MATERIAL_FLAG2.pbrDiffuseFromTexture:0)
   |(env?MATERIAL_FLAG2.environment:0)|(bool(u.objectEnvironmentPerPixel?.value)?MATERIAL_FLAG2.environmentPerPixel:0)|(bool(u.objectEmission?.value)&&r[117]>0?MATERIAL_FLAG2.emission:0)|(bool(u.objectSimpleEmission?.value)?MATERIAL_FLAG2.simpleEmission:0)
-  |(bool(u.objectMaterialNone?.value)?MATERIAL_FLAG2.materialNone:0)|(bool(u.cookTintAlbedo?.value)?MATERIAL_FLAG2.cookTintAlbedo:0)|(bool(u.objectOrder3?.value)?MATERIAL_FLAG2.order3:0)|(bool(u.objectMask?.value)?MATERIAL_FLAG2.mask:0)|(bool(u.objectPrtEnabled?.value)?MATERIAL_FLAG2.prt:0)|(bool(u.objectNoDynamicLights?.value)?MATERIAL_FLAG2.noDynamicLights:0)|(terrain?MATERIAL_FLAG2.terrain:0);
+  |(bool(u.objectMaterialNone?.value)?MATERIAL_FLAG2.materialNone:0)|(bool(u.cookTintAlbedo?.value)?MATERIAL_FLAG2.cookTintAlbedo:0)|(bool(u.objectOrder3?.value)?MATERIAL_FLAG2.order3:0)|(bool(u.objectMask?.value)?MATERIAL_FLAG2.mask:0)|(bool(u.objectPrtEnabled?.value)?MATERIAL_FLAG2.prt:0)|(bool(u.objectNoDynamicLights?.value)?MATERIAL_FLAG2.noDynamicLights:0)|(terrain?MATERIAL_FLAG2.terrain:0)|(bool(u.objectHillWall?.value)?MATERIAL_FLAG2.hillWall:0);
  // Halogram overlays and warp (H3EK overlays_fx calc_overlay_*_ps + calc_edge_fade_simple_ps, warp_fx calc_warp_from_texture_ps): the
  // browser compiles them in unless its texture-unit trim gave them up; the host has no such limit and always applies them.
  const overlay=num(u.objectOverlayMode?.value,0),edge=bool(u.objectEdgeFade?.value),warp=u.objectWarpMap?.value??null;
